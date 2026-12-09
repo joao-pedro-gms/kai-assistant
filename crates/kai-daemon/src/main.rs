@@ -54,6 +54,7 @@ fn main() -> Result<()> {
         cfg.workspace_path().display()
     );
     let app = App::new(cfg, socket.clone(), db)?;
+    app.set_config_path(config_path.clone());
 
     // Scheduler: due jobs run under the narrow autonomous profile.
     {
@@ -91,7 +92,7 @@ fn main() -> Result<()> {
     // Knowledge watcher.
     {
         let app = app.clone();
-        let secs = app.cfg.memory.watch_secs.max(2);
+        let secs = app.cfg().memory.watch_secs.max(2);
         std::thread::spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_secs(secs));
             app.maybe_reindex();

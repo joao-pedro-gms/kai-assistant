@@ -645,7 +645,7 @@ pub struct RouteTarget {
     pub model: String,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RouteRule {
     #[serde(default)]
     pub task_type: Option<String>,

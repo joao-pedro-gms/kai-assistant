@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Config {
     pub workspace: Option<String>,
@@ -52,7 +52,7 @@ impl Default for Config {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct DaemonCfg {
     pub approval_timeout_secs: u64,
@@ -218,7 +218,7 @@ impl ProviderRoutingCfg {
 
 /// Defaults for media operations. Everything is optional: omitted values fall
 /// back to the provider's own default model.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct MediaCfg {
     pub provider: Option<String>,
@@ -233,7 +233,7 @@ pub struct MediaCfg {
     pub rerank_model: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct RoutingCfg {
     pub default: Vec<RouteTarget>,
@@ -243,13 +243,13 @@ pub struct RoutingCfg {
     pub decision: Option<kai_providers::DecisionRouter>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct PolicyCfg {
     pub rules: Vec<Rule>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct LimitsCfg {
     pub max_steps: usize,
@@ -273,7 +273,7 @@ impl Default for LimitsCfg {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct MemoryCfg {
     pub dirs: Vec<String>,
@@ -301,13 +301,13 @@ impl Default for MemoryCfg {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct McpCfg {
     pub expose_ask: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct McpServerCfg {
     pub name: String,
     pub command: String,
@@ -401,7 +401,7 @@ impl Config {
 
 /// Token optimization switches. Defaults are ON: ponytail full, rtk auto,
 /// headroom native — each layer falls back gracefully when unavailable.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct TokenOptCfg {
     /// off | lite | full | ultra

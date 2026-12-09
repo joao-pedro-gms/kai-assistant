@@ -6,3 +6,4 @@ pub mod config;
 pub mod media;
 pub mod run;
 pub mod server;
+pub mod settings;

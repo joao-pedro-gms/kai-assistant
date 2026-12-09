@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::Instant;
 
 #[derive(Clone)]
@@ -33,12 +33,50 @@ pub struct Waiter {
 
 pub type RememberedRule = (String, String, String);
 
-pub struct App {
-    pub cfg: Config,
+/// Configuração recarregável. Quem precisa de uma visão consistente (uma Run
+/// inteira, por exemplo) guarda o `Arc<Live>`; um reload troca o ponteiro e
+/// quem segurava o antigo continua com ele até terminar.
+pub struct Live {
+    pub cfg: Arc<Config>,
+    pub registry: Arc<Registry>,
+    pub agent_cfg: AgentConfig,
     pub workspace: PathBuf,
+}
+
+impl Live {
+    /// Monta cfg + registry + agent_cfg. Avisos do registry vão em `warnings`.
+    pub fn build(cfg: Config, warnings: &mut Vec<String>) -> Self {
+        let registry = build_registry(&cfg, warnings);
+        let agent_cfg = agent_config(&cfg);
+        let workspace = cfg.workspace_path();
+        Self {
+            cfg: Arc::new(cfg),
+            registry: Arc::new(registry),
+            agent_cfg,
+            workspace,
+        }
+    }
+}
+
+fn agent_config(cfg: &Config) -> AgentConfig {
+    AgentConfig {
+        max_steps: cfg.limits.max_steps,
+        compact_at_tokens: cfg.limits.compact_at_tokens,
+        max_tokens_per_call: cfg.limits.max_tokens_per_call,
+        budget_tokens: cfg.limits.budget_tokens,
+        max_repeats: cfg.limits.max_repeats,
+        keep_after_compaction: cfg.limits.keep_after_compaction,
+    }
+}
+
+pub struct App {
+    live: RwLock<Arc<Live>>,
+    /// Arquivo de onde a configuração veio. Sem ele, toda gravação falha fechada.
+    config_path: Mutex<Option<PathBuf>>,
+    /// Serializa gravações de configuração (ler → alterar → gravar → recarregar).
+    pub config_write: Mutex<()>,
     pub socket: PathBuf,
     pub store: Mutex<Store>,
-    pub registry: Registry,
     pub mcp: kai_mcp::McpManager,
     pub broadcaster: Mutex<Vec<(u64, Sender<Frame>)>>,
     pub conn_seq: AtomicU64,
@@ -49,7 +87,6 @@ pub struct App {
     pub memory_sig: Mutex<String>,
     pub started: Instant,
     pub warnings: Mutex<Vec<String>>,
-    pub agent_cfg: AgentConfig,
     // ---- token optimization ----
     pub ponytail: PonytailLevel,
     pub rtk_mode: RtKMode,
@@ -66,19 +103,8 @@ impl App {
     pub fn new(cfg: Config, socket: PathBuf, db: PathBuf) -> Result<Arc<Self>> {
         let mut warnings = Vec::new();
         let store = Store::open(&db).with_context(|| format!("open {}", db.display()))?;
-        let registry = build_registry(&cfg, &mut warnings);
         let mcp = kai_mcp::McpManager::start(&mcp_configs(&cfg));
         warnings.extend(mcp.warnings.clone());
-        let workspace = cfg.workspace_path();
-        std::fs::create_dir_all(&workspace).ok();
-        let agent_cfg = AgentConfig {
-            max_steps: cfg.limits.max_steps,
-            compact_at_tokens: cfg.limits.compact_at_tokens,
-            max_tokens_per_call: cfg.limits.max_tokens_per_call,
-            budget_tokens: cfg.limits.budget_tokens,
-            max_repeats: cfg.limits.max_repeats,
-            keep_after_compaction: cfg.limits.keep_after_compaction,
-        };
         let ponytail = PonytailLevel::parse(cfg.token_opt.ponytail.as_deref().unwrap_or("full"));
         let rtk_mode = RtKMode::parse(cfg.token_opt.rtk.as_deref().unwrap_or("auto"));
         let rtk = if rtk_mode == RtKMode::Off {
@@ -105,12 +131,14 @@ impl App {
             .headroom_model
             .clone()
             .unwrap_or_else(|| "gpt-4o-mini".into());
+        let live = Live::build(cfg, &mut warnings);
+        std::fs::create_dir_all(&live.workspace).ok();
         let app = Arc::new(Self {
-            cfg,
-            workspace,
+            live: RwLock::new(Arc::new(live)),
+            config_path: Mutex::new(None),
+            config_write: Mutex::new(()),
             socket,
             store: Mutex::new(store),
-            registry,
             mcp,
             broadcaster: Mutex::new(Vec::new()),
             conn_seq: AtomicU64::new(1),
@@ -121,7 +149,6 @@ impl App {
             memory_sig: Mutex::new(String::new()),
             started: Instant::now(),
             warnings: Mutex::new(warnings),
-            agent_cfg,
             ponytail,
             rtk_mode,
             rtk,
@@ -132,14 +159,106 @@ impl App {
             headroom_ext_python: Mutex::new(None),
             headroom_warned: AtomicBool::new(false),
         });
-        for dir in app.cfg.memory_dirs() {
-            std::fs::create_dir_all(&dir).ok();
-        }
-        std::fs::create_dir_all(app.cfg.skills_dir()).ok();
+        app.ensure_dirs();
         if let Err(e) = app.reindex_memory() {
             app.warn(format!("indexação de memória falhou: {e}"));
         }
         Ok(app)
+    }
+
+    fn ensure_dirs(&self) {
+        let cfg = self.cfg();
+        std::fs::create_dir_all(cfg.workspace_path()).ok();
+        for dir in cfg.memory_dirs() {
+            std::fs::create_dir_all(&dir).ok();
+        }
+        std::fs::create_dir_all(cfg.skills_dir()).ok();
+    }
+
+    /// Visão atual e consistente da configuração viva.
+    pub fn live(&self) -> Arc<Live> {
+        self.live.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn cfg(&self) -> Arc<Config> {
+        self.live().cfg.clone()
+    }
+
+    pub fn registry(&self) -> Arc<Registry> {
+        self.live().registry.clone()
+    }
+
+    pub fn workspace(&self) -> PathBuf {
+        self.live().workspace.clone()
+    }
+
+    pub fn set_config_path(&self, path: PathBuf) {
+        *self.config_path.lock().unwrap() = Some(path);
+    }
+
+    pub fn config_path(&self) -> Option<PathBuf> {
+        self.config_path.lock().unwrap().clone()
+    }
+
+    /// Troca a configuração viva. Devolve o que mudou mas só vale após
+    /// reiniciar (`token_opt`, `mcp_servers`, `mcp`, `daemon.socket`).
+    /// Runs em andamento seguem com o `Arc<Live>` que já tinham.
+    pub fn apply_live(&self, live: Live, warnings: Vec<String>) -> Vec<String> {
+        let old = self.cfg();
+        let new = live.cfg.clone();
+        let same = |a: serde_json::Result<Value>, b: serde_json::Result<Value>| match (a, b) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        };
+        let mut restart = Vec::new();
+        if !same(
+            serde_json::to_value(&old.token_opt),
+            serde_json::to_value(&new.token_opt),
+        ) {
+            restart.push("token_opt".to_string());
+        }
+        if !same(
+            serde_json::to_value(&old.mcp_servers),
+            serde_json::to_value(&new.mcp_servers),
+        ) {
+            restart.push("mcp_servers".to_string());
+        }
+        if !same(
+            serde_json::to_value(&old.mcp),
+            serde_json::to_value(&new.mcp),
+        ) {
+            restart.push("mcp".to_string());
+        }
+        if old.daemon.socket != new.daemon.socket {
+            restart.push("daemon.socket".to_string());
+        }
+        let memory_changed = !same(
+            serde_json::to_value(&old.memory),
+            serde_json::to_value(&new.memory),
+        );
+        *self.live.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(live);
+        {
+            let mut w = self.warnings.lock().unwrap();
+            *w = self.mcp.warnings.clone();
+            w.extend(warnings);
+        }
+        self.ensure_dirs();
+        if memory_changed {
+            if let Err(e) = self.reindex_memory() {
+                self.warn(format!("reindex após recarregar falhou: {e}"));
+            }
+        }
+        restart
+    }
+
+    /// Reconstrói o registry com a configuração atual (ex.: um segredo novo
+    /// passou a existir). Devolve os avisos da construção.
+    pub fn rebuild_registry(&self) -> Vec<String> {
+        let cfg = (*self.cfg()).clone();
+        let mut warnings = Vec::new();
+        let live = Live::build(cfg, &mut warnings);
+        self.apply_live(live, warnings.clone());
+        warnings
     }
 
     pub fn warn(&self, msg: String) {
@@ -176,7 +295,7 @@ impl App {
     }
 
     pub fn notify_desktop(&self, summary: &str, body: &str) {
-        if !self.cfg.daemon.notify {
+        if !self.cfg().daemon.notify {
             return;
         }
         let _ = std::process::Command::new("notify-send")
@@ -205,10 +324,10 @@ impl App {
             }
         }
         PolicyContext {
-            workspace: self.workspace.clone(),
+            workspace: self.workspace().clone(),
             home: kai_client::paths::home(),
             profile,
-            rules: self.cfg.policy.rules.clone(),
+            rules: self.cfg().policy.rules.clone(),
             remembered,
         }
     }
@@ -222,7 +341,7 @@ impl App {
              texto: credenciais vivem no chaveiro do sistema. Responda no idioma do usuário, \
              de forma direta, e cite arquivos pelos caminhos reais.\n\n",
         );
-        out.push_str(&format!("Workspace: {}\n", self.workspace.display()));
+        out.push_str(&format!("Workspace: {}\n", self.workspace().display()));
         out.push_str(&format!(
             "Perfil de execução: {}\n",
             match profile {
@@ -324,7 +443,7 @@ impl App {
 
     pub fn reindex_memory(&self) -> Result<(usize, usize)> {
         let mut chunks = Vec::new();
-        for dir in self.cfg.memory_dirs() {
+        for dir in self.cfg().memory_dirs() {
             for file in markdown_files(&dir) {
                 let Ok(text) = std::fs::read_to_string(&file) else {
                     continue;
@@ -333,7 +452,7 @@ impl App {
                 chunks.extend(chunk_markdown(&path, &text, 1200));
             }
         }
-        let skills = load_skills(&self.cfg.skills_dir());
+        let skills = load_skills(&self.cfg().skills_dir());
         let mut indexed: Vec<(i64, String)> = Vec::new();
         {
             let mut st = self.store.lock().unwrap();
@@ -345,7 +464,7 @@ impl App {
         }
         // Embeddings are computed outside the store lock (network call).
         if let Some(model) = self
-            .cfg
+            .cfg()
             .memory
             .embedding_model
             .clone()
@@ -387,10 +506,10 @@ impl App {
                 ));
             }
         };
-        for dir in self.cfg.memory_dirs() {
+        for dir in self.cfg().memory_dirs() {
             push_files(&dir);
         }
-        push_files(&self.cfg.skills_dir());
+        push_files(&self.cfg().skills_dir());
         parts.join("\n")
     }
 
@@ -411,14 +530,14 @@ impl App {
 
     fn embed_chunks(&self, model: &str, indexed: &[(i64, String)]) -> Result<usize> {
         let provider_name = self
-            .cfg
+            .cfg()
             .memory
             .embedding_provider
             .clone()
-            .or_else(|| self.registry.first_supporting("embeddings"))
+            .or_else(|| self.registry().first_supporting("embeddings"))
             .ok_or_else(|| anyhow::anyhow!("nenhum provedor para embeddings"))?;
         let provider = self
-            .registry
+            .registry()
             .get(&provider_name)
             .ok_or_else(|| anyhow::anyhow!("provedor '{provider_name}' não configurado"))?;
         let texts: Vec<String> = indexed
@@ -448,7 +567,7 @@ impl App {
         // Embedding rescoring
         let mut emb_scores: std::collections::HashMap<String, (f64, String)> = Default::default();
         if let Some(model) = self
-            .cfg
+            .cfg()
             .memory
             .embedding_model
             .clone()
@@ -500,7 +619,7 @@ impl App {
 
         // Optional rerank pass over the current candidates.
         if let Some(model) = self
-            .cfg
+            .cfg()
             .memory
             .rerank_model
             .clone()
@@ -521,14 +640,14 @@ impl App {
         model: &str,
     ) -> Result<Vec<(String, String, String, f64)>> {
         let provider_name = self
-            .cfg
+            .cfg()
             .memory
             .embedding_provider
             .clone()
-            .or_else(|| self.registry.first_supporting("embeddings"))
+            .or_else(|| self.registry().first_supporting("embeddings"))
             .ok_or_else(|| anyhow::anyhow!("sem provedor de embeddings"))?;
         let provider = self
-            .registry
+            .registry()
             .get(&provider_name)
             .ok_or_else(|| anyhow::anyhow!("provedor '{provider_name}' não configurado"))?;
         let qvecs = provider
@@ -558,14 +677,14 @@ impl App {
         limit: usize,
     ) -> Result<Vec<Value>> {
         let provider_name = self
-            .cfg
+            .cfg()
             .memory
             .rerank_provider
             .clone()
-            .or_else(|| self.registry.first_supporting("rerank"))
+            .or_else(|| self.registry().first_supporting("rerank"))
             .ok_or_else(|| anyhow::anyhow!("sem provedor de rerank"))?;
         let provider = self
-            .registry
+            .registry()
             .get(&provider_name)
             .ok_or_else(|| anyhow::anyhow!("provedor '{provider_name}' não configurado"))?;
         let docs: Vec<String> = hits
@@ -602,13 +721,13 @@ impl App {
             .unwrap_or_else(|_| json!({}));
         let (mem_files, mem_chunks) = self.store.lock().unwrap().memory_stats().unwrap_or((0, 0));
         let providers: Vec<Value> = self
-            .registry
+            .registry()
             .info()
             .into_iter()
             .map(|mut p| {
                 let name = p["name"].as_str().unwrap_or("").to_string();
                 let has_key = self
-                    .cfg
+                    .cfg()
                     .providers
                     .iter()
                     .find(|c| c.name == name)
@@ -624,35 +743,35 @@ impl App {
             "socket": self.socket.display().to_string(),
             "socket_exists": self.socket.exists(),
             "uptime_secs": self.started.elapsed().as_secs(),
-            "workspace": self.workspace.display().to_string(),
-            "workspace_exists": self.workspace.exists(),
+            "workspace": self.workspace().display().to_string(),
+            "workspace_exists": self.workspace().exists(),
             "db": kai_client::paths::db_path().display().to_string(),
             "counts": counts,
             "memory": {"files": mem_files, "chunks": mem_chunks,
-                        "dirs": self.cfg.memory_dirs().iter().map(|d| d.display().to_string()).collect::<Vec<_>>(),
-                        "embedding_model": self.cfg.memory.embedding_model,
-                        "embeddings_indexed": self.cfg.memory.embedding_model.as_ref()
+                        "dirs": self.cfg().memory_dirs().iter().map(|d| d.display().to_string()).collect::<Vec<_>>(),
+                        "embedding_model": self.cfg().memory.embedding_model,
+                        "embeddings_indexed": self.cfg().memory.embedding_model.as_ref()
                             .map(|m| self.store.lock().unwrap().embedding_count(m).unwrap_or(0)).unwrap_or(0),
-                        "rerank_model": self.cfg.memory.rerank_model},
+                        "rerank_model": self.cfg().memory.rerank_model},
             "skills": self.skills.lock().unwrap().len(),
             "providers": providers,
             "mcp_servers": self.mcp.server_names(),
             "warnings": self.warnings.lock().unwrap().clone(),
-            "policy_rules": self.cfg.policy.rules.len(),
+            "policy_rules": self.cfg().policy.rules.len(),
             "token_opt": self.token_opt_status(),
             "routing": {
-                "default_chain": self.registry.router.default_chain,
-                "local_chain": self.registry.router.local_chain,
-                "rules": self.registry.router.rules.iter().map(|r| serde_json::json!({
+                "default_chain": self.registry().router.default_chain,
+                "local_chain": self.registry().router.local_chain,
+                "rules": self.registry().router.rules.iter().map(|r| serde_json::json!({
                     "task_type": r.task_type, "needs_tools": r.needs_tools, "chain": r.chain
                 })).collect::<Vec<_>>(),
                 "decision": {
-                    "enabled": self.registry.decision.enabled,
-                    "provider": self.registry.decision.provider,
-                    "model": self.registry.decision.model,
-                    "min_confidence": self.registry.decision.min_confidence,
-                    "cache_secs": self.registry.decision.cache_secs,
-                    "routes": self.registry.decision.routes.iter().map(|r| serde_json::json!({
+                    "enabled": self.registry().decision.enabled,
+                    "provider": self.registry().decision.provider,
+                    "model": self.registry().decision.model,
+                    "min_confidence": self.registry().decision.min_confidence,
+                    "cache_secs": self.registry().decision.cache_secs,
+                    "routes": self.registry().decision.routes.iter().map(|r| serde_json::json!({
                         "name": r.name, "description": r.description, "chain": r.chain,
                         "guards": {
                             "task_type": r.task_type, "only_local": r.only_local,
@@ -819,9 +938,30 @@ fn resolve_key(
     (k, ok)
 }
 
+/// Binário do Secret Service. `KAI_SECRET_TOOL` sobrescreve (testes usam um falso).
+pub(crate) fn secret_tool_bin() -> std::ffi::OsString {
+    std::env::var_os("KAI_SECRET_TOOL")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "secret-tool".into())
+}
+
+/// Chave efetivamente resolvida para um provedor, usada só para mascarar
+/// mensagens de erro (nunca é devolvida nem registrada).
+pub(crate) fn resolved_key_for(p: &crate::config::ProviderCfg) -> Option<String> {
+    let kind = p.kind.trim().to_lowercase();
+    let mut ignored = Vec::new();
+    let (key, ok) = if kind == "openrouter" {
+        resolve_key(p, "openrouter", &["OPENROUTER_API_KEY"], &mut ignored)
+    } else {
+        let preset = kai_providers::presets::preset(&kind)?;
+        resolve_key(p, preset.id, preset.key_envs, &mut ignored)
+    };
+    (ok && !key.is_empty()).then_some(key)
+}
+
 /// `secret://name` -> Secret Service / env, `env://VAR` -> env, anything else
 /// is treated as a literal (and only recommended for throwaway local setups).
-fn resolve_secret(spec: Option<&str>) -> (String, bool) {
+pub(crate) fn resolve_secret(spec: Option<&str>) -> (String, bool) {
     let Some(spec) = spec else {
         return (String::new(), false);
     };
@@ -835,8 +975,10 @@ fn resolve_secret(spec: Option<&str>) -> (String, bool) {
                 return (v, true);
             }
         }
-        let out = std::process::Command::new("secret-tool")
+        let out = std::process::Command::new(secret_tool_bin())
             .args(["lookup", "service", "kai", "name", name])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .output();
         if let Ok(o) = out {
             if o.status.success() {

@@ -135,6 +135,37 @@ enum Cmd {
     },
     /// Demonstração offline (provedor mock, sem rede)
     Demo,
+    /// Configuração efetiva do daemon (sem valores de segredo)
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+    /// Segredos no Secret Service (o valor nunca vai na linha de comando)
+    Secret {
+        #[command(subcommand)]
+        action: SecretAction,
+    },
+    /// Relê o arquivo de configuração e aplica sem reiniciar
+    Reload,
+    /// Últimos registros de auditoria
+    Audit {
+        #[arg(long, default_value_t = 50)]
+        limit: u64,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigAction {
+    /// Mostra a configuração (JSON); chaves aparecem só como referência
+    Show,
+}
+
+#[derive(Subcommand)]
+enum SecretAction {
+    /// Grava um segredo lido do terminal (sem eco) ou do stdin
+    Set { name: String },
+    /// Remove um segredo
+    Rm { name: String },
 }
 
 #[derive(Subcommand)]
@@ -537,12 +568,142 @@ fn main() -> Result<()> {
         Cmd::Tui { session } => tui(socket, session),
         Cmd::Events { session_id, after } => events(socket, session_id, after, json),
         Cmd::Demo => demo(socket),
+        Cmd::Config {
+            action: ConfigAction::Show,
+        } => {
+            let c = connect(socket)?;
+            let v = c.call(methods::CONFIG_GET, json!({}))?;
+            println!("{}", serde_json::to_string_pretty(&v)?);
+            Ok(())
+        }
+        Cmd::Secret { action } => secret_cmd(action, socket, json),
+        Cmd::Reload => {
+            let c = connect(socket)?;
+            let v = c.call(methods::DAEMON_RELOAD, json!({}))?;
+            print_json_or(&v, json, |v| {
+                println!("configuração recarregada");
+                print_warnings(v);
+                print_restart_required(v);
+            });
+            Ok(())
+        }
+        Cmd::Audit { limit } => {
+            let c = connect(socket)?;
+            let v = c.call(methods::AUDIT_LIST, json!({"limit": limit}))?;
+            print_json_or(&v, json, |v| {
+                for a in v.as_array().cloned().unwrap_or_default() {
+                    println!(
+                        "{}  {:<14} {:<14} {:<16} {}",
+                        a["ts"].as_str().unwrap_or(""),
+                        a["actor"].as_str().unwrap_or(""),
+                        a["decision"].as_str().unwrap_or(""),
+                        truncate(a["action_id"].as_str().unwrap_or(""), 16),
+                        truncate(
+                            &serde_json::to_string(&a["detail"]).unwrap_or_default(),
+                            100
+                        )
+                    );
+                }
+            });
+            Ok(())
+        }
     };
     if let Err(e) = result {
         eprintln!("kai: {e}");
         std::process::exit(1);
     }
     Ok(())
+}
+
+fn print_warnings(v: &Value) {
+    for w in v["warnings"].as_array().cloned().unwrap_or_default() {
+        println!("aviso: {}", w.as_str().unwrap_or(""));
+    }
+}
+
+fn print_restart_required(v: &Value) {
+    let list: Vec<String> = v["restart_required"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|x| x.as_str().map(str::to_string))
+        .collect();
+    if !list.is_empty() {
+        println!(
+            "reinicie o daemon para aplicar: {} (`kai daemon stop` e `kai daemon start`)",
+            list.join(", ")
+        );
+    }
+}
+
+fn secret_cmd(action: SecretAction, socket: Option<PathBuf>, json: bool) -> Result<()> {
+    match action {
+        SecretAction::Set { name } => {
+            let value = read_secret_value(&name)?;
+            if value.is_empty() {
+                return Err(anyhow!("valor vazio; nada gravado"));
+            }
+            let c = connect(socket)?;
+            let v = c.call(methods::SECRET_SET, json!({"name": name, "value": value}))?;
+            drop(value);
+            print_json_or(&v, json, |v| {
+                println!("segredo '{name}' configurado");
+                print_warnings(v);
+            });
+        }
+        SecretAction::Rm { name } => {
+            let c = connect(socket)?;
+            let v = c.call(methods::SECRET_DELETE, json!({"name": name}))?;
+            print_json_or(&v, json, |_| println!("segredo '{name}' removido"));
+        }
+    }
+    Ok(())
+}
+
+/// Remove só a quebra de linha final (de `echo` ou do Enter).
+fn strip_newline(mut s: String) -> String {
+    if s.ends_with('\n') {
+        s.pop();
+        if s.ends_with('\r') {
+            s.pop();
+        }
+    }
+    s
+}
+
+/// Lê o valor do segredo: do terminal sem eco, ou do stdin quando redirecionado.
+fn read_secret_value(name: &str) -> Result<String> {
+    use std::io::{IsTerminal, Read};
+    if !std::io::stdin().is_terminal() {
+        let mut buf = String::new();
+        std::io::stdin().read_to_string(&mut buf)?;
+        return Ok(strip_newline(buf));
+    }
+    let tty_in = std::fs::File::open("/dev/tty").context("abrir /dev/tty")?;
+    let stty = |arg: &str| -> Result<()> {
+        let ok = std::process::Command::new("stty")
+            .arg(arg)
+            .stdin(std::fs::File::open("/dev/tty")?)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            Ok(())
+        } else {
+            Err(anyhow!("não consegui desligar o eco do terminal (stty)"))
+        }
+    };
+    eprint!("valor de '{name}' (não aparece na tela): ");
+    std::io::stderr().flush().ok();
+    stty("-echo")?;
+    let mut line = String::new();
+    let res = std::io::BufReader::new(tty_in).read_line(&mut line);
+    let restored = stty("echo");
+    eprintln!();
+    res?;
+    restored?;
+    Ok(strip_newline(line))
 }
 
 fn print_json_or(v: &Value, json: bool, human: impl FnOnce(&Value)) {
@@ -1604,5 +1765,35 @@ fn truncate(s: &str, n: usize) -> String {
         s.to_string()
     } else {
         s.chars().take(n - 1).collect::<String>() + "…"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_set_never_accepts_value_in_argv() {
+        assert!(Cli::try_parse_from(["kai", "secret", "set", "openrouter"]).is_ok());
+        assert!(Cli::try_parse_from(["kai", "secret", "set", "openrouter", "sk-xyz"]).is_err());
+        assert!(Cli::try_parse_from(["kai", "secret", "set", "x", "--value", "sk"]).is_err());
+        assert!(Cli::try_parse_from(["kai", "secret", "rm", "openrouter"]).is_ok());
+    }
+
+    #[test]
+    fn config_reload_and_audit_parse() {
+        assert!(Cli::try_parse_from(["kai", "config", "show"]).is_ok());
+        assert!(Cli::try_parse_from(["kai", "reload"]).is_ok());
+        assert!(Cli::try_parse_from(["kai", "audit"]).is_ok());
+        let cli = Cli::try_parse_from(["kai", "audit", "--limit", "5"]).unwrap();
+        assert!(matches!(cli.cmd, Cmd::Audit { limit: 5 }));
+    }
+
+    #[test]
+    fn piped_secret_drops_only_the_trailing_newline() {
+        assert_eq!(strip_newline("abc\n".into()), "abc");
+        assert_eq!(strip_newline("abc\r\n".into()), "abc");
+        assert_eq!(strip_newline(" a b ".into()), " a b ");
+        assert_eq!(strip_newline("abc".into()), "abc");
     }
 }
