@@ -54,6 +54,7 @@ fn main() -> Result<()> {
         cfg.workspace_path().display()
     );
     let app = App::new(cfg, socket.clone(), db)?;
+    app.set_config_path(config_path.clone());
 
     // Scheduler: due jobs run under the narrow autonomous profile.
     {

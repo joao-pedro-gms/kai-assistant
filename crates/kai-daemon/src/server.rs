@@ -1,5 +1,6 @@
 use crate::app::App;
 use crate::run;
+use crate::settings;
 use anyhow::{anyhow, bail, Result};
 use kai_core::Profile;
 use kai_protocol::{
@@ -100,6 +101,10 @@ fn dispatch(app: &Arc<App>, req: &Request, conn: u64) -> Response {
 
 fn p_str(p: &Value, key: &str) -> Option<String> {
     p.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
+}
+
+fn actor(conn: u64) -> String {
+    format!("client:{conn}")
 }
 
 fn require(p: &Value, key: &str) -> Result<String> {
@@ -417,6 +422,20 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
             )
         }
         methods::DOCTOR => Ok(app.doctor()),
+        // ---- configuração, segredos, reload e auditoria ----
+        methods::CONFIG_GET => Ok(settings::config_get(app)),
+        methods::PROVIDER_PRESETS => Ok(settings::presets()),
+        methods::CONFIG_PROVIDER_UPSERT => settings::provider_upsert(app, p, &actor(conn)),
+        methods::CONFIG_PROVIDER_REMOVE => settings::provider_remove(app, p, &actor(conn)),
+        methods::CONFIG_POLICY_SET => settings::policy_set(app, p, &actor(conn)),
+        methods::CONFIG_POLICY_PREVIEW => settings::policy_preview(app, p),
+        methods::CONFIG_SECTION_SET => settings::section_set(app, p, &actor(conn)),
+        methods::PROVIDER_TEST => settings::provider_test(app, p),
+        methods::SECRET_SET => settings::secret_set(app, p, &actor(conn)),
+        methods::SECRET_DELETE => settings::secret_delete(app, p, &actor(conn)),
+        methods::SECRET_STATUS => settings::secret_status(p),
+        methods::DAEMON_RELOAD => settings::reload(app, &actor(conn)),
+        methods::AUDIT_LIST => settings::audit_list(app, p),
         methods::SHUTDOWN => {
             eprintln!("[kai] shutdown solicitado");
             std::thread::spawn(|| {

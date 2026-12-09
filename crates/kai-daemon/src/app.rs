@@ -938,9 +938,30 @@ fn resolve_key(
     (k, ok)
 }
 
+/// Binário do Secret Service. `KAI_SECRET_TOOL` sobrescreve (testes usam um falso).
+pub(crate) fn secret_tool_bin() -> std::ffi::OsString {
+    std::env::var_os("KAI_SECRET_TOOL")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "secret-tool".into())
+}
+
+/// Chave efetivamente resolvida para um provedor, usada só para mascarar
+/// mensagens de erro (nunca é devolvida nem registrada).
+pub(crate) fn resolved_key_for(p: &crate::config::ProviderCfg) -> Option<String> {
+    let kind = p.kind.trim().to_lowercase();
+    let mut ignored = Vec::new();
+    let (key, ok) = if kind == "openrouter" {
+        resolve_key(p, "openrouter", &["OPENROUTER_API_KEY"], &mut ignored)
+    } else {
+        let preset = kai_providers::presets::preset(&kind)?;
+        resolve_key(p, preset.id, preset.key_envs, &mut ignored)
+    };
+    (ok && !key.is_empty()).then_some(key)
+}
+
 /// `secret://name` -> Secret Service / env, `env://VAR` -> env, anything else
 /// is treated as a literal (and only recommended for throwaway local setups).
-fn resolve_secret(spec: Option<&str>) -> (String, bool) {
+pub(crate) fn resolve_secret(spec: Option<&str>) -> (String, bool) {
     let Some(spec) = spec else {
         return (String::new(), false);
     };
@@ -954,8 +975,10 @@ fn resolve_secret(spec: Option<&str>) -> (String, bool) {
                 return (v, true);
             }
         }
-        let out = std::process::Command::new("secret-tool")
+        let out = std::process::Command::new(secret_tool_bin())
             .args(["lookup", "service", "kai", "name", name])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .output();
         if let Ok(o) = out {
             if o.status.success() {
