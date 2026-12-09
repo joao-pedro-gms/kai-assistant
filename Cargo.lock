@@ -2753,6 +2753,7 @@ dependencies = [
  "i-slint-backend-testing",
  "kai-client",
  "kai-protocol",
+ "kai-widgets",
  "serde",
  "serde_json",
  "slint",

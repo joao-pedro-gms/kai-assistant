@@ -112,6 +112,30 @@ pub enum Cell {
     Text(String),
 }
 
+impl std::fmt::Display for Cell {
+    /// Número formatado no padrão pt-BR ou o texto como veio.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&format::fmt_cell(self))
+    }
+}
+
+impl Metric {
+    /// Valor pronto para exibir.
+    pub fn value_text(&self) -> String {
+        self.value.to_string()
+    }
+
+    /// "up" | "down" | "flat" | "" (sem tendência).
+    pub fn trend_str(&self) -> &'static str {
+        match self.trend {
+            Some(Trend::Up) => "up",
+            Some(Trend::Down) => "down",
+            Some(Trend::Flat) => "flat",
+            None => "",
+        }
+    }
+}
+
 /// Cartão de métrica.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -424,5 +448,24 @@ mod tests {
         assert!(ok_text(&"ç".repeat(80), 80));
         assert!(!ok_text(&"ç".repeat(81), 80));
         assert!(!ok_text("a\u{0085}b", 80), "controle C1 também é recusado");
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+
+    #[test]
+    fn metric_helpers() {
+        let m = Metric {
+            title: None,
+            label: "Receita".into(),
+            value: Cell::Number(1234.5),
+            delta: Some("+3%".into()),
+            trend: Some(Trend::Up),
+        };
+        assert_eq!(m.trend_str(), "up");
+        assert!(!m.value_text().is_empty());
+        assert_eq!(Cell::Text("a".into()).to_string(), "a");
     }
 }

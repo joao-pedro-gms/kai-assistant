@@ -1,13 +1,378 @@
-// Tela: Conversa (esqueleto — a implementação substitui este arquivo).
-import { Theme } from "../theme.slint";
-import { ScreenHeader } from "../components/base.slint";
+// Tela: Conversa. Mensagens com widgets do modelo (gráficos, tabela, métrica,
+// escolhas, botões), compositor com anexos, cancelar e assumir controle.
 
-export global ChatState {
-    callback refresh();
+import { ScrollView, ComboBox, TextEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Icons } from "../icons.slint";
+import { AppState } from "../globals.slint";
+import { Glass, Btn, IconBtn, Badge, Caption, Body, Mono, EmptyState, Banner, Dot } from "../components/base.slint";
+
+export struct TableRow {
+    cells: [string],
 }
 
-export component ChatScreen inherits VerticalLayout {
-    padding: Theme.sp-5;
-    ScreenHeader { title: "Conversa"; }
-    Rectangle { vertical-stretch: 1; }
+// Um pedaço de mensagem. kind: text | code | chart | table | metric | choices | buttons
+export struct Seg {
+    kind: string,
+    text: string,
+    title: string,
+    chart: image,
+    chart-ratio: float,
+    columns: [string],
+    rows: [TableRow],
+    value: string,
+    delta: string,
+    trend: string,
+    options: [string],
+}
+
+// role: user | assistant | action | result | error | notice | approval
+export struct Msg {
+    role: string,
+    who: string,
+    time: string,
+    segs: [Seg],
+    streaming: bool,
+    locked: bool,
+}
+
+export struct Attachment {
+    path: string,
+    kind: string,
+}
+
+export global ChatState {
+    in property <[Msg]> messages;
+    in property <string> session-title: "Nova conversa";
+    in property <string> session-id;
+    in property <[string]> session-titles;
+    in property <int> session-index: -1;
+    in property <bool> busy;
+    in property <string> route-label;
+    in property <string> usage-label;
+    in property <string> controller-note;
+    in property <[Attachment]> attachments;
+    in property <string> error;
+    in-out property <string> draft;
+    in property <int> scroll-token; // muda a cada mensagem nova → rola para o fim
+
+    callback send(string);
+    callback cancel();
+    callback new-session();
+    callback pick-session(int);
+    callback take-control();
+    callback attach();
+    callback remove-attachment(int);
+    callback choose(int, int, int); // mensagem, segmento, opção
+    callback open-approvals();
+}
+
+component Bubble inherits Rectangle {
+    in property <Msg> msg;
+    in property <int> index;
+    // Largura disponível, vinda de fora (evita laço de layout).
+    in property <length> avail: 600px;
+    property <bool> mine: msg.role == "user";
+    property <bool> tool: msg.role == "action" || msg.role == "result";
+    property <color> tone: msg.role == "error" ? Theme.danger
+        : msg.role == "approval" ? Theme.warning
+        : msg.role == "notice" ? Theme.text-3
+        : tool ? Theme.accent-2 : Theme.accent;
+
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: msg.who + ": " + (msg.segs.length > 0 ? msg.segs[0].text : "");
+
+    VerticalLayout {
+        alignment: start;
+        spacing: 4px;
+        HorizontalLayout {
+            alignment: mine ? end : start;
+            spacing: 6px;
+            if !mine: Dot { tone: root.tone; pulse: msg.streaming; y: 4px; }
+            Caption { text: msg.who + (msg.time != "" ? " · " + msg.time : ""); wrap: no-wrap; }
+        }
+        HorizontalLayout {
+            alignment: mine ? end : stretch;
+            Rectangle {
+                max-width: mine ? root.avail * 0.82 : root.avail;
+                border-radius: Theme.radius-l;
+                background: mine ? @linear-gradient(135deg, Theme.accent.with-alpha(0.9) 0%, Theme.accent-2.with-alpha(0.9) 100%)
+                    : msg.role == "assistant" ? Theme.glass
+                    : tone.with-alpha(0.08);
+                border-width: mine ? 0px : 1px;
+                border-color: mine ? transparent : msg.role == "assistant" ? Theme.glass-edge-2 : tone.with-alpha(0.22);
+                VerticalLayout {
+                    padding: Theme.sp-3;
+                    padding-left: Theme.sp-4;
+                    padding-right: Theme.sp-4;
+                    spacing: Theme.sp-2;
+                    for seg[si] in msg.segs: VerticalLayout {
+                        spacing: 6px;
+                        if seg.title != "" && seg.kind != "text": Text {
+                            text: seg.title;
+                            color: Theme.text;
+                            font-weight: 650;
+                            wrap: word-wrap;
+                        }
+                        if seg.kind == "text": Text {
+                            text: seg.text;
+                            color: mine ? Theme.on-accent : Theme.text;
+                            font-size: tool ? Theme.fs-body - 1px : Theme.fs-body;
+                            wrap: word-wrap;
+                        }
+                        if seg.kind == "code": Rectangle {
+                            border-radius: Theme.radius-s;
+                            background: Theme.dark ? #00000055 : #0000000c;
+                            VerticalLayout {
+                                padding: Theme.sp-3;
+                                Mono { text: seg.text; }
+                            }
+                        }
+                        if seg.kind == "chart": Image {
+                            source: seg.chart;
+                            width: min(root.avail - 2 * Theme.sp-4, 560px);
+                            height: self.width * seg.chart-ratio;
+                            image-fit: contain;
+                            accessible-role: AccessibleRole.image;
+                            accessible-label: seg.title != "" ? "Gráfico: " + seg.title : "Gráfico";
+                            accessible-description: seg.text;
+                        }
+                        if seg.kind == "metric": HorizontalLayout {
+                            spacing: Theme.sp-3;
+                            alignment: start;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: seg.text + ": " + seg.value + " " + seg.delta;
+                            VerticalLayout {
+                                Caption { text: seg.text; color: Theme.text-2; }
+                                Text {
+                                    text: seg.value;
+                                    color: Theme.text;
+                                    font-size: Theme.fs-display;
+                                    font-weight: 750;
+                                }
+                            }
+                            if seg.delta != "": Badge {
+                                text: (seg.trend == "up" ? "▲ " : seg.trend == "down" ? "▼ " : "") + seg.delta;
+                                tone: seg.trend == "up" ? Theme.success : seg.trend == "down" ? Theme.danger : Theme.text-2;
+                            }
+                        }
+                        if seg.kind == "table": Rectangle {
+                            border-radius: Theme.radius-s;
+                            border-width: 1px;
+                            border-color: Theme.separator;
+                            clip: true;
+                            accessible-role: AccessibleRole.table;
+                            accessible-label: seg.title != "" ? "Tabela: " + seg.title : "Tabela";
+                            VerticalLayout {
+                                HorizontalLayout {
+                                    padding: 8px;
+                                    spacing: 10px;
+                                    for c in seg.columns: Text {
+                                        text: c;
+                                        color: Theme.text-2;
+                                        font-weight: 700;
+                                        font-size: Theme.fs-caption + 0.5px;
+                                        horizontal-stretch: 1;
+                                        overflow: elide;
+                                    }
+                                }
+                                for row[ri] in seg.rows: Rectangle {
+                                    background: Math.mod(ri, 2) == 0 ? Theme.glass-hover : transparent;
+                                    HorizontalLayout {
+                                        padding: 8px;
+                                        spacing: 10px;
+                                        for cell in row.cells: Text {
+                                            text: cell;
+                                            color: Theme.text;
+                                            horizontal-stretch: 1;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if seg.kind == "choices" || seg.kind == "buttons": VerticalLayout {
+                            spacing: 6px;
+                            if seg.text != "": Body { text: seg.text; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                for opt[oi] in seg.options: Btn {
+                                    text: opt;
+                                    kind: seg.kind == "buttons" ? "primary" : "secondary";
+                                    enabled: !msg.locked;
+                                    compact: true;
+                                    tooltip: msg.locked ? "Já respondido" : "Responder: " + opt;
+                                    clicked => { ChatState.choose(root.index, si, oi); }
+                                }
+                            }
+                            if msg.locked: Caption { text: "Respondido — widgets do modelo travam após a resposta."; }
+                        }
+                    }
+                    if msg.role == "approval": HorizontalLayout {
+                        alignment: start;
+                        Btn {
+                            text: "Revisar no painel de aprovações";
+                            icon: Icons.shield;
+                            has-icon: true;
+                            compact: true;
+                            clicked => { ChatState.open-approvals(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ChatScreen inherits Rectangle {
+    VerticalLayout {
+        spacing: Theme.sp-2;
+
+        // Cabeçalho da sessão
+        HorizontalLayout {
+            spacing: Theme.sp-2;
+            padding-left: Theme.sp-2;
+            padding-right: Theme.sp-1;
+            cross-axis-alignment: center;
+            ComboBox {
+                horizontal-stretch: 1;
+                max-width: 420px;
+                model: ChatState.session-titles;
+                current-index: ChatState.session-index;
+                accessible-label: "Sessão atual";
+                selected => { ChatState.pick-session(self.current-index); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if ChatState.route-label != "": Badge { text: ChatState.route-label; tone: Theme.accent-2; }
+            if ChatState.usage-label != "": Badge { text: ChatState.usage-label; tone: Theme.text-2; }
+            Btn {
+                text: "Assumir controle";
+                icon: Icons.hand;
+                has-icon: true;
+                compact: true;
+                enabled: ChatState.session-id != "";
+                tooltip: "Assumir o controle desta sessão a partir desta janela";
+                clicked => { ChatState.take-control(); }
+            }
+            Btn {
+                text: "Nova conversa";
+                icon: Icons.plus;
+                has-icon: true;
+                compact: true;
+                kind: "primary";
+                clicked => { ChatState.new-session(); }
+            }
+        }
+        if ChatState.controller-note != "": HorizontalLayout { padding-left: Theme.sp-2; Caption { text: ChatState.controller-note; } }
+
+        // Mensagens
+        Rectangle {
+            vertical-stretch: 1;
+            if ChatState.messages.length == 0: EmptyState {
+                icon: Icons.sparkles;
+                title: ChatState.session-id == "" ? "Comece uma conversa" : "Nada por aqui ainda";
+                hint: "Peça uma tarefa. Ações sensíveis passam pela sua política e podem pedir aprovação.";
+            }
+            scroll := ScrollView {
+                visible: ChatState.messages.length > 0;
+                property <int> token: ChatState.scroll-token;
+                changed token => {
+                    // Rola para o fim quando chega conteúdo novo.
+                    self.content-y = min(0px, self.visible-height - self.content-height);
+                }
+                changed content-height => {
+                    self.content-y = min(0px, self.visible-height - self.content-height);
+                }
+                VerticalLayout {
+                    padding: Theme.sp-3;
+                    padding-bottom: Theme.sp-5;
+                    spacing: Theme.sp-4;
+                    for m[i] in ChatState.messages: Bubble { msg: m; index: i; avail: scroll.visible-width - 2 * Theme.sp-3; }
+                }
+            }
+        }
+
+        Banner { text: ChatState.error; level: "error"; }
+
+        // Compositor
+        Glass {
+            blur: true;
+            radius: Theme.radius-xl;
+            VerticalLayout {
+                padding: Theme.sp-2;
+                padding-left: Theme.sp-3;
+                spacing: Theme.sp-2;
+                if ChatState.attachments.length > 0: HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    for a[ai] in ChatState.attachments: Rectangle {
+                        height: 30px;
+                        width: chip.preferred-width;
+                        border-radius: 15px;
+                        background: Theme.glass-hover;
+                        chip := HorizontalLayout {
+                            padding-left: 10px;
+                            spacing: 4px;
+                            cross-axis-alignment: center;
+                            Image { source: a.kind == "audio" ? Icons.mic : Icons.media; colorize: Theme.text-2; width: 14px; height: 14px; }
+                            Caption { text: a.path; wrap: no-wrap; overflow: elide; max-width: 220px; color: Theme.text; }
+                            IconBtn {
+                                icon: Icons.close;
+                                label: "Remover anexo " + a.path;
+                                compact: true;
+                                clicked => { ChatState.remove-attachment(ai); }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Theme.sp-2;
+                    cross-axis-alignment: end;
+                    IconBtn {
+                        icon: Icons.attach;
+                        label: "Anexar imagem ou áudio";
+                        enabled: ChatState.attachments.length < 4;
+                        clicked => { ChatState.attach(); }
+                    }
+                    keys := FocusScope {
+                        horizontal-stretch: 1;
+                        // Enter envia; Shift+Enter quebra a linha.
+                        capture-key-pressed(e) => {
+                            if (e.text == "\n" && !e.modifiers.shift) {
+                                if (!ChatState.busy && input.text != "") {
+                                    ChatState.send(input.text);
+                                }
+                                return accept;
+                            }
+                            return reject;
+                        }
+                        input := TextEdit {
+                            text <=> ChatState.draft;
+                            placeholder-text: ChatState.busy ? "Aguardando a resposta…" : "Mensagem para o kAI (Enter envia, Shift+Enter quebra linha)";
+                            wrap: word-wrap;
+                            min-height: 44px;
+                            max-height: 160px;
+                            accessible-label: "Mensagem";
+                        }
+                    }
+                    if !ChatState.busy: Btn {
+                        icon: Icons.send;
+                        has-icon: true;
+                        kind: "primary";
+                        tooltip: "Enviar mensagem";
+                        enabled: ChatState.draft != "";
+                        clicked => { ChatState.send(ChatState.draft); }
+                    }
+                    if ChatState.busy: Btn {
+                        icon: Icons.stop;
+                        has-icon: true;
+                        kind: "danger";
+                        tooltip: "Cancelar execução";
+                        clicked => { ChatState.cancel(); }
+                    }
+                }
+            }
+        }
+    }
 }

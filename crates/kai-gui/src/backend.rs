@@ -75,6 +75,17 @@ impl ThreadBackend {
             std::thread::spawn(move || {
                 while alive.load(Ordering::SeqCst) {
                     let Ok(call) = rx.recv() else { break };
+                    if call.method.starts_with("local.") {
+                        let deliver = deliver.clone();
+                        std::thread::spawn(move || {
+                            let result = crate::local::run(&call.method, &call.params);
+                            deliver(Inbound::Reply {
+                                tag: call.tag,
+                                result,
+                            });
+                        });
+                        continue;
+                    }
                     let client = slot.lock().unwrap().clone();
                     let deliver = deliver.clone();
                     match client {

@@ -140,7 +140,7 @@ pub(crate) fn nice_ticks(min: f64, max: f64, target: usize) -> (Vec<f64>, f64) {
     (ticks, step)
 }
 
-fn fmt_cell(c: &Cell) -> String {
+pub(crate) fn fmt_cell(c: &Cell) -> String {
     match c {
         Cell::Number(n) => fmt_num(*n),
         Cell::Text(s) => s.clone(),

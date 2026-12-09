@@ -1,13 +1,99 @@
-// Tela: Aprovações (esqueleto — a implementação substitui este arquivo).
-import { Theme } from "../theme.slint";
-import { ScreenHeader } from "../components/base.slint";
+// Tela: Aprovações. Único lugar da GUI que decide uma Aprovação (spec 5.4).
+// Mostra a ferramenta e o resumo exato (comando/diff/domínio) vindos do daemon.
 
-export global ApprovalsState {
-    callback refresh();
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Icons } from "../icons.slint";
+import { Btn, Badge, Caption, Mono, Card, ScreenHeader, EmptyState, Banner } from "../components/base.slint";
+
+export struct ApprovalRow {
+    id: string,
+    tool: string,
+    summary: string,
+    session: string,
+    created: string,
 }
 
-export component ApprovalsScreen inherits VerticalLayout {
-    padding: Theme.sp-5;
-    ScreenHeader { title: "Aprovações"; }
-    Rectangle { vertical-stretch: 1; }
+export global ApprovalsState {
+    in property <[ApprovalRow]> items;
+    in property <string> error;
+    in property <bool> loading;
+    callback refresh();
+    // decisão: approve | deny ; escopo: once | session | always
+    callback decide(string, string, string);
+}
+
+export component ApprovalsScreen inherits Rectangle {
+    VerticalLayout {
+        padding: Theme.sp-4;
+        spacing: Theme.sp-3;
+        ScreenHeader {
+            title: "Aprovações";
+            subtitle: "Ações que a política mandou perguntar. Nada aqui é decidido pelo modelo.";
+            Btn {
+                text: "Atualizar";
+                icon: Icons.refresh;
+                has-icon: true;
+                compact: true;
+                clicked => { ApprovalsState.refresh(); }
+            }
+        }
+        Banner { text: ApprovalsState.error; }
+        if ApprovalsState.items.length == 0: EmptyState {
+            vertical-stretch: 1;
+            icon: Icons.shield;
+            title: "Nenhuma aprovação pendente";
+            hint: "Quando uma ação sensível precisar da sua confirmação, ela aparece aqui.";
+        }
+        if ApprovalsState.items.length > 0: ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: Theme.sp-3;
+                for a in ApprovalsState.items: Card {
+                    accessible-role: AccessibleRole.groupbox;
+                    accessible-label: "Aprovação: " + a.tool;
+                    HorizontalLayout {
+                        spacing: Theme.sp-2;
+                        Badge { text: a.tool; tone: Theme.warning; }
+                        Caption { text: "sessão " + a.session + " · " + a.created; vertical-alignment: center; }
+                    }
+                    Rectangle {
+                        border-radius: Theme.radius-s;
+                        background: Theme.dark ? #00000055 : #0000000c;
+                        VerticalLayout {
+                            padding: Theme.sp-3;
+                            Mono { text: a.summary; }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.sp-2;
+                        alignment: end;
+                        Btn {
+                            text: "Negar";
+                            kind: "danger";
+                            tooltip: "Negar esta ação";
+                            clicked => { ApprovalsState.decide(a.id, "deny", "once"); }
+                        }
+                        Btn {
+                            text: "Negar sempre";
+                            kind: "ghost";
+                            tooltip: "Negar e lembrar a regra";
+                            clicked => { ApprovalsState.decide(a.id, "deny", "always"); }
+                        }
+                        Btn {
+                            text: "Permitir nesta sessão";
+                            tooltip: "Permitir esta ação e as iguais até o fim da sessão";
+                            clicked => { ApprovalsState.decide(a.id, "approve", "session"); }
+                        }
+                        Btn {
+                            text: "Permitir uma vez";
+                            kind: "primary";
+                            tooltip: "Permitir só esta execução";
+                            clicked => { ApprovalsState.decide(a.id, "approve", "once"); }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
