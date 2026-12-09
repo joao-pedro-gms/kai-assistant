@@ -202,6 +202,77 @@ pub mod methods {
     pub const MEDIA_LISTEN: &str = "media.listen";
     pub const MEDIA_DECIDE: &str = "media.decide";
     pub const MEDIA_RERANK: &str = "media.rerank";
+
+    // ---- configuração e segredos (o daemon valida, grava, audita e recarrega) ----
+    /// Configuração efetiva, sem valores de segredo (`api_key` vira `api_key_ref`).
+    pub const CONFIG_GET: &str = "config.get";
+    pub const PROVIDER_PRESETS: &str = "provider.presets";
+    pub const CONFIG_PROVIDER_UPSERT: &str = "config.provider_upsert";
+    pub const CONFIG_PROVIDER_REMOVE: &str = "config.provider_remove";
+    pub const CONFIG_POLICY_SET: &str = "config.policy_set";
+    /// Avalia uma ação contra regras propostas antes de salvá-las.
+    pub const CONFIG_POLICY_PREVIEW: &str = "config.policy_preview";
+    pub const CONFIG_SECTION_SET: &str = "config.section_set";
+    pub const PROVIDER_TEST: &str = "provider.test";
+    /// O valor vai direto ao Secret Service e nunca é devolvido.
+    pub const SECRET_SET: &str = "secret.set";
+    pub const SECRET_DELETE: &str = "secret.delete";
+    pub const SECRET_STATUS: &str = "secret.status";
+    pub const DAEMON_RELOAD: &str = "daemon.reload";
+    pub const AUDIT_LIST: &str = "audit.list";
+
+    /// Every method the daemon answers, for parity checks in clients and tests.
+    pub const ALL: &[&str] = &[
+        STATUS,
+        SESSION_CREATE,
+        SESSION_LIST,
+        SESSION_GET,
+        SESSION_SEND,
+        SESSION_CANCEL,
+        SESSION_TAKE_CONTROL,
+        SESSION_RENAME,
+        APPROVAL_LIST,
+        APPROVAL_DECIDE,
+        EVENTS_SUBSCRIBE,
+        JOB_LIST,
+        JOB_ADD,
+        JOB_CANCEL,
+        MEMORY_INDEX,
+        MEMORY_SEARCH,
+        PROVIDER_LIST,
+        TOOL_LIST,
+        RUN_GET,
+        DOCTOR,
+        ASK,
+        SHUTDOWN,
+        MEDIA_MODELS,
+        ROUTING_EXPLAIN,
+        TOKENS_STATS,
+        TOKENS_RETRIEVE,
+        TOKENS_HEADROOM_INSTALL,
+        TOKENS_PONYTAIL_INSTALL,
+        MEDIA_IMAGE,
+        MEDIA_TTS,
+        MEDIA_TRANSCRIBE,
+        MEDIA_EMBED,
+        MEDIA_DESCRIBE,
+        MEDIA_LISTEN,
+        MEDIA_DECIDE,
+        MEDIA_RERANK,
+        CONFIG_GET,
+        PROVIDER_PRESETS,
+        CONFIG_PROVIDER_UPSERT,
+        CONFIG_PROVIDER_REMOVE,
+        CONFIG_POLICY_SET,
+        CONFIG_POLICY_PREVIEW,
+        CONFIG_SECTION_SET,
+        PROVIDER_TEST,
+        SECRET_SET,
+        SECRET_DELETE,
+        SECRET_STATUS,
+        DAEMON_RELOAD,
+        AUDIT_LIST,
+    ];
 }
 
 /// DTOs exchanged over the wire. Kept deliberately flat strings/ints so clients
@@ -291,6 +362,37 @@ pub struct ToolSpec {
     pub description: String,
     #[serde(default)]
     pub schema: Value,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::methods::*;
+
+    #[test]
+    fn method_names_are_unique_and_namespaced() {
+        let mut seen = std::collections::HashSet::new();
+        for m in ALL {
+            assert!(m.contains('.'), "{m} sem namespace");
+            assert!(seen.insert(*m), "{m} duplicado");
+        }
+        for m in [
+            CONFIG_GET,
+            PROVIDER_PRESETS,
+            CONFIG_PROVIDER_UPSERT,
+            CONFIG_PROVIDER_REMOVE,
+            CONFIG_POLICY_SET,
+            CONFIG_POLICY_PREVIEW,
+            CONFIG_SECTION_SET,
+            PROVIDER_TEST,
+            SECRET_SET,
+            SECRET_DELETE,
+            SECRET_STATUS,
+            DAEMON_RELOAD,
+            AUDIT_LIST,
+        ] {
+            assert!(ALL.contains(&m), "{m} fora de ALL");
+        }
+    }
 }
 
 pub fn to_value<T: Serialize>(v: &T) -> Value {
