@@ -1,0 +1,13 @@
+// Tela: Boas-vindas (esqueleto — a implementação substitui este arquivo).
+import { Theme } from "../theme.slint";
+import { ScreenHeader } from "../components/base.slint";
+
+export global OnboardingState {
+    callback refresh();
+}
+
+export component OnboardingScreen inherits VerticalLayout {
+    padding: Theme.sp-5;
+    ScreenHeader { title: "Boas-vindas"; }
+    Rectangle { vertical-stretch: 1; }
+}

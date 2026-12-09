@@ -1,0 +1,13 @@
+// Tela: Aprovações (esqueleto — a implementação substitui este arquivo).
+import { Theme } from "../theme.slint";
+import { ScreenHeader } from "../components/base.slint";
+
+export global ApprovalsState {
+    callback refresh();
+}
+
+export component ApprovalsScreen inherits VerticalLayout {
+    padding: Theme.sp-5;
+    ScreenHeader { title: "Aprovações"; }
+    Rectangle { vertical-stretch: 1; }
+}

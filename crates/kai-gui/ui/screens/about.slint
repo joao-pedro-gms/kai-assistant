@@ -1,0 +1,13 @@
+// Tela: Sobre (esqueleto — a implementação substitui este arquivo).
+import { Theme } from "../theme.slint";
+import { ScreenHeader } from "../components/base.slint";
+
+export global AboutState {
+    callback refresh();
+}
+
+export component AboutScreen inherits VerticalLayout {
+    padding: Theme.sp-5;
+    ScreenHeader { title: "Sobre"; }
+    Rectangle { vertical-stretch: 1; }
+}

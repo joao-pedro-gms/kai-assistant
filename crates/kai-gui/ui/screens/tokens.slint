@@ -1,0 +1,13 @@
+// Tela: Tokens (esqueleto — a implementação substitui este arquivo).
+import { Theme } from "../theme.slint";
+import { ScreenHeader } from "../components/base.slint";
+
+export global TokensState {
+    callback refresh();
+}
+
+export component TokensScreen inherits VerticalLayout {
+    padding: Theme.sp-5;
+    ScreenHeader { title: "Tokens"; }
+    Rectangle { vertical-stretch: 1; }
+}

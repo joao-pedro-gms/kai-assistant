@@ -1,0 +1,14 @@
+// Tela: Configurações (esqueleto — a implementação substitui este arquivo).
+import { Theme } from "../theme.slint";
+import { ScreenHeader } from "../components/base.slint";
+
+export global SettingsState {
+    callback refresh();
+    callback set-theme(string);
+}
+
+export component SettingsScreen inherits VerticalLayout {
+    padding: Theme.sp-5;
+    ScreenHeader { title: "Configurações"; }
+    Rectangle { vertical-stretch: 1; }
+}

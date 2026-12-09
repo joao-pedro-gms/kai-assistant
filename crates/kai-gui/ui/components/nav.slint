@@ -1,0 +1,172 @@
+// Navegação adaptativa: barra completa, trilho de ícones ou gaveta — o mesmo
+// componente, governado por `Breakpoints` (sem `if` por faixa espalhados).
+
+import { Theme } from "../theme.slint";
+import { Icons } from "../icons.slint";
+import { AppState } from "../globals.slint";
+import { Dot, Caption } from "base.slint";
+
+component NavEntry inherits Rectangle {
+    in property <string> id;
+    in property <string> label;
+    in property <image> icon;
+    in property <int> badge;
+    in property <bool> wide;
+    property <bool> active: AppState.screen == id;
+    callback activate();
+
+    accessible-role: AccessibleRole.button;
+    accessible-label: label;
+    accessible-item-selectable: true;
+    accessible-item-selected: active;
+    accessible-action-default => { root.activate(); }
+
+    height: 42px;
+    border-radius: Theme.radius-m;
+    background: active ? Theme.accent.with-alpha(Theme.dark ? 0.22 : 0.14)
+        : touch.has-hover ? Theme.glass-hover : transparent;
+    animate background { duration: Theme.fast; }
+
+    Rectangle {
+        x: 0px;
+        width: 3px;
+        height: active ? 20px : 0px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 1.5px;
+        background: Theme.accent;
+        animate height { duration: Theme.normal; easing: ease-out; }
+    }
+
+    Image {
+        source: root.icon;
+        colorize: active ? Theme.accent : Theme.text-2;
+        width: 20px;
+        height: 20px;
+        x: wide ? 14px : (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        animate x { duration: Theme.normal; easing: ease-in-out; }
+    }
+    if wide: Text {
+        x: 46px;
+        width: parent.width - 46px - 36px;
+        height: parent.height;
+        text: root.label;
+        color: active ? Theme.text : Theme.text-2;
+        font-size: Theme.fs-body;
+        font-weight: active ? 650 : 500;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if badge > 0: Rectangle {
+        x: wide ? parent.width - self.width - 10px : parent.width - self.width - 6px;
+        y: wide ? (parent.height - self.height) / 2 : 5px;
+        width: max(18px, badge-text.preferred-width + 10px);
+        height: 18px;
+        border-radius: 9px;
+        background: Theme.danger;
+        badge-text := Text {
+            text: root.badge > 99 ? "99+" : root.badge;
+            color: white;
+            font-size: 10.5px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.activate(); }
+    }
+}
+
+export component NavPanel inherits Rectangle {
+    in property <bool> wide;
+    callback picked(string);
+
+    VerticalLayout {
+        padding: Theme.sp-3;
+        padding-top: Theme.sp-2;
+        spacing: 2px;
+
+        // Marca
+        Rectangle {
+            height: 52px;
+            Image {
+                source: Icons.logo;
+                x: wide ? 12px : (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 24px;
+                height: 24px;
+                colorize: @linear-gradient(135deg, Theme.accent 0%, Theme.accent-2 100%);
+                animate x { duration: Theme.normal; }
+            }
+            if wide: Text {
+                x: 46px;
+                y: (parent.height - self.height) / 2;
+                text: "kAI Assistant";
+                color: Theme.text;
+                font-size: Theme.fs-title;
+                font-weight: 750;
+            }
+        }
+
+        for item in [
+            { id: "chat", label: "Conversa", icon: Icons.chat },
+            { id: "approvals", label: "Aprovações", icon: Icons.shield },
+            { id: "sessions", label: "Sessões", icon: Icons.sessions },
+            { id: "jobs", label: "Jobs", icon: Icons.clock },
+            { id: "memory", label: "Memória", icon: Icons.memory },
+            { id: "providers", label: "Provedores", icon: Icons.providers },
+            { id: "tools", label: "Ferramentas e roteamento", icon: Icons.route },
+            { id: "tokens", label: "Tokens", icon: Icons.tokens },
+            { id: "media", label: "Mídia", icon: Icons.media },
+            { id: "daemon", label: "Daemon e diagnóstico", icon: Icons.daemon },
+            { id: "audit", label: "Auditoria", icon: Icons.audit },
+        ]: NavEntry {
+            id: item.id;
+            label: item.label;
+            icon: item.icon;
+            wide: root.wide;
+            badge: item.id == "approvals" ? AppState.pending-approvals : 0;
+            activate => { root.picked(item.id); }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
+        NavEntry {
+            id: "settings";
+            label: "Configurações";
+            icon: Icons.settings;
+            wide: root.wide;
+            activate => { root.picked("settings"); }
+        }
+        NavEntry {
+            id: "about";
+            label: "Sobre";
+            icon: Icons.info;
+            wide: root.wide;
+            activate => { root.picked("about"); }
+        }
+
+        // Estado da conexão
+        Rectangle {
+            height: 40px;
+            accessible-role: AccessibleRole.text;
+            accessible-label: AppState.connected ? "Daemon conectado" : "Daemon desconectado";
+            Dot {
+                x: wide ? 18px : (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                tone: AppState.connected ? Theme.success : Theme.danger;
+                pulse: !AppState.connected;
+            }
+            if wide: Caption {
+                x: 36px;
+                y: (parent.height - self.height) / 2;
+                width: parent.width - 40px;
+                text: AppState.connected ? "Daemon conectado" + (AppState.version != "" ? " · v" + AppState.version : "") : "Daemon desconectado";
+                overflow: elide;
+                wrap: no-wrap;
+            }
+        }
+    }
+}

@@ -1,0 +1,50 @@
+// Estado global da casca da aplicação (o host escreve; a interface lê e chama).
+
+export struct NavItem {
+    id: string,
+    label: string,
+    badge: int,
+}
+
+export global AppState {
+    in-out property <string> screen: "chat";
+    in property <bool> connected: false;
+    in property <string> conn-note: "Conectando ao daemon…";
+    in property <string> version: "";
+    in property <int> pending-approvals: 0;
+    in property <string> model-label: "";
+
+    // Notificação transitória (toast).
+    in-out property <string> toast: "";
+    in-out property <string> toast-level: "info";
+
+    // Navegação. Preferência persistida pelo host: barra recolhida em telas largas.
+    in-out property <bool> sidebar-collapsed: false;
+    // Gaveta sobreposta (telas estreitas/médias).
+    in-out property <bool> nav-open: false;
+
+    in-out property <bool> onboarding-open: false;
+
+    callback navigate(string);
+    callback nav-pref-changed(bool);
+    callback start-daemon();
+    callback dismiss-toast();
+}
+
+// Classes de largura. Único lugar onde a largura vira comportamento (spec 5.1).
+export global Breakpoints {
+    out property <length> compact-max: 760px;
+    out property <length> medium-max: 1120px;
+    // 0 = compacto (gaveta), 1 = médio (trilho de ícones), 2 = amplo (barra completa)
+    public pure function class(w: length) -> int {
+        return w < compact-max ? 0 : w < medium-max ? 1 : 2;
+    }
+    // Largura da navegação embutida no layout (a gaveta flutua por cima e não conta).
+    public pure function docked-width(cls: int, collapsed: bool) -> length {
+        return cls == 0 ? 0px : cls == 1 ? 76px : collapsed ? 76px : 248px;
+    }
+    // Os rótulos aparecem quando a navegação está larga (embutida ou gaveta aberta).
+    public pure function shows-labels(cls: int, collapsed: bool, open: bool) -> bool {
+        return open || (cls == 2 && !collapsed);
+    }
+}

@@ -1,0 +1,13 @@
+// Tela: Daemon e diagnóstico (esqueleto — a implementação substitui este arquivo).
+import { Theme } from "../theme.slint";
+import { ScreenHeader } from "../components/base.slint";
+
+export global DaemonState {
+    callback refresh();
+}
+
+export component DaemonScreen inherits VerticalLayout {
+    padding: Theme.sp-5;
+    ScreenHeader { title: "Daemon e diagnóstico"; }
+    Rectangle { vertical-stretch: 1; }
+}

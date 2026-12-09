@@ -1,0 +1,13 @@
+// Tela: Mídia (esqueleto — a implementação substitui este arquivo).
+import { Theme } from "../theme.slint";
+import { ScreenHeader } from "../components/base.slint";
+
+export global MediaState {
+    callback refresh();
+}
+
+export component MediaScreen inherits VerticalLayout {
+    padding: Theme.sp-5;
+    ScreenHeader { title: "Mídia"; }
+    Rectangle { vertical-stretch: 1; }
+}

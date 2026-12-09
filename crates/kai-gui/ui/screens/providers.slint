@@ -1,0 +1,13 @@
+// Tela: Provedores (esqueleto — a implementação substitui este arquivo).
+import { Theme } from "../theme.slint";
+import { ScreenHeader } from "../components/base.slint";
+
+export global ProvidersState {
+    callback refresh();
+}
+
+export component ProvidersScreen inherits VerticalLayout {
+    padding: Theme.sp-5;
+    ScreenHeader { title: "Provedores"; }
+    Rectangle { vertical-stretch: 1; }
+}

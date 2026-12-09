@@ -1,0 +1,13 @@
+// Tela: Conversa (esqueleto — a implementação substitui este arquivo).
+import { Theme } from "../theme.slint";
+import { ScreenHeader } from "../components/base.slint";
+
+export global ChatState {
+    callback refresh();
+}
+
+export component ChatScreen inherits VerticalLayout {
+    padding: Theme.sp-5;
+    ScreenHeader { title: "Conversa"; }
+    Rectangle { vertical-stretch: 1; }
+}

@@ -1,0 +1,297 @@
+// Janela principal: fundo vivo, navegação adaptativa, barra superior e telas.
+
+import { Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { AppState, Breakpoints, NavItem } from "globals.slint";
+import { Glass, IconBtn, Btn, Caption, Banner } from "components/base.slint";
+import { NavPanel } from "components/nav.slint";
+
+import { ChatScreen, ChatState } from "screens/chat.slint";
+import { ApprovalsScreen, ApprovalsState } from "screens/approvals.slint";
+import { SessionsScreen, SessionsState } from "screens/sessions.slint";
+import { JobsScreen, JobsState } from "screens/jobs.slint";
+import { MemoryScreen, MemoryState } from "screens/memory.slint";
+import { ProvidersScreen, ProvidersState } from "screens/providers.slint";
+import { ToolsScreen, ToolsState } from "screens/tools.slint";
+import { TokensScreen, TokensState } from "screens/tokens.slint";
+import { MediaScreen, MediaState } from "screens/media.slint";
+import { DaemonScreen, DaemonState } from "screens/daemon.slint";
+import { AuditScreen, AuditState } from "screens/audit.slint";
+import { SettingsScreen, SettingsState } from "screens/settings.slint";
+import { AboutScreen, AboutState } from "screens/about.slint";
+import { OnboardingScreen, OnboardingState } from "screens/onboarding.slint";
+
+export { Theme, AppState, Breakpoints, NavItem }
+export { ChatState, ApprovalsState, SessionsState, JobsState, MemoryState, ProvidersState }
+export { ToolsState, TokensState, MediaState, DaemonState, AuditState, SettingsState }
+export { AboutState, OnboardingState }
+
+// Fundo: gradiente + formas coloridas lentas, para o vidro ter o que desfocar.
+component Backdrop inherits Rectangle {
+    background: @linear-gradient(160deg, Theme.bg-1 0%, Theme.bg-2 100%);
+    property <float> t: Theme.reduce-motion ? 0 : animation-tick() / 1ms / 26000;
+    Rectangle {
+        width: max(parent.width, parent.height) * 0.75;
+        height: self.width;
+        x: parent.width * (0.05 + 0.04 * Math.sin(t * 360deg)) - self.width * 0.3;
+        y: -self.height * 0.35 + parent.height * 0.03 * Math.cos(t * 360deg);
+        border-radius: self.width / 2;
+        background: @radial-gradient(circle, Theme.blob-1 0%, transparent 70%);
+    }
+    Rectangle {
+        width: max(parent.width, parent.height) * 0.7;
+        height: self.width;
+        x: parent.width * (0.62 + 0.05 * Math.cos(t * 360deg * 0.8));
+        y: parent.height * (0.35 + 0.04 * Math.sin(t * 360deg * 0.8)) - self.height * 0.2;
+        border-radius: self.width / 2;
+        background: @radial-gradient(circle, Theme.blob-2 0%, transparent 70%);
+    }
+    Rectangle {
+        width: max(parent.width, parent.height) * 0.55;
+        height: self.width;
+        x: parent.width * 0.25;
+        y: parent.height * (0.72 + 0.05 * Math.sin(t * 360deg * 1.3));
+        border-radius: self.width / 2;
+        background: @radial-gradient(circle, Theme.blob-3 0%, transparent 70%);
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "kAI Assistant";
+    icon: Icons.logo;
+    preferred-width: 1240px;
+    preferred-height: 820px;
+    min-width: 380px;
+    min-height: 520px;
+    background: Theme.bg-1;
+    default-font-size: Theme.fs-body;
+    default-font-family: Theme.font;
+
+    // Classe de largura atual, exposta para testes e para o host.
+    out property <int> layout-class: Breakpoints.class(root.width);
+    out property <length> nav-width: Breakpoints.docked-width(layout-class, AppState.sidebar-collapsed);
+    out property <bool> nav-labels: Breakpoints.shows-labels(layout-class, AppState.sidebar-collapsed, AppState.nav-open);
+    out property <bool> drawer-visible: AppState.nav-open && (layout-class < 2 || AppState.sidebar-collapsed);
+
+    init => {
+        Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
+    }
+    changed width => {
+        // Ao crescer para a classe ampla, a gaveta sobreposta deixa de fazer sentido.
+        if (layout-class == 2 && !AppState.sidebar-collapsed) { AppState.nav-open = false; }
+    }
+
+    // ☰: sempre tem efeito visível, em qualquer largura (G1; defeito da GUI egui).
+    public function toggle-nav() {
+        if (layout-class == 2) {
+            AppState.sidebar-collapsed = !AppState.sidebar-collapsed;
+            AppState.nav-open = false;
+            AppState.nav-pref-changed(AppState.sidebar-collapsed);
+        } else {
+            AppState.nav-open = !AppState.nav-open;
+        }
+    }
+
+    public function apply-scheme() {
+        Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
+    }
+
+    function go(id: string) {
+        AppState.navigate(id);
+        AppState.nav-open = false;
+    }
+
+    Backdrop { }
+
+    // Navegação embutida no layout.
+    docked := Glass {
+        x: 10px;
+        y: 10px;
+        width: root.nav-width > 0 ? root.nav-width : 0px;
+        height: root.height - 20px;
+        visible: root.nav-width > 0;
+        blur: true;
+        radius: Theme.radius-xl;
+        clip: true;
+        animate width { duration: Theme.normal; easing: ease-in-out; }
+        NavPanel {
+            wide: root.layout-class == 2 && !AppState.sidebar-collapsed;
+            picked(id) => { root.go(id); }
+        }
+    }
+
+    // Conteúdo
+    content := Rectangle {
+        x: docked.visible ? docked.width + 20px : 10px;
+        y: 10px;
+        width: root.width - self.x - 10px;
+        height: root.height - 20px;
+        animate x { duration: Theme.normal; easing: ease-in-out; }
+
+        VerticalLayout {
+            spacing: Theme.sp-2;
+            // Barra superior
+            Glass {
+                height: 54px;
+                blur: true;
+                radius: Theme.radius-l;
+                HorizontalLayout {
+                    padding-left: Theme.sp-2;
+                    padding-right: Theme.sp-3;
+                    spacing: Theme.sp-2;
+                    alignment: stretch;
+                    cross-axis-alignment: center;
+                    IconBtn {
+                        icon: Icons.menu;
+                        label: "Alternar navegação";
+                        clicked => { root.toggle-nav(); }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: AppState.screen == "chat" ? "Conversa" : AppState.screen == "approvals" ? "Aprovações"
+                            : AppState.screen == "sessions" ? "Sessões" : AppState.screen == "jobs" ? "Jobs"
+                            : AppState.screen == "memory" ? "Memória" : AppState.screen == "providers" ? "Provedores"
+                            : AppState.screen == "tools" ? "Ferramentas e roteamento" : AppState.screen == "tokens" ? "Tokens"
+                            : AppState.screen == "media" ? "Mídia" : AppState.screen == "daemon" ? "Daemon e diagnóstico"
+                            : AppState.screen == "audit" ? "Auditoria" : AppState.screen == "settings" ? "Configurações"
+                            : "Sobre";
+                        color: Theme.text;
+                        font-size: Theme.fs-title;
+                        font-weight: 650;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if AppState.model-label != "" && root.layout-class > 0: Caption {
+                        text: AppState.model-label;
+                        vertical-alignment: center;
+                        wrap: no-wrap;
+                        overflow: elide;
+                        max-width: 260px;
+                    }
+                    if AppState.pending-approvals > 0: Btn {
+                        text: root.layout-class > 0 ? AppState.pending-approvals + " pendente(s)" : AppState.pending-approvals;
+                        icon: Icons.shield;
+                        has-icon: true;
+                        compact: true;
+                        kind: "danger";
+                        tooltip: "Abrir aprovações pendentes";
+                        clicked => { root.go("approvals"); }
+                    }
+                    IconBtn {
+                        icon: Theme.dark ? Icons.sun : Icons.moon;
+                        label: Theme.dark ? "Usar tema claro" : "Usar tema escuro";
+                        clicked => {
+                            SettingsState.set-theme(Theme.dark ? "light" : "dark");
+                        }
+                    }
+                }
+            }
+
+            if !AppState.connected: Glass {
+                height: 52px;
+                radius: Theme.radius-m;
+                HorizontalLayout {
+                    padding-left: Theme.sp-4;
+                    padding-right: Theme.sp-2;
+                    spacing: Theme.sp-3;
+                    cross-axis-alignment: center;
+                    Image {
+                        source: Icons.warning;
+                        colorize: Theme.warning;
+                        width: 18px;
+                        height: 18px;
+                    }
+                    Text {
+                        text: AppState.conn-note;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Btn {
+                        text: "Iniciar daemon";
+                        kind: "primary";
+                        compact: true;
+                        clicked => { AppState.start-daemon(); }
+                    }
+                }
+            }
+
+            // Telas
+            Rectangle {
+                vertical-stretch: 1;
+                if AppState.screen == "chat": ChatScreen { }
+                if AppState.screen == "approvals": ApprovalsScreen { }
+                if AppState.screen == "sessions": SessionsScreen { }
+                if AppState.screen == "jobs": JobsScreen { }
+                if AppState.screen == "memory": MemoryScreen { }
+                if AppState.screen == "providers": ProvidersScreen { }
+                if AppState.screen == "tools": ToolsScreen { }
+                if AppState.screen == "tokens": TokensScreen { }
+                if AppState.screen == "media": MediaScreen { }
+                if AppState.screen == "daemon": DaemonScreen { }
+                if AppState.screen == "audit": AuditScreen { }
+                if AppState.screen == "settings": SettingsScreen { }
+                if AppState.screen == "about": AboutScreen { }
+            }
+        }
+    }
+
+    // Gaveta sobreposta (compacto/médio, ou amplo com barra recolhida).
+    if root.drawer-visible: scrim := TouchArea {
+        clicked => { AppState.nav-open = false; }
+        accessible-role: AccessibleRole.button;
+        accessible-label: "Fechar navegação";
+        Rectangle { background: #00000055; }
+    }
+    if root.drawer-visible: Glass {
+        x: 10px;
+        y: 10px;
+        width: min(280px, root.width - 40px);
+        height: root.height - 20px;
+        blur: true;
+        strong: true;
+        radius: Theme.radius-xl;
+        NavPanel {
+            wide: true;
+            picked(id) => { root.go(id); }
+        }
+    }
+
+    // Toast
+    if AppState.toast != "": Rectangle {
+        x: (root.width - self.width) / 2;
+        y: root.height - self.height - 24px;
+        width: min(560px, root.width - 40px);
+        height: toast.preferred-height;
+        toast := Glass {
+            blur: true;
+            strong: true;
+            radius: Theme.radius-l;
+            Banner {
+                text: AppState.toast;
+                level: AppState.toast-level;
+                width: parent.width - 4px;
+                x: 2px;
+                y: 2px;
+            }
+            preferred-height: 60px;
+        }
+        TouchArea {
+            clicked => { AppState.dismiss-toast(); }
+        }
+    }
+
+    // Onboarding (primeira execução, reabrível nas Configurações).
+    if AppState.onboarding-open: Rectangle {
+        background: Theme.bg-1.with-alpha(0.55);
+        TouchArea { }
+        OnboardingScreen {
+            width: min(680px, root.width - 32px);
+            height: min(600px, root.height - 32px);
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+        }
+    }
+}
