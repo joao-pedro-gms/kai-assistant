@@ -89,11 +89,11 @@ Multiusuário; daemon acessível pela rede; swarm/multiagente; marketplace de ex
 - FR-E2. Pipeline de autoria pelo agente: proposta (fonte+manifesto+testes) → build isolado sem rede por padrão → testes em sandbox → aprovação humana do pacote → carga por hash. Sem auto-aprovação em nenhum estágio.
 - FR-E3. Runtime limitado: fuel, deadline, teto de memória, imports somente das Capacidades aprovadas; nenhuma WASI ambiente.
 
-### 3.8b GUI e TUI: responsividade e motion
-- FR-G1. A GUI é responsiva por breakpoints de largura: compacto (<680px, sessões em drawer), padrão (sidebar recolhível animada) e amplo (≥1180px, inspector de sessão/daemon/aprovações). A TUI espelha com breakpoints por colunas (<64 compacto, <148 padrão, ≥148 com inspector).
-- FR-G2. Motion por ocasião, com o mesmo vocabulário nas duas superfícies (`kai-motion`): entrada de mensagem (fade+slide+stagger), atenção de aprovação (pulso), loading (spinner/shimmer/skeleton), sucesso (burst), erro (shake), expandir/recolher (shared-axis) e troca de sessão (fade-through). Durações em tokens (micro 150ms … sucesso 700ms).
-- FR-G3. Movimento reduzido desliga tudo (durações zero, loops parados) por preferência do usuário, `KAI_REDUCED_MOTION` ou `gsettings enable-animations=false`, nas duas superfícies.
-- FR-G4. A GUI usa AccessKit (árvore de acessibilidade), escala com o fator do compositor e persiste tema/movimento/sidebar entre sessões.
+### 3.8b GUI e TUI: responsividade, motion e mídia da interface
+- FR-G1. A GUI (`kai-gui`, Slint 1.19 + Skia, ADR-0016) é responsiva por mecanismo único de breakpoints de largura (`Breakpoints.class`): compacto (`<760px`, gaveta sobreposta), médio (`760..1120px`, trilho de ícones de 76px) e amplo (`>=1120px`, barra lateral recolhível de 248px/76px). O botão `☰` (`toggle-nav()`) produz mudança visível nas três faixas. A TUI espelha com breakpoints por colunas (`<64` compacto, `<148` padrão, `>=148` com inspector).
+- FR-G2. Na GUI, transições e animações são declarativas em Slint sobre tokens em `Theme` (Liquid Glass claro/escuro ao vivo com `backdrop-blur`, formas animadas no fundo, estados de botões/navegação/pulso). Na TUI, `kai-motion` segue provendo o vocabulário de motions por ocasião (entrada, pulso de atenção, spinner/shimmer, burst de sucesso, shake de erro, expandir/recolher e troca de sessão).
+- FR-G3. Movimento reduzido desliga todas as animações: na GUI via `Theme.reduce-motion` (zera `Theme.fast/normal/slow` e para laços decorativos como `Backdrop` e `Dot`), configurável em Configurações, `gui.json` ou `KAI_REDUCED_MOTION=1`; na TUI via `kai-motion` (`MotionPrefs`, `KAI_REDUCED_MOTION=1` ou `gsettings enable-animations=false`).
+- FR-G4. A GUI usa AccessKit (árvore de acessibilidade em todos os controles interativos em pt-BR com acentuação), escala com o fator do compositor, embute fontes Inter e JetBrains Mono (SIL OFL 1.1), persiste apenas preferências locais de UI em `gui.json` (`theme`, `reduce_motion`, `sounds`, `volume`, `sidebar_collapsed`, `onboarding_done`), e exibe `AboutSlint` na tela Sobre em conformidade com a licença Royalty-free 2.0 do Slint.
 
 ### 3.8c Otimização de tokens (Ponytail, RTK, Headroom)
 - FR-TK1. Modo Ponytail configurável (`off|lite|full|ultra`) injetado no fim do system prompt: escada de menor mudança completa (não-existir → já existe → stdlib/plataforma → dependência instalada → uma linha → mínimo que funciona), teste em lógica não-trivial, proibido cortar validação/segurança/acessibilidade. Skill completa instalável em `skills_dir`.
@@ -130,11 +130,12 @@ Premissa comum: as três são **clientes** do mesmo daemon. Estado nunca mora s�
 - Lista de sessões, conversa em streaming, painel de Ações pendentes com decisão por teclado (aprovar uma vez/sessão/padrão, negar), indicador de quem dirige a sessão.
 - Reconexão com replay visualmente contínua; lease tomado por outro cliente aparece explicitamente ("dirigindo: GUI"), com ação de assumir.
 
-### 5.3 GUI (`kai-gui`)
-- Janela principal: sessões, conversa, diffs de escrita e comandos propostos antes de aprovar; configurações de provedor (chave escolhida do Secret Service, nunca digitada em campo que persiste em texto), Política e Jobs.
-- System tray (`StatusNotifierItem` via `ksni`): estado do daemon, aprovações pendentes em destaque, abrir/assumir GUI, sair da GUI (daemon continua).
-- Tema do sistema: paleta e fonte do Plasma ao vivo (portal + `kdeglobals`), escala fracionada respeitada, ícones do tema do sistema.
-- Notificações de Aprovação pendente e fim de Job vindas do daemon (funcionam também com a GUI fechada).
+### 5.3 GUI (`kai-gui`, Slint 1.19 + Skia)
+- Janela Liquid Glass (claro/escuro ao vivo) com 14 telas cobrindo a paridade com CLI/TUI: Conversa (streaming, anexos de imagem/áudio, widgets declarativos), Aprovações, Sessões, Jobs, Memória, Provedores, Ferramentas e roteamento, Tokens, Mídia, Daemon e diagnóstico, Auditoria, Configurações, Sobre (com `AboutSlint` sob licença Royalty-free 2.0) e Onboarding guiado (da detecção do daemon e escolha de provedor/chave até a primeira resposta real).
+- Configuração e segredos exclusivamente pelo daemon: a GUI nunca grava `config.yaml` nem segredos em disco; provedores, presets, política (com pré-visualização `config.policy_preview` antes de salvar) e seções passam por RPC validado/auditado. Segredos digitados vão direto a `secret.set` (Secret Service), são limpos imediatamente dos campos da interface e nunca voltam em `config.get` (apenas `api_key_ref`), toasts, logs ou auditoria.
+- Widgets do modelo (`kai-widgets`): blocos ```` ```kai-widget ```` com vocabulário fechado (`line_chart`, `bar_chart`, `pie_chart`, `table`, `metric`, `choices`, `buttons`) validados antes de desenhar; gráficos viram SVG renderizado como `Image`, blocos inválidos viram texto simples e cliques em `choices`/`buttons` apenas enviam `"escolhi: <rótulo>"` e travam o widget — **nenhum widget jamais decide uma Aprovação** (exclusiva da tela Aprovações).
+- Alertas sonoros embutidos: quatro WAVs curtos (enviar, resposta concluída, aprovação pendente, erro) embutidos no binário e tocados via `pw-play`/`paplay`/`aplay` em processo filho (com fallback silencioso), com volume e toggle em Configurações ou `KAI_GUI_SOUNDS=0`.
+- Integração desktop: notificações de Aprovação pendente e fim de Job vindas do daemon via `notify-send` (funcionam com a GUI fechada); tema claro/escuro e escala do sistema via Slint/winit (`Palette.color-scheme`); system tray (`StatusNotifierItem` via `ksni`) e leitura direta de `kdeglobals` permanecem itens complementares da Fase 3.
 
 ## 6. Modelo de ameaças (resumo normativo)
 

@@ -24,6 +24,7 @@ export global ApprovalsState {
 }
 
 export component ApprovalsScreen inherits Rectangle {
+    property <bool> narrow: root.width < 600px;
     VerticalLayout {
         padding: Theme.sp-4;
         spacing: Theme.sp-3;
@@ -65,7 +66,7 @@ export component ApprovalsScreen inherits Rectangle {
                             Mono { text: a.summary; }
                         }
                     }
-                    HorizontalLayout {
+                    if !root.narrow: HorizontalLayout {
                         spacing: Theme.sp-2;
                         alignment: end;
                         Btn {
@@ -90,6 +91,40 @@ export component ApprovalsScreen inherits Rectangle {
                             kind: "primary";
                             tooltip: "Permitir só esta execução";
                             clicked => { ApprovalsState.decide(a.id, "approve", "once"); }
+                        }
+                    }
+                    if root.narrow: VerticalLayout {
+                        spacing: Theme.sp-2;
+                        HorizontalLayout {
+                            spacing: Theme.sp-2;
+                            alignment: end;
+                            Btn {
+                                text: "Negar";
+                                kind: "danger";
+                                tooltip: "Negar esta ação";
+                                clicked => { ApprovalsState.decide(a.id, "deny", "once"); }
+                            }
+                            Btn {
+                                text: "Negar sempre";
+                                kind: "ghost";
+                                tooltip: "Negar e lembrar a regra";
+                                clicked => { ApprovalsState.decide(a.id, "deny", "always"); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: Theme.sp-2;
+                            alignment: end;
+                            Btn {
+                                text: "Permitir nesta sessão";
+                                tooltip: "Permitir esta ação e as iguais até o fim da sessão";
+                                clicked => { ApprovalsState.decide(a.id, "approve", "session"); }
+                            }
+                            Btn {
+                                text: "Permitir uma vez";
+                                kind: "primary";
+                                tooltip: "Permitir só esta execução";
+                                clicked => { ApprovalsState.decide(a.id, "approve", "once"); }
+                            }
                         }
                     }
                 }

@@ -364,6 +364,14 @@ pub struct ToolSpec {
     pub schema: Value,
 }
 
+pub fn to_value<T: Serialize>(v: &T) -> Value {
+    serde_json::to_value(v).unwrap_or(Value::Null)
+}
+
+pub fn json_ok() -> Value {
+    json!({"ok": true})
+}
+
 #[cfg(test)]
 mod tests {
     use super::methods::*;
@@ -393,12 +401,4 @@ mod tests {
             assert!(ALL.contains(&m), "{m} fora de ALL");
         }
     }
-}
-
-pub fn to_value<T: Serialize>(v: &T) -> Value {
-    serde_json::to_value(v).unwrap_or(Value::Null)
-}
-
-pub fn json_ok() -> Value {
-    json!({"ok": true})
 }

@@ -26,6 +26,7 @@ pub const SCREENS: &[&str] = &[
     "audit",
     "settings",
     "about",
+    "onboarding",
 ];
 
 #[derive(Debug, Clone)]
@@ -43,7 +44,7 @@ impl Gallery {
             themes.to_vec()
         };
         let widths: Vec<u32> = if widths.is_empty() {
-            vec![1280]
+            vec![480, 900, 1280]
         } else {
             widths.to_vec()
         };
@@ -81,6 +82,9 @@ pub fn run(ctx: Rc<Ctx>, g: Gallery) {
     {
         let mut p = ctx.prefs.borrow_mut();
         p.reduce_motion = true;
+        // Só em memória (nunca grava em disco): evita que o modal apareça
+        // automaticamente por cima das outras telas quando conectado.
+        p.onboarding_done = true;
     }
     let idx = Rc::new(Cell::new(0usize));
     let phase = Rc::new(Cell::new(false));
@@ -105,7 +109,16 @@ pub fn run(ctx: Rc<Ctx>, g: Gallery) {
                     crate::screens::chat::rerender(&ctx);
                     ui.window()
                         .set_size(slint::LogicalSize::new(width as f32, 860.0));
-                    ctx.navigate(&screen);
+                    if screen == "onboarding" {
+                        crate::screens::onboarding::open(&ctx);
+                        if ctx.connected.get() {
+                            ui.global::<crate::ui::OnboardingState>().invoke_refresh();
+                        }
+                    } else {
+                        ui.global::<crate::ui::AppState>()
+                            .set_onboarding_open(false);
+                        ctx.navigate(&screen);
+                    }
                     phase.set(true);
                 } else {
                     // Captura.
@@ -128,4 +141,28 @@ pub fn run(ctx: Rc<Ctx>, g: Gallery) {
     });
     // Mantém o timer vivo até o fim do laço de eventos.
     std::mem::forget(timer);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_widths_and_onboarding_screen_are_included() {
+        assert!(SCREENS.contains(&"onboarding"));
+        assert!(SCREENS.contains(&"about"));
+        let g = Gallery::new(PathBuf::from("/tmp/g"), &[], &[], &[]);
+        assert!(g.shots.iter().any(|(_, w, _)| *w == 480));
+        assert!(g.shots.iter().any(|(_, w, _)| *w == 900));
+        assert!(g.shots.iter().any(|(_, w, _)| *w == 1280));
+        assert!(g.shots.iter().any(|(_, _, s)| s == "onboarding"));
+
+        let custom = Gallery::new(
+            PathBuf::from("/tmp/g"),
+            &["dark".into()],
+            &[640],
+            &["chat".into()],
+        );
+        assert_eq!(custom.shots, vec![("dark".into(), 640, "chat".into())]);
+    }
 }

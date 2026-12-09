@@ -1144,7 +1144,10 @@ fn run_once(
     if json {
         println!("{}", serde_json::to_string_pretty(&v)?);
     } else {
-        println!("{}", v["text"].as_str().unwrap_or(""));
+        println!(
+            "{}",
+            kai_widgets::to_plain(v["text"].as_str().unwrap_or(""))
+        );
     }
     Ok(())
 }
@@ -1161,7 +1164,11 @@ fn chat(socket: Option<PathBuf>, session: Option<String>, new: bool) -> Result<(
     let v = c.call(methods::SESSION_GET, json!({"session_id": s.id}))?;
     let turns: Vec<TurnInfo> = serde_json::from_value(v["turns"].clone())?;
     for t in &turns {
-        println!("\n[{}] {}", t.role, t.content);
+        println!(
+            "\n[{}] {}",
+            t.role,
+            format_turn_content(&t.role, &t.content)
+        );
     }
     println!("\nDigite sua mensagem. /approve <id> [sempre|sessao], /deny <id>, /cancel, /attach <arquivo>, /exit");
     let mut pending_attachments: Vec<Value> = Vec::new();
@@ -1456,7 +1463,12 @@ fn session_cmd(action: SessionAction, socket: Option<PathBuf>, json: bool) -> Re
                 let turns: Vec<TurnInfo> =
                     serde_json::from_value(v["turns"].clone()).unwrap_or_default();
                 for t in turns {
-                    println!("\n[{}] {}\n{}", t.role, t.created_at, t.content);
+                    println!(
+                        "\n[{}] {}\n{}",
+                        t.role,
+                        t.created_at,
+                        format_turn_content(&t.role, &t.content)
+                    );
                 }
                 let approvals: Vec<ApprovalInfo> =
                     serde_json::from_value(v["pending_approvals"].clone()).unwrap_or_default();
@@ -1767,7 +1779,18 @@ fn demo(socket: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+fn format_turn_content(role: &str, content: &str) -> String {
+    if role == "assistant" {
+        kai_widgets::to_plain(content)
+    } else {
+        content.to_string()
+    }
+}
+
 fn truncate(s: &str, n: usize) -> String {
+    if n == 0 {
+        return String::new();
+    }
     if s.chars().count() <= n {
         s.to_string()
     } else {
@@ -1802,5 +1825,23 @@ mod tests {
         assert_eq!(strip_newline("abc\r\n".into()), "abc");
         assert_eq!(strip_newline(" a b ".into()), " a b ");
         assert_eq!(strip_newline("abc".into()), "abc");
+    }
+
+    #[test]
+    fn chat_history_replay_formats_assistant_widgets_as_plain_text() {
+        let raw = "Veja:\n```kai-widget\n{\"type\":\"metric\",\"label\":\"CPU\",\"value\":42}\n```\nPronto.";
+        let assistant = format_turn_content("assistant", raw);
+        assert!(!assistant.contains("```kai-widget"));
+        assert!(assistant.contains("CPU"));
+        assert!(assistant.contains("42"));
+        // Turno de usuário preserva texto original.
+        assert_eq!(format_turn_content("user", raw), raw);
+    }
+
+    #[test]
+    fn truncate_handles_zero_and_utf8() {
+        assert_eq!(truncate("olá mundo", 0), "");
+        assert_eq!(truncate("olá", 3), "olá");
+        assert_eq!(truncate("ação longa", 4), "açã…");
     }
 }

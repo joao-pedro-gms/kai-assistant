@@ -4,7 +4,7 @@ pkgver=0.1.0
 pkgrel=1
 pkgdesc="Agente de IA local com daemon, CLI, TUI e GUI para Linux (Wayland/KDE)"
 arch=('x86_64' 'aarch64')
-url="https://github.com/kai-assistant/kai-assistant"
+url="https://github.com/joao-pedro-gms/kai-assistant"
 license=('MIT')
 # GUI em Slint + Skia: fontconfig/freetype ligados; wayland/xkbcommon/libx11 via dlopen.
 depends=('gcc-libs' 'fontconfig' 'freetype2' 'libxkbcommon' 'wayland')

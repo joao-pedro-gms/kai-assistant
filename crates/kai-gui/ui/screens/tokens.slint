@@ -1,13 +1,362 @@
-// Tela: Tokens (esqueleto — a implementação substitui este arquivo).
-import { Theme } from "../theme.slint";
-import { ScreenHeader } from "../components/base.slint";
+// Tela: Tokens. Estatísticas da otimização (tokens.stats), recuperação de um
+// original comprimido (tokens.retrieve), instalação do headroom externo e da
+// skill ponytail, e edição da seção token_opt (config.section_set; vale só
+// depois de reiniciar o daemon).
 
-export global TokensState {
-    callback refresh();
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Icons } from "../icons.slint";
+import { Btn, Badge, Caption, Body, Mono, Card, ScreenHeader, SectionTitle, Field, KV, EmptyState, Banner } from "../components/base.slint";
+
+export struct KindRow {
+    kind: string,
+    saved: string,
+    events: string,
 }
 
-export component TokensScreen inherits VerticalLayout {
-    padding: Theme.sp-5;
-    ScreenHeader { title: "Tokens"; }
-    Rectangle { vertical-stretch: 1; }
+export struct RecentRow {
+    when: string,
+    kind: string,
+    detail: string,
+    // "antes → depois"
+    change: string,
+}
+
+export global TokensState {
+    in property <bool> loading;
+    in property <string> error;
+
+    // Estado efetivo (tokens.stats).
+    in property <string> ponytail;
+    in property <string> rtk;
+    in property <string> rtk-gain;
+    in property <string> headroom;
+    in property <string> total-before;
+    in property <string> total-after;
+    in property <string> total-saved;
+    in property <string> events;
+    in property <string> ccr-stored;
+    in property <[KindRow]> by-kind;
+    in property <[RecentRow]> recent;
+
+    // Recuperar original.
+    in-out property <string> retrieve-id;
+    in property <bool> retrieved;
+    in property <string> r-meta;
+    in property <string> r-original;
+    in property <string> retrieve-error;
+
+    // Instalações.
+    in property <bool> installing;
+    in property <string> install-note;
+    in property <string> install-error;
+
+    // Seção token_opt (editável).
+    in-out property <string> o-ponytail;
+    in-out property <string> o-rtk;
+    in-out property <string> o-rtk-binary;
+    in-out property <string> o-headroom;
+    in-out property <string> o-headroom-python;
+    in-out property <string> o-headroom-model;
+    in-out property <string> o-headroom-min;
+    in property <string> opt-error;
+    in property <string> opt-notice;
+
+    callback refresh();
+    callback retrieve();
+    callback install-headroom();
+    callback install-ponytail();
+    callback save-opt();
+    callback revert-opt();
+}
+
+// Escolha entre poucas opções fixas; cada botão tem rótulo "<rótulo>: <opção>".
+component Segmented inherits VerticalLayout {
+    in property <string> label;
+    in property <[string]> options;
+    in-out property <string> value;
+    spacing: 5px;
+    Caption { text: root.label; color: Theme.text-2; font-weight: 600; }
+    HorizontalLayout {
+        spacing: Theme.sp-1;
+        alignment: start;
+        for o in root.options: Btn {
+            text: o;
+            accessible-label: root.label + ": " + o;
+            compact: true;
+            kind: root.value == o ? "primary" : "ghost";
+            clicked => { root.value = o; }
+        }
+    }
+}
+
+component Metric inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    border-radius: Theme.radius-m;
+    background: Theme.glass-hover;
+    min-width: 84px;
+    horizontal-stretch: 1;
+    accessible-role: AccessibleRole.text;
+    accessible-label: label + ": " + value;
+    VerticalLayout {
+        padding: Theme.sp-3;
+        spacing: 2px;
+        Caption { text: root.label; }
+        Text {
+            text: root.value;
+            color: Theme.text;
+            font-size: Theme.fs-title;
+            font-weight: 700;
+        }
+    }
+}
+
+component StatsCard inherits Card {
+    in property <bool> narrow: false;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: "Economia de tokens";
+    SectionTitle { text: "ECONOMIA"; }
+    if !narrow: HorizontalLayout {
+        spacing: Theme.sp-2;
+        Metric { label: "Economizados"; value: TokensState.total-saved; }
+        Metric { label: "Antes"; value: TokensState.total-before; }
+        Metric { label: "Depois"; value: TokensState.total-after; }
+        Metric { label: "Eventos"; value: TokensState.events; }
+    }
+    if narrow: VerticalLayout {
+        spacing: Theme.sp-2;
+        HorizontalLayout {
+            spacing: Theme.sp-2;
+            Metric { label: "Economizados"; value: TokensState.total-saved; }
+            Metric { label: "Antes"; value: TokensState.total-before; }
+        }
+        HorizontalLayout {
+            spacing: Theme.sp-2;
+            Metric { label: "Depois"; value: TokensState.total-after; }
+            Metric { label: "Eventos"; value: TokensState.events; }
+        }
+    }
+    KV { key: "Originais guardados"; value: TokensState.ccr-stored; }
+    KV { key: "Ponytail"; value: TokensState.ponytail; }
+    KV { key: "RTK"; value: TokensState.rtk; }
+    if TokensState.rtk-gain != "": KV { key: "Ganho do RTK"; value: TokensState.rtk-gain; }
+    KV { key: "Headroom"; value: TokensState.headroom; }
+    if TokensState.by-kind.length > 0: SectionTitle { text: "POR TIPO"; }
+    for k in TokensState.by-kind: HorizontalLayout {
+        spacing: Theme.sp-2;
+        Badge { text: k.kind; }
+        Body { text: k.saved + " tokens"; horizontal-stretch: 1; vertical-alignment: center; }
+        Caption { text: k.events + " eventos"; vertical-alignment: center; }
+    }
+}
+
+component RecentCard inherits Card {
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: "Eventos recentes";
+    SectionTitle { text: "RECENTES"; }
+    if TokensState.recent.length == 0: Caption { text: "Nenhuma compressão registrada ainda."; }
+    for r in TokensState.recent: HorizontalLayout {
+        spacing: Theme.sp-2;
+        Caption { text: r.when; vertical-alignment: center; min-width: 76px; }
+        Badge { text: r.kind; }
+        Body { text: r.detail; horizontal-stretch: 1; vertical-alignment: center; }
+        Mono { text: r.change; vertical-alignment: center; horizontal-stretch: 0; }
+    }
+}
+
+component RetrieveCard inherits Card {
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: "Recuperação de original";
+    SectionTitle { text: "RECUPERAR ORIGINAL"; }
+    Caption { text: "Saídas comprimidas guardam o original; informe o ID que aparece na conversa."; }
+    VerticalLayout {
+        spacing: Theme.sp-2;
+        Field {
+            label: "ID do original";
+            placeholder: "ex.: 3f9a…";
+            text <=> TokensState.retrieve-id;
+            accepted => { TokensState.retrieve(); }
+        }
+        HorizontalLayout {
+            alignment: end;
+            Btn {
+                text: "Recuperar original";
+                icon: Icons.search;
+                has-icon: true;
+                compact: true;
+                clicked => { TokensState.retrieve(); }
+            }
+        }
+    }
+    Banner { text: TokensState.retrieve-error; }
+    if TokensState.retrieved: VerticalLayout {
+        spacing: Theme.sp-2;
+        Caption { text: TokensState.r-meta; }
+        Rectangle {
+            border-radius: Theme.radius-s;
+            background: Theme.dark ? #00000055 : #0000000c;
+            VerticalLayout {
+                padding: Theme.sp-3;
+                Mono { text: TokensState.r-original; }
+            }
+        }
+    }
+}
+
+component OptCard inherits Card {
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: "Configuração da otimização";
+    SectionTitle { text: "CONFIGURAÇÃO (token_opt)"; }
+    Caption { text: "Gravada pelo daemon; só vale depois de reiniciar o daemon."; }
+    Segmented { label: "Ponytail"; options: ["off", "lite", "full", "ultra"]; value <=> TokensState.o-ponytail; }
+    Segmented { label: "RTK"; options: ["auto", "off", "require"]; value <=> TokensState.o-rtk; }
+    Field {
+        label: "Binário do RTK";
+        placeholder: "vazio = procurar no PATH";
+        text <=> TokensState.o-rtk-binary;
+    }
+    Segmented { label: "Headroom"; options: ["off", "native", "external"]; value <=> TokensState.o-headroom; }
+    Field {
+        label: "Python do headroom";
+        placeholder: "vazio = venv instalado pelo kAI";
+        text <=> TokensState.o-headroom-python;
+    }
+    Field {
+        label: "Modelo do headroom";
+        placeholder: "vazio = padrão";
+        text <=> TokensState.o-headroom-model;
+    }
+    Field {
+        label: "Mínimo de tokens do headroom";
+        placeholder: "vazio = padrão";
+        text <=> TokensState.o-headroom-min;
+    }
+    Banner { text: TokensState.opt-error; }
+    Banner { text: TokensState.opt-notice; level: "warning"; }
+    HorizontalLayout {
+        spacing: Theme.sp-2;
+        alignment: end;
+        Btn {
+            text: "Desfazer";
+            accessible-label: "Desfazer alterações da otimização";
+            tooltip: "Desfazer alterações da otimização";
+            kind: "ghost";
+            clicked => { TokensState.revert-opt(); }
+        }
+        Btn {
+            text: "Salvar otimização";
+            icon: Icons.check;
+            has-icon: true;
+            kind: "primary";
+            clicked => { TokensState.save-opt(); }
+        }
+    }
+}
+
+component InstallCard inherits Card {
+    in property <bool> narrow: false;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: "Instalações";
+    SectionTitle { text: "INSTALAR"; }
+    if !narrow: HorizontalLayout {
+        spacing: Theme.sp-2;
+        alignment: start;
+        Btn {
+            text: TokensState.installing ? "Instalando…" : "Instalar headroom externo";
+            accessible-label: "Instalar headroom externo";
+            tooltip: "Cria um venv Python com o headroom (pode demorar)";
+            enabled: !TokensState.installing;
+            compact: true;
+            clicked => { TokensState.install-headroom(); }
+        }
+        Btn {
+            text: "Instalar skill ponytail";
+            tooltip: "Grava ponytail.md na pasta de skills e reindexa a memória";
+            enabled: !TokensState.installing;
+            compact: true;
+            clicked => { TokensState.install-ponytail(); }
+        }
+    }
+    if narrow: VerticalLayout {
+        spacing: Theme.sp-2;
+        HorizontalLayout {
+            alignment: start;
+            Btn {
+                text: TokensState.installing ? "Instalando…" : "Instalar headroom externo";
+                accessible-label: "Instalar headroom externo";
+                tooltip: "Cria um venv Python com o headroom (pode demorar)";
+                enabled: !TokensState.installing;
+                compact: true;
+                clicked => { TokensState.install-headroom(); }
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            Btn {
+                text: "Instalar skill ponytail";
+                tooltip: "Grava ponytail.md na pasta de skills e reindexa a memória";
+                enabled: !TokensState.installing;
+                compact: true;
+                clicked => { TokensState.install-ponytail(); }
+            }
+        }
+    }
+    Banner { text: TokensState.install-note; level: "success"; }
+    Banner { text: TokensState.install-error; }
+}
+
+export component TokensScreen inherits Rectangle {
+    property <bool> wide: root.width >= 900px;
+    property <bool> narrow: root.width < 560px;
+    VerticalLayout {
+        padding: Theme.sp-4;
+        spacing: Theme.sp-3;
+        ScreenHeader {
+            title: "Tokens";
+            subtitle: "Quanto a compressão economizou e como ela está configurada.";
+            Btn {
+                text: "Atualizar";
+                icon: Icons.refresh;
+                has-icon: true;
+                compact: true;
+                clicked => { TokensState.refresh(); }
+            }
+        }
+        Banner { text: TokensState.error; }
+        if wide: HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: Theme.sp-3;
+            ScrollView {
+                horizontal-stretch: 1;
+                VerticalLayout {
+                    spacing: Theme.sp-3;
+                    StatsCard { }
+                    RetrieveCard { }
+                    RecentCard { }
+                    Rectangle { vertical-stretch: 1; }
+                }
+            }
+            ScrollView {
+                horizontal-stretch: 1;
+                VerticalLayout {
+                    spacing: Theme.sp-3;
+                    OptCard { }
+                    InstallCard { }
+                    Rectangle { vertical-stretch: 1; }
+                }
+            }
+        }
+        if !wide: ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: Theme.sp-3;
+                StatsCard { narrow: root.narrow; }
+                RetrieveCard { }
+                OptCard { }
+                InstallCard { narrow: root.narrow; }
+                RecentCard { }
+            }
+        }
+    }
 }

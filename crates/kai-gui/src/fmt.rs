@@ -2,8 +2,8 @@
 
 /// "2026-12-09T10:04:05Z" → "10:04"; entrada inesperada volta como veio.
 pub fn hhmm(ts: &str) -> String {
-    match ts.split_once('T') {
-        Some((_, t)) if t.len() >= 5 => t[..5].to_string(),
+    match ts.split_once('T').and_then(|(_, t)| t.get(..5)) {
+        Some(hm) if hm.is_ascii() => hm.to_string(),
         _ => ts.to_string(),
     }
 }
@@ -11,9 +11,10 @@ pub fn hhmm(ts: &str) -> String {
 /// "2026-12-09T10:04:05Z" → "09/12 10:04".
 pub fn day_time(ts: &str) -> String {
     match ts.split_once('T') {
-        Some((d, t)) if d.len() == 10 && t.len() >= 5 => {
-            format!("{}/{} {}", &d[8..10], &d[5..7], &t[..5])
-        }
+        Some((d, t)) if d.len() == 10 && d.is_ascii() => match t.get(..5) {
+            Some(hm) if hm.is_ascii() => format!("{}/{} {}", &d[8..10], &d[5..7], hm),
+            _ => ts.to_string(),
+        },
         _ => ts.to_string(),
     }
 }

@@ -1,13 +1,94 @@
-// Tela: Sobre (esqueleto — a implementação substitui este arquivo).
+// Tela: Sobre. Versão, licença do kAI, selo "Made with Slint" (exigido pela
+// licença royalty-free do Slint) e links.
+
+import { ScrollView, AboutSlint } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { ScreenHeader } from "../components/base.slint";
+import { Icons } from "../icons.slint";
+import { AppState } from "../globals.slint";
+import { Btn, Caption, Body, Card, ScreenHeader, SectionTitle } from "../components/base.slint";
 
 export global AboutState {
+    in property <string> repo: "https://github.com/joao-pedro-gms/kai-assistant";
     callback refresh();
+    // (url, abriu?) — o host avisa o resultado.
+    callback link-opened(string, bool);
 }
 
-export component AboutScreen inherits VerticalLayout {
-    padding: Theme.sp-5;
-    ScreenHeader { title: "Sobre"; }
-    Rectangle { vertical-stretch: 1; }
+// Link externo: abre no navegador do sistema e avisa o host do resultado.
+component Link inherits Btn {
+    in property <string> url;
+    in property <string> label;
+    kind: "ghost";
+    compact: true;
+    accessible-label: label;
+    tooltip: url;
+    clicked => { AboutState.link-opened(url, Platform.open-url(url)); }
+}
+
+export component AboutScreen inherits Rectangle {
+    VerticalLayout {
+        padding: Theme.sp-4;
+        spacing: Theme.sp-3;
+        ScreenHeader {
+            title: "Sobre";
+            subtitle: "Assistente local com daemon, CLI, TUI e esta interface.";
+        }
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: Theme.sp-3;
+                padding-bottom: Theme.sp-4;
+                Card {
+                    HorizontalLayout {
+                        spacing: Theme.sp-4;
+                        Image {
+                            source: Icons.logo;
+                            width: 56px;
+                            height: 56px;
+                            accessible-role: AccessibleRole.image;
+                            accessible-label: "Logotipo do kAI Assistant";
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: "kAI Assistant";
+                                color: Theme.text;
+                                font-size: Theme.fs-headline;
+                                font-weight: 700;
+                            }
+                            Body {
+                                text: AppState.version != "" ? "Versão " + AppState.version
+                                    : "Versão desconhecida (daemon desconectado)";
+                                color: Theme.text-2;
+                            }
+                        }
+                    }
+                    Body { text: "kAI Assistant é software livre, distribuído sob a licença MIT."; }
+                    Caption { text: "Copyright © 2026 kAI Assistant contributors."; }
+                    HorizontalLayout {
+                        spacing: Theme.sp-2;
+                        alignment: start;
+                        Link { text: "Repositório"; label: "Abrir o repositório"; url: AboutState.repo; }
+                        Link { text: "Licença MIT"; label: "Abrir a licença MIT"; url: AboutState.repo + "/blob/master/LICENSE"; }
+                        Link { text: "Relatar problema"; label: "Relatar um problema"; url: AboutState.repo + "/issues"; }
+                    }
+                }
+                Card {
+                    SectionTitle { text: "FEITO COM SLINT"; }
+                    Caption {
+                        text: "A interface usa o toolkit Slint sob a licença royalty-free, que pede este selo na tela Sobre.";
+                    }
+                    Rectangle {
+                        height: 110px;
+                        AboutSlint { }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        Link { text: "slint.dev"; label: "Abrir o site do Slint"; url: "https://slint.dev"; }
+                    }
+                }
+            }
+        }
+    }
 }

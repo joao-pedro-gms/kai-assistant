@@ -1,13 +1,122 @@
-// Tela: Memória (esqueleto — a implementação substitui este arquivo).
-import { Theme } from "../theme.slint";
-import { ScreenHeader } from "../components/base.slint";
+// Tela: Memória. Busca (memory.search) e reindexação (memory.index) dos
+// arquivos Markdown das pastas de memória do daemon. O protocolo não tem
+// métodos para adicionar ou remover notas: elas são os próprios arquivos.
 
-export global MemoryState {
-    callback refresh();
+import { ScrollView, ComboBox } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Icons } from "../icons.slint";
+import { Btn, IconBtn, Badge, Caption, Body, Mono, Card, ScreenHeader, Field, EmptyState, Banner } from "../components/base.slint";
+
+export struct MemoryHit {
+    path: string,
+    origin: string,
+    snippet: string,
+    via: string,
 }
 
-export component MemoryScreen inherits VerticalLayout {
-    padding: Theme.sp-5;
-    ScreenHeader { title: "Memória"; }
-    Rectangle { vertical-stretch: 1; }
+export global MemoryState {
+    in-out property <string> query;
+    in-out property <int> limit-index: 1; // 5 | 10 | 20
+    in property <[MemoryHit]> hits;
+    in property <bool> searched;
+    in property <bool> loading;
+    in property <bool> indexing;
+    in property <string> summary;
+    in property <string> error;
+    in property <string> index-note;
+
+    callback search();
+    callback reindex();
+    callback open-file(int);
+}
+
+export component MemoryScreen inherits Rectangle {
+    VerticalLayout {
+        padding: Theme.sp-4;
+        spacing: Theme.sp-3;
+        ScreenHeader {
+            title: "Memória";
+            subtitle: "Notas em Markdown que o kAI consulta. Para adicionar ou remover, edite os arquivos e reindexe.";
+            Btn {
+                text: "Reindexar memória";
+                icon: Icons.refresh;
+                has-icon: true;
+                compact: true;
+                enabled: !MemoryState.indexing;
+                clicked => { MemoryState.reindex(); }
+            }
+        }
+        Card {
+            pad: Theme.sp-3;
+            HorizontalLayout {
+                spacing: Theme.sp-2;
+                Field {
+                    horizontal-stretch: 1;
+                    label: "Buscar na memória";
+                    placeholder: "palavras ou uma pergunta";
+                    text <=> MemoryState.query;
+                    accepted => { MemoryState.search(); }
+                }
+                VerticalLayout {
+                    spacing: 5px;
+                    Caption { text: "Resultados"; color: Theme.text-2; font-weight: 600; }
+                    ComboBox {
+                        width: 84px;
+                        model: ["5", "10", "20"];
+                        current-index <=> MemoryState.limit-index;
+                        accessible-label: "Quantidade de resultados";
+                    }
+                }
+                VerticalLayout {
+                    alignment: end;
+                    Btn {
+                        text: "Buscar";
+                        icon: Icons.search;
+                        has-icon: true;
+                        kind: "primary";
+                        enabled: !MemoryState.loading;
+                        clicked => { MemoryState.search(); }
+                    }
+                }
+            }
+            if MemoryState.summary != "": Caption { text: MemoryState.summary; }
+        }
+        Banner { text: MemoryState.error; }
+        Banner { text: MemoryState.index-note; level: "success"; }
+        if !MemoryState.searched: EmptyState {
+            vertical-stretch: 1;
+            icon: Icons.memory;
+            title: "Busque na memória";
+            hint: "A busca combina texto e, se configurado, semelhança semântica.";
+        }
+        if MemoryState.searched && MemoryState.hits.length == 0 && !MemoryState.loading: EmptyState {
+            vertical-stretch: 1;
+            icon: Icons.search;
+            title: "Nada encontrado";
+            hint: "Tente outras palavras ou reindexe se você editou as notas há pouco.";
+        }
+        if MemoryState.hits.length > 0: ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: Theme.sp-3;
+                padding-right: Theme.sp-2;
+                for h[i] in MemoryState.hits: Card {
+                    accessible-role: AccessibleRole.groupbox;
+                    accessible-label: "Resultado " + (i + 1) + ": " + h.origin;
+                    HorizontalLayout {
+                        spacing: Theme.sp-2;
+                        Mono { text: h.origin; color: Theme.text-2; horizontal-stretch: 1; vertical-alignment: center; }
+                        Badge { text: h.via; tone: Theme.accent-2; }
+                        IconBtn {
+                            icon: Icons.attach;
+                            label: "Abrir arquivo do resultado " + (i + 1);
+                            compact: true;
+                            clicked => { MemoryState.open-file(i); }
+                        }
+                    }
+                    Body { text: h.snippet; }
+                }
+            }
+        }
+    }
 }

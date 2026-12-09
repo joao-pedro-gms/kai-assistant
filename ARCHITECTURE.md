@@ -9,9 +9,10 @@ Um daemon (`kai-daemon`, `systemd --user`) concentra núcleo do agente, estado, 
 ```mermaid
 flowchart LR
     subgraph Clientes["Clientes (processos separados)"]
-        GUI["kai-gui<br/>janela · tray ksni"]
-        TUI["kai-tui<br/>ratatui"]
+        GUI["kai-gui<br/>Slint 1.19 + Skia"]
+        TUI["kai-tui<br/>ratatui · kai-motion"]
         CLI["kai<br/>clap · --json"]
+        WIDGETS["kai-widgets<br/>vocabulário fechado · SVG"]
         EXT["Cliente MCP externo<br/>(editor/agente)"]
     end
     subgraph Daemon["kai-daemon (systemd --user)"]
@@ -32,6 +33,9 @@ flowchart LR
         DBUS["D-Bus da sessão<br/>segredos · notificações<br/>portal · tray"]
         WASM["kai-ext (Fase 7)<br/>Wasmtime + WIT"]
     end
+    GUI --> WIDGETS
+    TUI --> WIDGETS
+    CLI --> WIDGETS
     GUI --> IPC
     TUI --> IPC
     CLI --> IPC
@@ -55,7 +59,7 @@ flowchart LR
 ```
 
 ### Regras de dependência
-- Clientes (`kai`, `kai-tui`, `kai-gui`) dependem **só** de `kai-protocol` (tipos IPC) + config local mínima. Nunca de `kai-store`, `kai-core` ou dos adaptadores.
+- Clientes (`kai`, `kai-tui`, `kai-gui`) dependem **só** de `kai-protocol`, `kai-client` e `kai-widgets` (mais `kai-motion` apenas em `kai-tui`) + preferências locais mínimas. Nunca de `kai-store`, `kai-core` ou dos adaptadores.
 - `kai-core` não fala com provedor, disco ou rede diretamente: recebe portas (`trait`s) implementadas por `kai-providers`, `kai-tools`, `kai-store`, `kai-memory`, `kai-mcp`. Núcleo testável com fakes, sem rede e sem relógio real.
 - `kai-store` é o único dono do arquivo SQLite (writer único); clientes jamais o abrem.
 
@@ -77,10 +81,11 @@ crates/
   kai-daemon/                 # lib (app, run, server) + bin `kai-daemon`
   kai-cli/                    # bin `kai` (chat, run, send, jobs, memory, doctor, mcp-serve, tui)
   kai-tui/                    # lib ratatui consumida por `kai tui` (animada, responsiva)
-  kai-motion/                 # easing + Motion por ocasião + MotionPrefs (GUI/TUI)
+  kai-motion/                 # easing + Motion por ocasião + MotionPrefs (TUI)
   kai-tokens/                 # Ponytail + bridge RTK + Headroom (nativo/externo) + CCR
-  kai-gui/                    # bin `kai-gui` (egui; ver ADR-0014)
-docs/adr/                     # ADRs 0001–0010
+  kai-widgets/                # blocos declarativos (linha/barra/pizza/tabela/métrica/escolhas/botões), SVG e texto simples
+  kai-gui/                    # bin `kai-gui` (Slint 1.19 + Skia; ver ADR-0016)
+docs/adr/                     # ADRs 0001–0016
 examples/config.yaml          # configuração comentada
 packaging/                    # PKGBUILD, unit systemd, .desktop, ícone, make-source.sh
 
@@ -100,7 +105,14 @@ Fronteiras duras: `kai-core` sem I/O (portas por trait, testado com provedor/hos
 - Backpressure: canal limitado por conexão; cliente lento é desconectado com evento de retomada, nunca trava o produtor (streaming de modelo escreve primeiro no store/event-log).
 - Limites: tamanho máximo de mensagem e de lote de replay negociados; payloads grandes (artefatos de tool) trafegam como referência, não inline.
 
-Métodos iniciais (contrato em `kai-protocol`): `session.create/list/get`, `session.send`, `session.cancel`, `session.take_control`, `approval.decide/list`, `job.create/list/cancel`, `memory.search`, `skill.list`, `provider.list`, `daemon.status`, `events.subscribe` (formato de retorno: stream de notificações).
+Métodos em `kai-protocol` (`methods::ALL`):
+- Sessões, eventos e execuções: `session.create/list/get/send/cancel/rename/take_control/ask`, `events.subscribe` (stream de notificações), `run.get`.
+- Aprovações e auditoria: `approval.list/decide`, `audit.list`.
+- Jobs e memória: `job.list/add/cancel`, `memory.index/search`.
+- Provedores, ferramentas e roteamento: `provider.list/presets/test`, `tool.list`, `routing.explain`.
+- Configuração e segredos (daemon valida, audita sem valores, grava 0600 + `.bak` e recarrega): `config.get`, `config.provider_upsert/provider_remove`, `config.policy_set/policy_preview`, `config.section_set`, `secret.set/delete/status`.
+- Mídia e tokens: `media.models/image/tts/transcribe/embed/describe/listen/decide/rerank`, `tokens.stats/retrieve/headroom_install/ponytail_install`.
+- Daemon: `daemon.status`, `daemon.doctor`, `daemon.reload`, `daemon.shutdown`.
 
 ## 4. Loop do agente e provedores 🔒 ADR-0003
 
@@ -184,3 +196,9 @@ Turno → montar contexto (resumo compactado + voltas recentes
 | 0008 | Segredos somente no Secret Service; env só como fallback explícito |
 | 0009 | Shell sem sandbox no MVP (honestidade de comunicação); contenção no hardening |
 | 0010 | Busca FTS5 antes de embeddings |
+| 0011 | Adaptador OpenRouter dedicado para multimodalidade; chat delega ao adaptador OpenAI-compatível |
+| 0012 | Roteamento por modelo de decisão com guardas, confiança e fallback para regras |
+| 0013 | Presets de provedor para planos de assinatura, com protocolo visível e tudo sobrescrevível |
+| 0014 | GUI em egui com sistema de motion compartilhado (`kai-motion`); TUI animada com o mesmo vocabulário *(superseded por ADR-0016 na GUI; `kai-motion` segue na TUI)* |
+| 0015 | Otimização de tokens em três camadas — Ponytail (prompt), RTK (shell), Headroom (resultados) |
+| 0016 | GUI reescrita em Slint 1.19 + Skia, com vidro translúcido, paridade total e configuração pelo daemon |

@@ -140,3 +140,119 @@ pub fn daemon_with_session() -> impl Fn(&kai_gui::backend::Call) -> Result<Value
         })
     }
 }
+
+/// Respostas populadas para testar todas as telas com dados reais em `layout.rs`.
+pub fn populated_daemon() -> impl Fn(&kai_gui::backend::Call) -> Result<Value, String> {
+    |c| {
+        Ok(match c.method.as_str() {
+            "session.list" => json!([
+                {"id": "s1", "title": "Planejamento", "cwd": "/w", "profile": "interactive",
+                 "created_at": "2026-12-09T09:00:00Z", "updated_at": "2026-12-09T09:30:00Z", "turn_count": 2},
+                {"id": "s2", "title": "Relatório", "cwd": "/w/rel", "profile": "job",
+                 "created_at": "2026-12-08T09:00:00Z", "updated_at": "2026-12-08T10:00:00Z", "turn_count": 1}
+            ]),
+            "session.get" => json!({
+                "session": {"id": "s1", "title": "Planejamento", "cwd": "/w", "profile": "interactive",
+                            "controller": "conn:9", "created_at": "2026-12-09T09:00:00Z", "updated_at": "2026-12-09T09:30:00Z"},
+                "turns": [
+                    {"role": "user", "content": "oi", "created_at": "2026-12-09T09:00:00Z"},
+                    {"role": "assistant", "content": "olá!", "created_at": "2026-12-09T09:00:01Z"}
+                ],
+                "pending_approvals": [{"id": "a1", "action_id": "x1", "session_id": "s1", "tool": "shell.exec",
+                                       "summary": "ls -la", "state": "pending", "created_at": "2026-12-09T09:10:00Z"}],
+                "recent_actions": [{"id": "x1", "run_id": "r1", "session_id": "s1", "tool": "fs.read",
+                                    "summary": "ler README.md", "decision": "allow", "status": "done",
+                                    "created_at": "2026-12-09T09:05:00Z"}]
+            }),
+            "approval.list" => json!([
+                {"id": "a1", "action_id": "x1", "session_id": "s1", "tool": "shell.exec",
+                 "summary": "git status", "state": "pending", "created_at": "2026-12-09T09:10:00Z"}
+            ]),
+            "job.list" => json!([
+                {"id": "j1", "name": "backup", "session_id": "s1", "interval_secs": 3600,
+                 "prompt": "resumir alterações", "profile": "job", "next_run_at": 0, "enabled": true,
+                 "last_run": "2026-12-09T08:00:00Z"}
+            ]),
+            "memory.search" => json!([
+                {"path": "/m/notas.md", "heading": "Backup", "snippet": "rodar backup diário",
+                 "score": 0.91, "via": "embedding+fts"}
+            ]),
+            "config.get" => json!({
+                "path": "/c/config.yaml",
+                "workspace": "/w",
+                "workspace_path": "/w",
+                "providers": [
+                    {"name": "openai", "kind": "openai", "base_url": null, "model": "gpt-4o-mini",
+                     "api_key_ref": "secret://openai", "auth": null, "header_names": [], "models": []},
+                    {"name": "local", "kind": "ollama", "base_url": "http://127.0.0.1:11434",
+                     "model": null, "api_key_ref": "", "auth": null, "header_names": [], "models": []}
+                ],
+                "policy": {"rules": [
+                    {"tool": "shell.exec", "contains": "sudo", "effect": "deny", "reason": "sem sudo"}
+                ]},
+                "routing": {
+                    "default": [{"provider": "openai", "model": "gpt-4o-mini"}],
+                    "local_only": [{"provider": "local", "model": "llama3.2"}],
+                    "rules": [],
+                    "decision": null
+                },
+                "limits": {"max_steps": 16, "compact_at_tokens": 24000, "max_tokens_per_call": 4096,
+                           "budget_tokens": 200000, "max_repeats": 3, "keep_after_compaction": 4},
+                "media": {"provider": null},
+                "memory": {"dirs": [], "skills_dir": null, "watch_secs": 10},
+                "token_opt": {"ponytail": "full", "rtk": "auto", "rtk_binary": null,
+                              "headroom": "native", "headroom_python": null, "headroom_model": null,
+                              "headroom_min_tokens": 800},
+                "daemon": {"approval_timeout_secs": 180, "notify": true, "socket": "/run/kai.sock"},
+                "mcp": {},
+                "mcp_servers": []
+            }),
+            "provider.presets" => json!([
+                {"id": "openai", "protocol": "openai", "base_url": "https://api.openai.com/v1",
+                 "key_envs": ["OPENAI_API_KEY"], "auth": "bearer", "secret_name": "openai",
+                 "secret_configured": true},
+                {"id": "mock", "protocol": "mock", "base_url": "", "key_envs": [], "auth": "none",
+                 "secret_name": "", "secret_configured": false}
+            ]),
+            "secret.status" => json!({"openai": true}),
+            "tool.list" => json!([
+                {"name": "fs.read", "description": "Lê um arquivo", "schema": {}},
+                {"name": "shell.exec", "description": "Executa um comando", "schema": {}}
+            ]),
+            "tokens.stats" => json!({
+                "ponytail": "full",
+                "rtk": {"mode": "auto", "found": true, "binary": "/usr/bin/rtk", "version": "rtk 0.9",
+                        "gain": {"summary": {"total_saved": 5000, "total_commands": 12, "avg_savings_pct": 61.2}}},
+                "headroom": {"mode": "native", "min_tokens": 800, "external_available": false},
+                "savings": {
+                    "total_before": 12000, "total_after": 4000, "total_saved": 8000, "events": 7,
+                    "by_kind": {"headroom": {"saved": 6000, "events": 4}},
+                    "recent": [{"ts": "2026-12-09T10:04:05Z", "kind": "headroom", "detail": "fs.read",
+                                "before": 3000, "after": 900}],
+                    "ccr_stored": 3
+                }
+            }),
+            "audit.list" => json!([
+                {"ts": "2026-12-09T10:00:00Z", "actor": "client:1", "action_id": "a1",
+                 "decision": "approve", "detail": {"tool": "fs.read"}},
+                {"ts": "2026-12-09T10:01:00Z", "actor": "client:2", "action_id": "",
+                 "decision": "config.reload", "detail": {"path": "/c/config.yaml"}}
+            ]),
+            "daemon.status" => json!({
+                "version": "0.1.0", "protocol": 1, "pid": 4242, "socket": "/run/kai.sock",
+                "workspace": "/w", "uptime_secs": 120,
+                "counts": {"sessions": 2, "pending_approvals": 1},
+                "providers": [{"name": "openai", "kind": "openai"}], "mcp_servers": []
+            }),
+            "daemon.doctor" => json!({
+                "version": "0.1.0", "socket": "/run/kai.sock", "socket_exists": true,
+                "workspace": "/w", "workspace_exists": true, "db": "/d/kai.db",
+                "memory": {"files": 2, "chunks": 10, "embedding_model": null},
+                "skills": 4, "policy_rules": 1,
+                "providers": [{"name": "openai", "kind": "openai", "configured_secret": true}],
+                "mcp_servers": [], "warnings": []
+            }),
+            _ => daemon_with_session()(c)?,
+        })
+    }
+}

@@ -226,11 +226,12 @@ component Bubble inherits Rectangle {
 }
 
 export component ChatScreen inherits Rectangle {
+    property <bool> narrow: root.width < 600px;
     VerticalLayout {
         spacing: Theme.sp-2;
 
         // Cabeçalho da sessão
-        HorizontalLayout {
+        if !narrow: HorizontalLayout {
             spacing: Theme.sp-2;
             padding-left: Theme.sp-2;
             padding-right: Theme.sp-1;
@@ -262,6 +263,46 @@ export component ChatScreen inherits Rectangle {
                 compact: true;
                 kind: "primary";
                 clicked => { ChatState.new-session(); }
+            }
+        }
+        if narrow: VerticalLayout {
+            spacing: Theme.sp-1;
+            padding-left: Theme.sp-2;
+            padding-right: Theme.sp-1;
+            HorizontalLayout {
+                spacing: Theme.sp-2;
+                cross-axis-alignment: center;
+                ComboBox {
+                    horizontal-stretch: 1;
+                    model: ChatState.session-titles;
+                    current-index: ChatState.session-index;
+                    accessible-label: "Sessão atual";
+                    selected => { ChatState.pick-session(self.current-index); }
+                }
+                Btn {
+                    text: "Nova conversa";
+                    icon: Icons.plus;
+                    has-icon: true;
+                    compact: true;
+                    kind: "primary";
+                    clicked => { ChatState.new-session(); }
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.sp-2;
+                alignment: start;
+                cross-axis-alignment: center;
+                Btn {
+                    text: "Assumir controle";
+                    icon: Icons.hand;
+                    has-icon: true;
+                    compact: true;
+                    enabled: ChatState.session-id != "";
+                    tooltip: "Assumir o controle desta sessão a partir desta janela";
+                    clicked => { ChatState.take-control(); }
+                }
+                if ChatState.route-label != "": Badge { text: ChatState.route-label; tone: Theme.accent-2; }
+                if ChatState.usage-label != "": Badge { text: ChatState.usage-label; tone: Theme.text-2; }
             }
         }
         if ChatState.controller-note != "": HorizontalLayout { padding-left: Theme.sp-2; Caption { text: ChatState.controller-note; } }

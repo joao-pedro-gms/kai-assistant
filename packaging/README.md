@@ -19,7 +19,8 @@ O `PKGBUILD`:
 
 - compila com `cargo build --release --locked` (workspace inteiro);
 - roda `cargo test --workspace` no `check()`;
-- instala `kai`, `kai-daemon`, a unit `systemd --user`, o `.desktop`, o ícone e a documentação;
+- instala `kai`, `kai-daemon`, `kai-gui`, a unit `systemd --user`, o `.desktop`, o ícone, a documentação e as licenças (`LICENSE`, `Inter-OFL.txt`, `JetBrainsMono-OFL.txt`);
+- declara dependências de GUI (`fontconfig`, `freetype2`, `libxkbcommon`, `wayland`) e opcionais (`pipewire` para áudio da GUI, `kdialog` ou `zenity` para seletor de arquivos);
 - não depende de AUR no caminho feliz.
 
 ## Depois de instalar

@@ -1,13 +1,208 @@
-// Tela: Ferramentas e roteamento (esqueleto — a implementação substitui este arquivo).
-import { Theme } from "../theme.slint";
-import { ScreenHeader } from "../components/base.slint";
+// Tela: Ferramentas e roteamento. Lista as ferramentas do daemon (tool.list)
+// com a classe de risco, simula a rota de um prompt (routing.explain) e edita
+// as cadeias de roteamento (config.section_set, seção routing).
 
-export global ToolsState {
-    callback refresh();
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Icons } from "../icons.slint";
+import { Btn, Badge, Caption, Body, Mono, Card, ScreenHeader, SectionTitle, Field, AreaField, ToggleRow, KV, EmptyState, Banner } from "../components/base.slint";
+
+export struct ToolRow {
+    name: string,
+    description: string,
+    // Classe de risco legível ("leitura", "comando no shell", ...).
+    risk: string,
+    // low | medium | high
+    risk-level: string,
 }
 
-export component ToolsScreen inherits VerticalLayout {
-    padding: Theme.sp-5;
-    ScreenHeader { title: "Ferramentas e roteamento"; }
-    Rectangle { vertical-stretch: 1; }
+export global ToolsState {
+    in property <[ToolRow]> tools;
+    in property <string> error;
+    in property <bool> loading;
+
+    // Simulação de rota.
+    in-out property <string> prompt;
+    in-out property <string> task-type;
+    in-out property <bool> local-only;
+    in property <bool> explaining;
+    in property <bool> explained;
+    in property <string> route;
+    in property <string> source;
+    in property <string> confidence;
+    in property <string> chain;
+    in property <string> detail;
+    in property <string> explain-error;
+
+    // Edição das cadeias (uma "provedor/modelo" por linha).
+    in-out property <string> default-chain;
+    in-out property <string> local-chain;
+    in property <string> routing-note;
+    in property <string> routing-error;
+    in property <string> routing-notice;
+
+    callback refresh();
+    callback explain();
+    callback save-routing();
+    callback revert-routing();
+}
+
+component ToolsList inherits Card {
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: "Ferramentas disponíveis";
+    SectionTitle { text: "FERRAMENTAS (" + ToolsState.tools.length + ")"; }
+    Caption { text: "A classe é o tipo de ação; quem decide se ela roda é a política (Configurações e Aprovações)."; }
+    if ToolsState.tools.length == 0 && !ToolsState.loading: EmptyState {
+        icon: Icons.tools;
+        title: "Nenhuma ferramenta";
+        hint: "Conecte ao daemon para ver as ferramentas.";
+    }
+    for t in ToolsState.tools: HorizontalLayout {
+        spacing: Theme.sp-3;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Mono { text: t.name; font-weight: 600; }
+            Caption { text: t.description; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Badge {
+                text: t.risk;
+                tone: t.risk-level == "high" ? Theme.danger : t.risk-level == "medium" ? Theme.warning : Theme.success;
+            }
+        }
+    }
+}
+
+component ExplainCard inherits Card {
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: "Simular rota";
+    SectionTitle { text: "SIMULAR ROTA"; }
+    Field {
+        label: "Prompt para simular";
+        placeholder: "ex.: resuma este PDF";
+        text <=> ToolsState.prompt;
+        accepted => { ToolsState.explain(); }
+    }
+    Field {
+        label: "Tipo de tarefa";
+        placeholder: "opcional (ex.: code)";
+        text <=> ToolsState.task-type;
+    }
+    ToggleRow {
+        label: "Somente local";
+        hint: "Restringe a provedores locais (cadeia local_only).";
+        checked <=> ToolsState.local-only;
+    }
+    HorizontalLayout {
+        alignment: end;
+        Btn {
+            text: ToolsState.explaining ? "Explicando…" : "Explicar rota";
+            accessible-label: "Explicar rota";
+            icon: Icons.route;
+            has-icon: true;
+            kind: "primary";
+            enabled: !ToolsState.explaining;
+            clicked => { ToolsState.explain(); }
+        }
+    }
+    Banner { text: ToolsState.explain-error; }
+    if ToolsState.explained: VerticalLayout {
+        spacing: Theme.sp-2;
+        KV { key: "Rota"; value: ToolsState.route; }
+        KV { key: "Fonte"; value: ToolsState.source; }
+        KV { key: "Confiança"; value: ToolsState.confidence; }
+        KV { key: "Cadeia"; value: ToolsState.chain; mono: true; }
+        if ToolsState.detail != "": KV { key: "Detalhe"; value: ToolsState.detail; mono: true; }
+    }
+}
+
+component RoutingCard inherits Card {
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: "Cadeias de roteamento";
+    SectionTitle { text: "CADEIAS DE ROTEAMENTO"; }
+    Caption { text: "Uma entrada por linha, no formato provedor/modelo, em ordem de preferência."; }
+    AreaField {
+        label: "Cadeia padrão";
+        placeholder: "openai/gpt-4o-mini";
+        area-height: 84px;
+        text <=> ToolsState.default-chain;
+    }
+    AreaField {
+        label: "Cadeia somente local";
+        placeholder: "ollama/llama3.2";
+        area-height: 64px;
+        text <=> ToolsState.local-chain;
+    }
+    if ToolsState.routing-note != "": Caption { text: ToolsState.routing-note; }
+    Banner { text: ToolsState.routing-error; }
+    Banner { text: ToolsState.routing-notice; level: "info"; }
+    HorizontalLayout {
+        spacing: Theme.sp-2;
+        alignment: end;
+        Btn {
+            text: "Desfazer";
+            accessible-label: "Desfazer alterações do roteamento";
+            tooltip: "Desfazer alterações do roteamento";
+            kind: "ghost";
+            clicked => { ToolsState.revert-routing(); }
+        }
+        Btn {
+            text: "Salvar roteamento";
+            icon: Icons.check;
+            has-icon: true;
+            kind: "primary";
+            clicked => { ToolsState.save-routing(); }
+        }
+    }
+}
+
+export component ToolsScreen inherits Rectangle {
+    property <bool> wide: root.width >= 900px;
+    VerticalLayout {
+        padding: Theme.sp-4;
+        spacing: Theme.sp-3;
+        ScreenHeader {
+            title: "Ferramentas e roteamento";
+            subtitle: "O que o agente pode fazer e qual modelo atende cada pedido.";
+            Btn {
+                text: "Atualizar";
+                icon: Icons.refresh;
+                has-icon: true;
+                compact: true;
+                clicked => { ToolsState.refresh(); }
+            }
+        }
+        Banner { text: ToolsState.error; }
+        if wide: HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: Theme.sp-3;
+            ScrollView {
+                horizontal-stretch: 1;
+                VerticalLayout {
+                    ToolsList { }
+                    Rectangle { vertical-stretch: 1; }
+                }
+            }
+            ScrollView {
+                horizontal-stretch: 1;
+                VerticalLayout {
+                    spacing: Theme.sp-3;
+                    ExplainCard { }
+                    RoutingCard { }
+                    Rectangle { vertical-stretch: 1; }
+                }
+            }
+        }
+        if !wide: ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: Theme.sp-3;
+                ExplainCard { }
+                RoutingCard { }
+                ToolsList { }
+            }
+        }
+    }
 }

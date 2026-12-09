@@ -3,19 +3,19 @@
 [![CI](https://github.com/joao-pedro-gms/kai-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/joao-pedro-gms/kai-assistant/actions/workflows/ci.yml)
 [![Release](https://github.com/joao-pedro-gms/kai-assistant/actions/workflows/release.yml/badge.svg)](https://github.com/joao-pedro-gms/kai-assistant/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Made with Slint](https://img.shields.io/badge/Made%20with-Slint-2379F4.svg)](https://slint.dev)
 
 
-Agente de IA local para Linux, com daemon central e três clientes (CLI, TUI e — em fase posterior — GUI). Desenhado para CachyOS/KDE Plasma/Wayland, com política de ações fail-closed, aprovação humana e auditoria append-only.
+Agente de IA local para Linux, com daemon central e três clientes (CLI, TUI e GUI). Desenhado para CachyOS/KDE Plasma/Wayland, com política de ações fail-closed, aprovação humana e auditoria append-only.
 
-> **Estado:** v0.1 funcional do núcleo. GUI nativa e extensões WASM são fases posteriores (ver [Estado](#estado-da-implementação)). A especificação, a arquitetura e as decisões estão em [`SPEC.md`](SPEC.md), [`ARCHITECTURE.md`](ARCHITECTURE.md), [`SABATINA.md`](SABATINA.md) e [`docs/adr/`](docs/adr/).
+> **Estado:** v0.1 funcional do núcleo e da GUI nativa em Slint + Skia. Extensões WASM e sandbox de shell são fases posteriores (ver [Estado](#estado-da-implementação)). A especificação, a arquitetura e as decisões estão em [`SPEC.md`](SPEC.md), [`ARCHITECTURE.md`](ARCHITECTURE.md), [`SABATINA.md`](SABATINA.md) e [`docs/adr/`](docs/adr/).
 
 ## O que já funciona
 
 - **Daemon** `kai-daemon` sobre Unix socket (JSON-RPC com framing, lease de controle, replay por `seq`), SQLite (WAL) como verdade operacional.
 - **CLI** `kai`: chat interativo com streaming, execução one-shot, sessões, aprovações, jobs, memória, diagnóstico (`kai doctor`), ponte MCP.
-- **GUI** `kai gui` (egui/Wayland): janelas responsivas (compacto <680px com drawer, padrão com sidebar recolhível, amplo ≥1180px com inspector), streaming com caret, aprovações pulsantes, anexos, tema claro/escuro e **motions por ocasião** compartilhadas com a TUI (`kai-motion`): entrada de mensagens com stagger, pulso de atenção, spinner/shimmer, burst de sucesso, shake de erro, expandir/recolher paineis. Movimento reduzido via botão na barra de status, `KAI_REDUCED_MOTION=1` ou `gsettings enable-animations=false`.
-- **TUI animada**: breakpoints por colunas (compacto/standard/wide com inspector), spinner braille, barra shimmer, caret piscando, burst ao concluir, shake ao errar, overlay de ajuda (`?`), markdown-lite, mouse (scroll/clique) e painel de detalhes.
-- **TUI** `kai tui` (ratatui): sessões, conversa em streaming, painel de aprovações, troca de sessão, reconexão.
+- **GUI** `kai-gui` / `kai gui` (**Slint 1.19 + Skia, ADR-0016**): visual Liquid Glass em tema claro/escuro ao vivo, 3 breakpoints (`<760px` gaveta, `760..1120px` trilho de ícones, `>=1120px` barra recolhível), 14 telas com paridade total com CLI/TUI (Conversa, Aprovações, Sessões, Jobs, Memória, Provedores, Ferramentas e roteamento, Tokens, Mídia, Daemon e diagnóstico, Auditoria, Configurações, Sobre e Onboarding), edição ao vivo de provedores, segredos e política via daemon, widgets e gráficos SVG declarativos (`kai-widgets`) que nunca aprovam ações, 4 efeitos sonoros embutidos (ElevenLabs), redução de movimento (`Theme.reduce-motion` / `KAI_REDUCED_MOTION=1`), acessibilidade AccessKit e `AboutSlint` sob licença Royalty-free 2.0.
+- **TUI animada** `kai tui` (**ratatui** + `kai-motion`): breakpoints por colunas (compacto/standard/wide com inspector), spinner braille, barra shimmer, caret piscando, burst ao concluir, shake ao errar, overlay de ajuda (`?`), markdown-lite, mouse (scroll/clique), painel de detalhes, sessões, streaming e aprovações (`kai-motion` segue exclusivo da TUI).
 - **Governança**: classificação Permitir/Perguntar/Negar por classe de efeito, regras do usuário, "lembrar" por escopo (uma vez/sessão/sempre), timeout fail-closed, perfil autônomo que converte "Perguntar" em "Negar", auditoria de toda ação.
 - **Provedores**: OpenAI-compatível (OpenAI, OpenRouter, vLLM, llama.cpp-server), Anthropic, Gemini (endpoint compatível) e Ollama; IR canônica, streaming SSE, tool calling, fallback pré-token, circuit breaker simples, orçamento por run, compactação de contexto.
 - **Multimodal (OpenRouter e compatíveis)**: catálogo de modelos por modalidade, entrada de imagem/áudio no chat, geração de imagem, TTS, transcrição, embeddings (com busca híbrida na memória) e decisões tipadas — ver seção abaixo. O roteador filtra modelos declaradamente incapazes de atender a modalidade do turno (fail-closed em vez de downgrade silencioso).
@@ -110,6 +110,7 @@ Para desenvolvimento/CI, `env://OPENAI_API_KEY` é aceito explicitamente, com av
 kai chat                     # conversa interativa com aprovações
 kai run "explique este repo" # um turno e sai
 kai tui                      # interface de terminal
+kai gui                      # ou binário `kai-gui` (interface Slint + Skia)
 kai sessions                 # lista sessões
 kai session show <id>        # histórico completo
 kai approvals list           # pendências
@@ -117,6 +118,11 @@ kai approvals approve <id> --session-scope
 kai jobs add --name diario --every-secs 86400 --prompt "resuma o repo"
 kai memory add notas.md && kai memory search café
 kai providers && kai tools && kai doctor
+kai config show              # configuração efetiva em JSON (sem valores de segredo)
+kai secret set openai        # grava segredo sem eco / via stdin no Secret Service
+kai secret rm openai         # remove segredo do Secret Service
+kai reload                   # recarrega config.yaml no daemon sem reiniciar
+kai audit --limit 50         # últimos registros de auditoria
 ```
 
 `kai run` é para turnos sem ação sensível (ele não tem como aprovar). Se o modelo propuser shell/escrita, o comando avisa e você usa `kai chat` ou `kai send` + `kai approvals approve`.
@@ -315,7 +321,7 @@ Os testes de integração cobrem: streaming, persistência, aprovação permitid
 | Roteamento por modelo de decisão (rotas nomeadas, guardas, confiança, cache, fallback) | implementado e testado (unit + e2e com provedor `decisions` mock) |
 | Presets de planos: OpenCode Go, Ollama Cloud, MiniMax Token Plan, Kimi for Coding, Claude Agent | implementado e testado (stub HTTP real: protocolo, base URL, auth e headers por preset) |
 | Otimização de tokens: Ponytail + RTK + Headroom (nativo e externo) com ledger e CCR | implementado e testado (compressão real 20031→95 tok via headroom-ai instalado; RTK real do ambiente) |
-| GUI nativa | implementada em egui (ADR-0014): responsiva (3 breakpoints), animações por ocasião via `kai-motion`, tema claro/escuro, AccessKit; verificada com screenshots em 1280×820 e 560×700 no KDE/Wayland. Tray (`StatusNotifierItem`) ainda não; notificações vêm do daemon |
+| GUI nativa | implementada em **Slint 1.19 + Skia** (ADR-0016, substitui egui/ADR-0014): Liquid Glass claro/escuro ao vivo, 3 breakpoints (`<760px` / `760..1120px` / `>=1120px`), 14 telas com paridade CLI/TUI, edição ao vivo de config/segredos/política via daemon, onboarding guiado, `kai-widgets` (blocos interativos e gráficos SVG sem permissão de aprovação), sons ElevenLabs embutidos, AccessKit e `AboutSlint` (Royalty-free 2.0); `kai-motion` mantido na TUI. Tray (`StatusNotifierItem`) ainda não; notificações vêm do daemon |
 | Extensões WASM (Wasmtime/WIT) | **não implementado** — Fase 7 |
 | Embeddings locais | via provedor (OpenRouter/OpenAI/mock); modelo local embutido não (ADR-0010/0011) |
 | Sandbox de shell (bubblewrap/Landlock) | **não implementado** — Fase 8 |

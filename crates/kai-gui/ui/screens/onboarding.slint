@@ -1,13 +1,335 @@
-// Tela: Boas-vindas (esqueleto — a implementação substitui este arquivo).
-import { Theme } from "../theme.slint";
-import { ScreenHeader } from "../components/base.slint";
+// Onboarding (sobreposto; AppState.onboarding-open). Passos:
+// 0 daemon → 1 provedor → 2 chave → 3 testar → 4 primeira resposta → 5 pronto.
+// A chave vai só em secret.set e o campo é limpo logo após o envio.
 
-export global OnboardingState {
-    callback refresh();
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Icons } from "../icons.slint";
+import { AppState } from "../globals.slint";
+import { Glass, Btn, Badge, Dot, Caption, Body, Mono, Title, Subtitle, Field, Banner, KV } from "../components/base.slint";
+
+export struct OnboardingPresetRow {
+    id: string,
+    base-url: string,
+    // a chave deste provedor já está no Secret Service
+    configured: bool,
+    // precisa de chave (falso para mock)
+    needs-key: bool,
 }
 
-export component OnboardingScreen inherits VerticalLayout {
-    padding: Theme.sp-5;
-    ScreenHeader { title: "Boas-vindas"; }
-    Rectangle { vertical-stretch: 1; }
+export global OnboardingState {
+    in property <int> step: 0;
+    in property <[OnboardingPresetRow]> presets;
+    in property <string> chosen;
+    in property <bool> chosen-needs-key: true;
+    in property <bool> key-configured: false;
+    in property <string> secret-name;
+    in-out property <string> model;
+    // Valor secreto: só entra pelo campo e sai em secret.set; o host o limpa.
+    in-out property <string> key;
+    in property <bool> busy: false;
+    in property <string> error;
+    in property <string> info;
+    in property <bool> test-ok: false;
+    in property <string> test-detail;
+    in property <string> reply;
+
+    callback refresh();
+    callback next();
+    callback back();
+    callback skip();
+    callback pick(string);
+    callback save-key();
+    callback keep-key();
+    callback test();
+    callback send-first();
+    callback finish();
+}
+
+component StepDot inherits Rectangle {
+    in property <int> index;
+    in property <string> label;
+    property <bool> done: OnboardingState.step > index;
+    property <bool> current: OnboardingState.step == index;
+    height: 26px;
+    accessible-role: AccessibleRole.text;
+    accessible-label: "Passo " + (index + 1) + ": " + label + (done ? " (feito)" : current ? " (atual)" : "");
+    HorizontalLayout {
+        spacing: 6px;
+        Rectangle {
+            width: 22px;
+            height: 22px;
+            y: 2px;
+            border-radius: 11px;
+            background: done ? Theme.success : current ? Theme.accent : Theme.glass-hover;
+            border-width: 1px;
+            border-color: Theme.glass-edge-2;
+            animate background { duration: Theme.normal; }
+            Text {
+                text: done ? "✓" : index + 1;
+                color: done || current ? Theme.on-accent : Theme.text-2;
+                font-size: Theme.fs-caption;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Caption {
+            text: label;
+            color: current ? Theme.text : Theme.text-3;
+            vertical-alignment: center;
+            wrap: no-wrap;
+        }
+    }
+}
+
+component PresetBtn inherits Rectangle {
+    in property <OnboardingPresetRow> preset;
+    in property <bool> selected;
+    callback picked();
+    height: 54px;
+    border-radius: Theme.radius-m;
+    background: selected ? Theme.accent.with-alpha(0.16) : touch.has-hover ? Theme.glass-hover : Theme.glass;
+    border-width: selected ? 2px : 1px;
+    border-color: selected ? Theme.accent : Theme.glass-edge-2;
+    accessible-role: AccessibleRole.button;
+    accessible-label: "Escolher provedor " + preset.id;
+    accessible-checkable: true;
+    accessible-checked: selected;
+    accessible-action-default => { root.picked(); }
+    animate background { duration: Theme.fast; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(); }
+    }
+    HorizontalLayout {
+        padding-left: Theme.sp-3;
+        padding-right: Theme.sp-3;
+        spacing: Theme.sp-2;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Body { text: preset.id; font-weight: 650; wrap: no-wrap; overflow: elide; }
+            Caption { text: preset.base-url != "" ? preset.base-url : "sem rede (testes e demonstração)"; wrap: no-wrap; overflow: elide; }
+        }
+        if preset.configured: Badge { text: "chave guardada"; tone: Theme.success; y: (parent.height - self.height) / 2; }
+    }
+}
+
+export component OnboardingScreen inherits Glass {
+    property <bool> narrow: root.width < 520px;
+    blur: true;
+    strong: true;
+    radius: Theme.radius-xl;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: "Assistente de primeira execução";
+
+    VerticalLayout {
+        padding: Theme.sp-5;
+        spacing: Theme.sp-3;
+
+        HorizontalLayout {
+            spacing: Theme.sp-3;
+            Image {
+                source: Icons.sparkles;
+                colorize: Theme.accent;
+                width: 28px;
+                height: 28px;
+                y: 4px;
+            }
+            Title {
+                text: "Boas-vindas ao kAI";
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            Btn {
+                text: "Pular";
+                accessible-label: "Pular o assistente";
+                tooltip: "Fechar o assistente; dá para refazer nas Configurações";
+                kind: "ghost";
+                compact: true;
+                clicked => { OnboardingState.skip(); }
+            }
+        }
+
+        // Progresso (duas linhas em modais estreitos, sem corte).
+        if !narrow: HorizontalLayout {
+            spacing: Theme.sp-3;
+            StepDot { index: 0; label: "Daemon"; }
+            StepDot { index: 1; label: "Provedor"; }
+            StepDot { index: 2; label: "Chave"; }
+            StepDot { index: 3; label: "Teste"; }
+            StepDot { index: 4; label: "Primeira resposta"; }
+        }
+        if narrow: VerticalLayout {
+            spacing: Theme.sp-1;
+            HorizontalLayout {
+                spacing: Theme.sp-3;
+                alignment: start;
+                StepDot { index: 0; label: "Daemon"; }
+                StepDot { index: 1; label: "Provedor"; }
+                StepDot { index: 2; label: "Chave"; }
+            }
+            HorizontalLayout {
+                spacing: Theme.sp-3;
+                alignment: start;
+                StepDot { index: 3; label: "Teste"; }
+                StepDot { index: 4; label: "Primeira resposta"; }
+            }
+        }
+
+        Banner { text: OnboardingState.error; level: "error"; }
+        Banner { text: OnboardingState.info; level: "info"; }
+
+        // ----------------------------------------------------------- conteúdo
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: Theme.sp-3;
+
+                if OnboardingState.step == 0: VerticalLayout {
+                    spacing: Theme.sp-3;
+                    Subtitle { text: "O kAI roda num daemon local. A interface só conversa com ele."; }
+                    HorizontalLayout {
+                        spacing: Theme.sp-2;
+                        Dot {
+                            tone: AppState.connected ? Theme.success : Theme.danger;
+                            pulse: !AppState.connected;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        Body {
+                            text: AppState.connected ? "Daemon conectado." : "Daemon não encontrado. " + AppState.conn-note;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                    if !AppState.connected: HorizontalLayout {
+                        alignment: start;
+                        Btn {
+                            text: "Iniciar o daemon";
+                            icon: Icons.power;
+                            has-icon: true;
+                            clicked => { AppState.start-daemon(); }
+                        }
+                    }
+                }
+
+                if OnboardingState.step == 1: VerticalLayout {
+                    spacing: Theme.sp-2;
+                    Subtitle { text: "Escolha um provedor de modelos. Você pode adicionar outros depois em Provedores."; }
+                    for p in OnboardingState.presets: PresetBtn {
+                        preset: p;
+                        selected: OnboardingState.chosen == p.id;
+                        picked => { OnboardingState.pick(p.id); }
+                    }
+                    if OnboardingState.chosen != "" && OnboardingState.chosen != "mock": Field {
+                        label: "Modelo";
+                        placeholder: "opcional; ex.: gpt-4o-mini (vira a rota padrão)";
+                        text <=> OnboardingState.model;
+                    }
+                }
+
+                if OnboardingState.step == 2: VerticalLayout {
+                    spacing: Theme.sp-3;
+                    Subtitle {
+                        text: "Informe a chave de API de " + OnboardingState.chosen
+                            + ". Ela vai direto ao Secret Service do sistema e não é mostrada de novo.";
+                    }
+                    KV { key: "Nome do segredo"; value: OnboardingState.secret-name; mono: true; }
+                    KV { key: "Situação"; value: OnboardingState.key-configured ? "definido" : "não definido"; }
+                    Field {
+                        label: "Chave de API";
+                        placeholder: "cole a chave aqui";
+                        secret: true;
+                        enabled: !OnboardingState.busy;
+                        text <=> OnboardingState.key;
+                        accepted => { OnboardingState.save-key(); }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.sp-2;
+                        alignment: start;
+                        Btn {
+                            text: "Salvar chave";
+                            icon: Icons.key;
+                            has-icon: true;
+                            kind: "primary";
+                            enabled: OnboardingState.key != "" && !OnboardingState.busy;
+                            clicked => { OnboardingState.save-key(); }
+                        }
+                        if OnboardingState.key-configured: Btn {
+                            text: "Usar a chave já guardada";
+                            enabled: !OnboardingState.busy;
+                            clicked => { OnboardingState.keep-key(); }
+                        }
+                    }
+                }
+
+                if OnboardingState.step == 3: VerticalLayout {
+                    spacing: Theme.sp-3;
+                    Subtitle { text: "Vamos ver se o daemon alcança " + OnboardingState.chosen + "."; }
+                    HorizontalLayout {
+                        alignment: start;
+                        Btn {
+                            text: "Testar conexão";
+                            icon: Icons.play;
+                            has-icon: true;
+                            kind: OnboardingState.test-ok ? "secondary" : "primary";
+                            enabled: !OnboardingState.busy;
+                            clicked => { OnboardingState.test(); }
+                        }
+                    }
+                    if OnboardingState.test-ok: Banner { text: "Conexão funcionando: " + OnboardingState.test-detail; level: "success"; }
+                }
+
+                if OnboardingState.step == 4: VerticalLayout {
+                    spacing: Theme.sp-3;
+                    Subtitle { text: "Por fim, uma primeira conversa de verdade. A mensagem aparece também na Conversa."; }
+                    HorizontalLayout {
+                        alignment: start;
+                        Btn {
+                            text: "Enviar mensagem de teste";
+                            icon: Icons.send;
+                            has-icon: true;
+                            kind: "primary";
+                            enabled: !OnboardingState.busy;
+                            clicked => { OnboardingState.send-first(); }
+                        }
+                    }
+                }
+
+                if OnboardingState.step == 5: VerticalLayout {
+                    spacing: Theme.sp-3;
+                    Banner { text: "Tudo pronto: o kAI respondeu."; level: "success"; }
+                    Caption { text: "Resposta"; }
+                    Body { text: OnboardingState.reply; }
+                }
+            }
+        }
+
+        // --------------------------------------------------------- navegação
+        HorizontalLayout {
+            spacing: Theme.sp-2;
+            if OnboardingState.step > 0 && OnboardingState.step < 5: Btn {
+                text: "Voltar";
+                kind: "ghost";
+                enabled: !OnboardingState.busy;
+                clicked => { OnboardingState.back(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if OnboardingState.step == 0 || OnboardingState.step == 1 || OnboardingState.step == 3: Btn {
+                text: "Continuar";
+                kind: "primary";
+                enabled: !OnboardingState.busy && (OnboardingState.step == 0 ? AppState.connected
+                    : OnboardingState.step == 1 ? OnboardingState.chosen != ""
+                    : OnboardingState.test-ok);
+                clicked => { OnboardingState.next(); }
+            }
+            if OnboardingState.step == 5: Btn {
+                text: "Concluir";
+                icon: Icons.check;
+                has-icon: true;
+                kind: "primary";
+                clicked => { OnboardingState.finish(); }
+            }
+        }
+    }
 }

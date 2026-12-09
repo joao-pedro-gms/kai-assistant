@@ -93,6 +93,7 @@ pub fn on_reply(ctx: &Ctx, tag: &str, result: Reply) {
         "daemon" => daemon::on_reply(ctx, action, result),
         "audit" => audit::on_reply(ctx, action, result),
         "settings" => settings::on_reply(ctx, action, result),
+        "about" => about::on_reply(ctx, action, result),
         "onboarding" => onboarding::on_reply(ctx, action, result),
         _ => {}
     }

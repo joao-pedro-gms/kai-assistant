@@ -1,13 +1,193 @@
-// Tela: Daemon e diagnóstico (esqueleto — a implementação substitui este arquivo).
-import { Theme } from "../theme.slint";
-import { ScreenHeader } from "../components/base.slint";
+// Tela: Daemon e diagnóstico. Estado (daemon.status), diagnóstico
+// (daemon.doctor), recarregar configuração (daemon.reload) e desligar
+// (daemon.shutdown, com confirmação em dois passos). Desconectado, oferece
+// iniciar o daemon.
 
-export global DaemonState {
-    callback refresh();
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Icons } from "../icons.slint";
+import { AppState } from "../globals.slint";
+import { Btn, Caption, Mono, Card, ScreenHeader, SectionTitle, KV, Banner, EmptyState } from "../components/base.slint";
+
+export struct DaemonKv {
+    key: string,
+    value: string,
 }
 
-export component DaemonScreen inherits VerticalLayout {
-    padding: Theme.sp-5;
-    ScreenHeader { title: "Daemon e diagnóstico"; }
-    Rectangle { vertical-stretch: 1; }
+export global DaemonState {
+    in property <[DaemonKv]> status;
+    in property <[DaemonKv]> doctor;
+    in property <[string]> warnings;
+    in property <string> doctor-json;
+    in-out property <bool> show-json: false;
+    in property <bool> loading;
+    in property <bool> doctor-loading;
+    in property <bool> reloading;
+    // Resultado do último daemon.reload.
+    in property <string> reload-note;
+    in property <[string]> reload-warnings;
+    in property <[string]> restart-required;
+    // Segundo passo do desligamento.
+    in property <bool> confirm-shutdown;
+    in property <string> error;
+
+    callback refresh();
+    callback run-doctor();
+    callback reload();
+    callback ask-shutdown();
+    callback cancel-shutdown();
+    callback shutdown();
+    callback start();
+}
+
+component MonoBox inherits Rectangle {
+    in property <string> text;
+    border-radius: Theme.radius-s;
+    background: Theme.dark ? #00000055 : #0000000c;
+    VerticalLayout {
+        padding: Theme.sp-3;
+        Mono { text: root.text; }
+    }
+}
+
+export component DaemonScreen inherits Rectangle {
+    ScrollView {
+        VerticalLayout {
+            padding: Theme.sp-4;
+            spacing: Theme.sp-3;
+            ScreenHeader {
+                title: "Daemon e diagnóstico";
+                subtitle: "Estado do processo, verificação da instalação, recarga da configuração e desligamento.";
+                if AppState.connected: Btn {
+                    text: "Atualizar";
+                    icon: Icons.refresh;
+                    has-icon: true;
+                    compact: true;
+                    enabled: !DaemonState.loading;
+                    clicked => { DaemonState.refresh(); }
+                }
+            }
+            Banner { text: DaemonState.error; }
+
+            if !AppState.connected: Card {
+                EmptyState {
+                    icon: Icons.daemon;
+                    title: "Daemon desconectado";
+                    hint: AppState.conn-note;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    Btn {
+                        text: "Iniciar o daemon";
+                        kind: "primary";
+                        icon: Icons.power;
+                        has-icon: true;
+                        tooltip: "Inicia pela unidade systemd do usuário ou pelo binário kai-daemon";
+                        clicked => { DaemonState.start(); }
+                    }
+                }
+            }
+
+            if AppState.connected: Card {
+                accessible-role: AccessibleRole.groupbox;
+                accessible-label: "Estado do daemon";
+                SectionTitle { text: "ESTADO"; }
+                if DaemonState.loading: Caption { text: "Carregando…"; }
+                for kv in DaemonState.status: KV { key: kv.key; value: kv.value; }
+            }
+
+            if AppState.connected: Card {
+                accessible-role: AccessibleRole.groupbox;
+                accessible-label: "Diagnóstico";
+                HorizontalLayout {
+                    spacing: Theme.sp-2;
+                    SectionTitle { text: "DIAGNÓSTICO"; horizontal-stretch: 1; vertical-alignment: center; }
+                    Btn {
+                        text: "Executar diagnóstico";
+                        icon: Icons.check;
+                        has-icon: true;
+                        compact: true;
+                        enabled: !DaemonState.doctor-loading;
+                        clicked => { DaemonState.run-doctor(); }
+                    }
+                }
+                if DaemonState.doctor-loading: Caption { text: "Verificando…"; }
+                for w in DaemonState.warnings: Banner { text: w; level: "warning"; }
+                for kv in DaemonState.doctor: KV { key: kv.key; value: kv.value; }
+                if DaemonState.doctor-json != "": HorizontalLayout {
+                    alignment: start;
+                    Btn {
+                        text: DaemonState.show-json ? "Ocultar JSON completo" : "Mostrar JSON completo";
+                        kind: "ghost";
+                        compact: true;
+                        clicked => { DaemonState.show-json = !DaemonState.show-json; }
+                    }
+                }
+                if DaemonState.show-json && DaemonState.doctor-json != "": MonoBox {
+                    text: DaemonState.doctor-json;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "JSON do diagnóstico";
+                }
+            }
+
+            if AppState.connected: Card {
+                accessible-role: AccessibleRole.groupbox;
+                accessible-label: "Configuração";
+                SectionTitle { text: "CONFIGURAÇÃO"; }
+                Caption { text: "Relê o arquivo de configuração e aplica o que dá para aplicar sem reiniciar."; }
+                HorizontalLayout {
+                    alignment: start;
+                    Btn {
+                        text: "Recarregar configuração";
+                        icon: Icons.refresh;
+                        has-icon: true;
+                        enabled: !DaemonState.reloading;
+                        clicked => { DaemonState.reload(); }
+                    }
+                }
+                Banner { text: DaemonState.reload-note; level: "success"; }
+                for w in DaemonState.reload-warnings: Banner { text: w; level: "warning"; }
+                if DaemonState.restart-required.length > 0: Banner {
+                    level: "warning";
+                    text: "Exige reiniciar o daemon para valer.";
+                }
+                for item in DaemonState.restart-required: Caption { text: "• " + item; }
+            }
+
+            if AppState.connected: Card {
+                accessible-role: AccessibleRole.groupbox;
+                accessible-label: "Desligar";
+                SectionTitle { text: "DESLIGAR"; }
+                Caption { text: "Encerra o processo do daemon. Execuções em andamento são interrompidas."; }
+                if !DaemonState.confirm-shutdown: HorizontalLayout {
+                    alignment: start;
+                    Btn {
+                        text: "Desligar o daemon";
+                        kind: "danger";
+                        icon: Icons.power;
+                        has-icon: true;
+                        clicked => { DaemonState.ask-shutdown(); }
+                    }
+                }
+                if DaemonState.confirm-shutdown: VerticalLayout {
+                    spacing: Theme.sp-2;
+                    Banner { level: "warning"; text: "Tem certeza? O daemon será encerrado agora."; }
+                    HorizontalLayout {
+                        spacing: Theme.sp-2;
+                        alignment: start;
+                        Btn {
+                            text: "Cancelar";
+                            kind: "ghost";
+                            clicked => { DaemonState.cancel-shutdown(); }
+                        }
+                        Btn {
+                            text: "Confirmar desligamento";
+                            kind: "danger";
+                            clicked => { DaemonState.shutdown(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

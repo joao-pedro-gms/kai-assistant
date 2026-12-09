@@ -1,6 +1,6 @@
 //! Terminal client: same daemon, same session — rich, animated, responsive.
 //!
-//! Motion comes from `kai-motion` (shared with the GUI): message entries
+//! Motion comes from `kai-motion`: message entries
 //! fade/slide in with stagger, approvals pulse for attention, streaming gets
 //! a blinking caret, runs finish with a sparkle burst, errors shake, and a
 //! shimmer bar tracks progress. Reduced motion collapses all of it.
@@ -347,7 +347,14 @@ impl App {
                 serde_json::from_value(v["turns"].clone()).unwrap_or_default();
             self.messages = turns
                 .into_iter()
-                .map(|t| Msg::settled(display_role(&t.role), t.content))
+                .map(|t| {
+                    let content = if t.role == "assistant" {
+                        kai_widgets::to_plain(&t.content)
+                    } else {
+                        t.content
+                    };
+                    Msg::settled(display_role(&t.role), content)
+                })
                 .collect();
             self.approvals =
                 serde_json::from_value(v["pending_approvals"].clone()).unwrap_or_default();
@@ -760,24 +767,26 @@ impl App {
             MouseEventKind::ScrollDown => self.scroll = self.scroll.saturating_sub(3),
             MouseEventKind::Down(MouseButton::Left) => {
                 let r = self.sidebar_rect;
-                if r.width > 0
+                if r.width > 2
+                    && r.height > 2
                     && col >= r.x
                     && col < r.x + r.width
-                    && row >= r.y
-                    && row < r.y + r.height
+                    && row > r.y
+                    && row + 1 < r.y + r.height
                 {
-                    let idx = ((row - r.y) / 2) as usize;
+                    let idx = ((row - r.y - 1) / 2) as usize;
                     self.select_session_at(idx);
                 }
                 let a = self.approvals_rect;
                 if self.show_approvals
-                    && a.width > 0
+                    && a.width > 2
+                    && a.height > 2
                     && col >= a.x
                     && col < a.x + a.width
-                    && row >= a.y
-                    && row < a.y + a.height
+                    && row > a.y
+                    && row + 1 < a.y + a.height
                 {
-                    let idx = ((row - a.y).saturating_sub(1) / 2) as usize;
+                    let idx = ((row - a.y - 1) / 2) as usize;
                     if idx < self.approvals.len() {
                         self.approval_sel = idx;
                     }
@@ -951,7 +960,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, elapsed: Duration, mode: La
     };
     let burst = app
         .burst_at
-        .map(|t| burst_sparkles(elapsed.saturating_sub(t.elapsed()), app.prefs))
+        .map(|t| burst_sparkles(t.elapsed(), app.prefs))
         .unwrap_or_default();
     let pending = if app.approvals.is_empty() {
         "sem pendências".to_string()
@@ -959,7 +968,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, elapsed: Duration, mode: La
         format!("{} aprovação(ões)", app.approvals.len())
     };
     let mut left = format!(
-        "{spin}{}{}  |  {}  |  {}",
+        "{spin}{} · {}  |  {}  |  {}",
         app.session.title,
         if app.busy { "ocupado" } else { "pronto" },
         pending,
@@ -1012,7 +1021,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, elapsed: Duration, mode: La
 }
 
 fn draw_sessions(f: &mut Frame, app: &App, area: Rect, elapsed: Duration, mode: LayoutMode) {
-    if area.width == 0 {
+    if area.width == 0 || area.height == 0 {
         return;
     }
     let moving = if app.prefs.reduced {
@@ -1073,7 +1082,7 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, now: Instant, _mode: Layo
             rect.width = rect
                 .width
                 .saturating_add((-shift) as u16)
-                .min(area.x + area.width - rect.x);
+                .min(area.x.saturating_add(area.width).saturating_sub(rect.x));
         }
     }
 
@@ -1090,9 +1099,6 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect, now: Instant, _mode: Layo
         let target = role_color(&msg.role);
         let fade = lerp_color((71, 85, 105), target, progress);
         let body_fg = lerp_color((100, 116, 139), (226, 232, 240), progress);
-        const DIM: (u8, u8, u8) = (100, 116, 139);
-        let body_fg2 = lerp_color(DIM, (226, 232, 240), progress);
-        let _ = body_fg2;
         lines.push(Line::from(vec![
             Span::raw(pad.clone()),
             Span::styled(
@@ -1306,7 +1312,7 @@ fn draw_input(f: &mut Frame, app: &mut App, area: Rect, elapsed: Duration) {
             Paragraph::new(placeholder).style(Style::default().fg(Color::DarkGray)),
             inner,
         );
-    } else {
+    } else if inner.width > 0 && inner.height > 0 {
         f.render_widget(
             Paragraph::new(app.input.as_str()).wrap(Wrap { trim: false }),
             inner,
@@ -1431,6 +1437,9 @@ fn centered(area: Rect, percent_x: u16, percent_y: u16) -> Rect {
 }
 
 fn short(s: &str, n: usize) -> String {
+    if n == 0 {
+        return String::new();
+    }
     if s.chars().count() <= n {
         s.to_string()
     } else {
@@ -1516,5 +1525,387 @@ mod tests {
             lerp_color((0, 0, 0), (100, 50, 0), 0.5),
             Color::Rgb(50, 25, 0)
         );
+    }
+
+    struct MockDaemon {
+        dir: std::path::PathBuf,
+        sock: std::path::PathBuf,
+        calls: std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>,
+        event_tx: std::sync::mpsc::Sender<kai_protocol::EventEnvelope>,
+    }
+
+    impl MockDaemon {
+        fn start(turns: Vec<TurnInfo>, approvals: Vec<ApprovalInfo>) -> Self {
+            use std::io::BufReader;
+            use std::os::unix::net::UnixListener;
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static SEQ: AtomicU64 = AtomicU64::new(1);
+            let id = SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir =
+                std::env::temp_dir().join(format!("kai-tui-test-{}-{id}", std::process::id()));
+            let _ = std::fs::create_dir_all(&dir);
+            let sock = dir.join("daemon.sock");
+            let _ = std::fs::remove_file(&sock);
+            let listener = UnixListener::bind(&sock).unwrap();
+
+            let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let calls2 = calls.clone();
+            let (event_tx, event_rx) = std::sync::mpsc::channel::<kai_protocol::EventEnvelope>();
+
+            let sessions = vec![
+                SessionInfo {
+                    id: "s1".into(),
+                    title: "sessão alpha com título bem longo".into(),
+                    cwd: "/tmp/workspace/projeto".into(),
+                    profile: "interactive".into(),
+                    turn_count: turns.len() as i64,
+                    ..Default::default()
+                },
+                SessionInfo {
+                    id: "s2".into(),
+                    title: "sessão beta".into(),
+                    cwd: "/tmp".into(),
+                    profile: "interactive".into(),
+                    turn_count: 1,
+                    ..Default::default()
+                },
+            ];
+
+            std::thread::spawn(move || {
+                if let Ok((stream, _)) = listener.accept() {
+                    let write_stream = stream.try_clone().unwrap();
+                    let writer = std::sync::Arc::new(std::sync::Mutex::new(write_stream));
+                    let writer_ev = writer.clone();
+                    std::thread::spawn(move || {
+                        while let Ok(ev) = event_rx.recv() {
+                            let frame = kai_protocol::Frame::notification(
+                                "event",
+                                serde_json::to_value(ev).unwrap(),
+                            );
+                            let mut w = writer_ev.lock().unwrap();
+                            if kai_protocol::write_frame(&mut *w, &frame).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    let mut reader = BufReader::new(stream);
+                    while let Ok(Some(kai_protocol::Frame::Request(req))) =
+                        kai_protocol::read_frame(&mut reader)
+                    {
+                        calls2
+                            .lock()
+                            .unwrap()
+                            .push((req.method.clone(), req.params.clone()));
+                        let res = match req.method.as_str() {
+                            methods::SESSION_LIST => serde_json::to_value(&sessions).unwrap(),
+                            methods::SESSION_CREATE => json!(sessions[0]),
+                            methods::EVENTS_SUBSCRIBE => json!({"backlog": [], "last_seq": 0}),
+                            methods::SESSION_GET => json!({
+                                "session": sessions[0],
+                                "turns": turns,
+                                "pending_approvals": approvals,
+                                "recent_actions": []
+                            }),
+                            methods::STATUS => json!({
+                                "counts": {"sessions": 2, "actions": 5, "jobs": 1},
+                                "providers": [{"name": "mock"}]
+                            }),
+                            methods::APPROVAL_LIST => serde_json::to_value(&approvals).unwrap(),
+                            methods::APPROVAL_DECIDE => json!({"ok": true}),
+                            methods::SESSION_SEND => json!({"run_id": "r1"}),
+                            _ => json!({"ok": true}),
+                        };
+                        let resp =
+                            kai_protocol::Frame::Response(kai_protocol::Response::ok(req.id, res));
+                        let mut w = writer.lock().unwrap();
+                        if kai_protocol::write_frame(&mut *w, &resp).is_err() {
+                            break;
+                        }
+                    }
+                }
+            });
+
+            Self {
+                dir,
+                sock,
+                calls,
+                event_tx,
+            }
+        }
+    }
+
+    impl Drop for MockDaemon {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn buffer_text(buf: &ratatui::buffer::Buffer) -> String {
+        let mut out = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                out.push_str(buf[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    #[test]
+    fn reload_converts_assistant_widgets_to_plain_text() {
+        let turns = vec![
+            TurnInfo {
+                role: "user".into(),
+                content: "mostre métricas".into(),
+                created_at: "2026-01-01".into(),
+            },
+            TurnInfo {
+                role: "assistant".into(),
+                content: "Veja:\n```kai-widget\n{\"type\":\"metric\",\"label\":\"CPU\",\"value\":42}\n```\nPronto."
+                    .into(),
+                created_at: "2026-01-01".into(),
+            },
+        ];
+        let daemon = MockDaemon::start(turns, vec![]);
+        let client = Client::connect(&daemon.sock).unwrap();
+        let app = App::new(client, None).unwrap();
+        assert_eq!(app.messages.len(), 2);
+        assert!(!app.messages[1].text.contains("```kai-widget"));
+        assert!(app.messages[1].text.contains("CPU"));
+        assert!(app.messages[1].text.contains("42"));
+    }
+
+    #[test]
+    fn draw_status_shows_burst_sparkles_right_after_run_finished() {
+        let daemon = MockDaemon::start(vec![], vec![]);
+        let client = Client::connect(&daemon.sock).unwrap();
+        let mut app = App::new(client, None).unwrap();
+        app.prefs = MotionPrefs::full();
+        app.started = Instant::now() - Duration::from_secs(5);
+        app.burst_at = Some(Instant::now());
+
+        let backend = ratatui::backend::TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+        let text = buffer_text(terminal.backend().buffer());
+        let first_line = text.lines().next().unwrap_or("");
+        assert!(
+            first_line.contains('✦'),
+            "esperava brilho de conclusão na barra de status, obteve: {first_line}"
+        );
+    }
+
+    fn render(app: &mut App, width: u16, height: u16) -> String {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(f, app)).unwrap();
+        buffer_text(terminal.backend().buffer())
+    }
+
+    #[test]
+    fn test_backend_renders_compact_standard_and_wide_layouts() {
+        let turns = vec![
+            TurnInfo {
+                role: "user".into(),
+                content: "olá **kAI**".into(),
+                created_at: "2026-01-01".into(),
+            },
+            TurnInfo {
+                role: "assistant".into(),
+                content: "Tudo pronto com `cargo test`.".into(),
+                created_at: "2026-01-01".into(),
+            },
+        ];
+        let daemon = MockDaemon::start(turns, vec![]);
+        let client = Client::connect(&daemon.sock).unwrap();
+        let mut app = App::new(client, None).unwrap();
+        app.model_label = "mock:test".into();
+        app.route_label = "rota default (regra 100%)".into();
+        app.tokens_in = 12;
+        app.tokens_out = 34;
+
+        // Compact 50x20: sem sidebar visível, sem inspector.
+        let compact = render(&mut app, 50, 20);
+        assert!(compact.contains("kAI"));
+        assert!(compact.contains("conversa"));
+        assert!(!compact.contains("detalhes"));
+        assert!(!compact.contains("sessões (↑↓/Tab)"));
+
+        // Standard 100x30: sidebar + conversa, sem inspector.
+        let standard = render(&mut app, 100, 30);
+        assert!(standard.contains("sessões (↑↓/Tab)"));
+        assert!(standard.contains("conversa"));
+        assert!(!standard.contains("detalhes"));
+
+        // Wide 160x40: sidebar + conversa + inspector ("detalhes").
+        let wide = render(&mut app, 160, 40);
+        assert!(wide.contains("sessões (↑↓/Tab)"));
+        assert!(wide.contains("conversa"));
+        assert!(wide.contains("detalhes"));
+        assert!(wide.contains("mock:test"));
+        assert!(wide.contains("12 in / 34 out"));
+    }
+
+    #[test]
+    fn test_backend_streaming_caret_and_input_cursor() {
+        let daemon = MockDaemon::start(vec![], vec![]);
+        let client = Client::connect(&daemon.sock).unwrap();
+        let mut app = App::new(client, None).unwrap();
+        app.prefs = MotionPrefs::reduced();
+        app.busy = true;
+        app.stream = "resposta em curso".into();
+        app.input = "próxima".into();
+
+        let backend = ratatui::backend::TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+        let text = buffer_text(terminal.backend().buffer());
+        assert!(text.contains("conversa — executando"));
+        assert!(text.contains("resposta em curso▌"));
+        assert!(text.contains("executando…"));
+        let cursor = terminal.get_cursor_position().unwrap();
+        assert_eq!(cursor.y, 28);
+        assert_eq!(cursor.x, 8); // border (1) + "próxima" (7 chars)
+    }
+
+    #[test]
+    fn test_backend_approvals_modal_and_interactions() {
+        let approvals = vec![
+            ApprovalInfo {
+                id: "ap1".into(),
+                action_id: "ac1".into(),
+                session_id: "s1".into(),
+                tool: "shell.exec".into(),
+                summary: "rodar ls -la".into(),
+                state: "pending".into(),
+                created_at: "2026-01-01".into(),
+                decided_by: String::new(),
+            },
+            ApprovalInfo {
+                id: "ap2".into(),
+                action_id: "ac2".into(),
+                session_id: "s1".into(),
+                tool: "fs.write".into(),
+                summary: "gravar arquivo.txt".into(),
+                state: "pending".into(),
+                created_at: "2026-01-01".into(),
+                decided_by: String::new(),
+            },
+        ];
+        let daemon = MockDaemon::start(vec![], approvals);
+        let client = Client::connect(&daemon.sock).unwrap();
+        let mut app = App::new(client, None).unwrap();
+
+        app.handle_key(KeyCode::Char('a'), KeyModifiers::CONTROL);
+        assert!(app.show_approvals);
+        let out = render(&mut app, 100, 30);
+        assert!(out.contains("aprovações — Enter aprova, d nega, Esc fecha"));
+        assert!(out.contains("rodar ls -la"));
+        assert!(out.contains("gravar arquivo.txt"));
+
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(app.approval_sel, 1);
+        app.handle_key(KeyCode::Char('d'), KeyModifiers::NONE);
+        assert!(daemon.calls.lock().unwrap().iter().any(|(m, p)| {
+            m == methods::APPROVAL_DECIDE && p["approval_id"] == "ap2" && p["decision"] == "deny"
+        }));
+
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(!app.show_approvals);
+    }
+
+    #[test]
+    fn test_backend_help_modal_and_compact_sessions_overlay() {
+        let daemon = MockDaemon::start(vec![], vec![]);
+        let client = Client::connect(&daemon.sock).unwrap();
+        let mut app = App::new(client, None).unwrap();
+
+        app.handle_key(KeyCode::Char('?'), KeyModifiers::NONE);
+        assert!(app.show_help);
+        let help_out = render(&mut app, 100, 30);
+        assert!(help_out.contains("ajuda — ? ou Esc fecha"));
+        assert!(help_out.contains("enviar mensagem"));
+
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(!app.show_help);
+
+        // Compact mode: Tab abre overlay de sessões e ↑↓ alterna sessão.
+        app.handle_key(KeyCode::Tab, KeyModifiers::NONE);
+        assert!(app.sessions_overlay);
+        let overlay = render(&mut app, 50, 20);
+        assert!(overlay.contains("sessões (Tab)"));
+        assert!(overlay.contains("sessão beta"));
+
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(app.session.id, "s2");
+        assert!(!app.sessions_overlay);
+    }
+
+    #[test]
+    fn test_backend_error_shake_widget_event_and_narrow_edges() {
+        let daemon = MockDaemon::start(vec![], vec![]);
+        let client = Client::connect(&daemon.sock).unwrap();
+        let mut app = App::new(client, None).unwrap();
+        app.prefs = MotionPrefs::full();
+
+        daemon
+            .event_tx
+            .send(kai_protocol::EventEnvelope::new(
+                1,
+                "s1",
+                "run.finished",
+                json!({
+                    "text": "Pronto:\n```kai-widget\n{\"type\":\"metric\",\"label\":\"Latência\",\"value\":\"12ms\"}\n```"
+                }),
+                "2026-01-01",
+            ))
+            .unwrap();
+        daemon
+            .event_tx
+            .send(kai_protocol::EventEnvelope::new(
+                2,
+                "s1",
+                "run.error",
+                json!({"error": "falha simulada"}),
+                "2026-01-01",
+            ))
+            .unwrap();
+        for _ in 0..50 {
+            app.drain_events();
+            if app.shake_at.is_some() && app.messages.len() >= 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(app.messages.iter().any(|m| m.text.contains("Latência")));
+        assert!(app
+            .messages
+            .iter()
+            .all(|m| !m.text.contains("```kai-widget")));
+        assert!(app.shake_at.is_some());
+
+        // Narrow edge 20x10 and extreme tiny 2x4 must render without panic.
+        let narrow = render(&mut app, 20, 10);
+        assert!(narrow.contains("kAI"));
+        app.input = "abc".into();
+        let _ = render(&mut app, 2, 4);
+    }
+
+    #[test]
+    fn mouse_sidebar_click_respects_border_offset_and_short_handles_zero() {
+        assert_eq!(short("olá mundo", 0), "");
+        assert_eq!(short("olá", 3), "olá");
+        assert_eq!(short("ação longa", 4), "açã…");
+
+        let daemon = MockDaemon::start(vec![], vec![]);
+        let client = Client::connect(&daemon.sock).unwrap();
+        let mut app = App::new(client, None).unwrap();
+        let _ = render(&mut app, 100, 30);
+        let r = app.sidebar_rect;
+        // Row r.y is top border (ignored); r.y + 1..=2 is session 0; r.y + 3 is session 1.
+        app.handle_mouse(MouseEventKind::Down(MouseButton::Left), r.x + 2, r.y + 3);
+        assert_eq!(app.session.id, "s2");
+        app.handle_mouse(MouseEventKind::ScrollUp, r.x + 2, r.y + 2);
+        assert_eq!(app.scroll, 3);
     }
 }

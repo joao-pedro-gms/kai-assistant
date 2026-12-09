@@ -131,7 +131,8 @@ jobs:
 
       - name: Toolchain Arch
         run: |
-          pacman -Sy --noconfirm base-devel debugedit fakeroot rust cargo sudo
+          pacman -Sy --noconfirm base-devel debugedit fakeroot rust cargo sudo \
+            fontconfig freetype2 libxkbcommon wayland python
           useradd -m builder
           chown -R builder:builder "$GITHUB_WORKSPACE"
 

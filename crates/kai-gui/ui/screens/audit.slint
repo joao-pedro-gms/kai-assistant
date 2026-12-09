@@ -1,13 +1,227 @@
-// Tela: Auditoria (esqueleto — a implementação substitui este arquivo).
-import { Theme } from "../theme.slint";
-import { ScreenHeader } from "../components/base.slint";
+// Tela: Auditoria. Últimos registros de audit.list (o daemon só aceita
+// `limit`); filtro por texto e por tipo e paginação são feitos aqui, sobre o
+// que veio. O daemon nunca grava valores de segredo, e a tela mostra só o que
+// recebeu.
 
-export global AuditState {
-    callback refresh();
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Icons } from "../icons.slint";
+import { Btn, Badge, Caption, Mono, Card, ScreenHeader, SectionTitle, Field, Choice, Banner, EmptyState } from "../components/base.slint";
+
+export struct AuditRow {
+    // Posição na lista filtrada (base 0), para selecionar.
+    index: int,
+    ts: string,
+    actor: string,
+    kind: string,
+    action: string,
+    summary: string,
 }
 
-export component AuditScreen inherits VerticalLayout {
-    padding: Theme.sp-5;
-    ScreenHeader { title: "Auditoria"; }
-    Rectangle { vertical-stretch: 1; }
+export global AuditState {
+    in property <[AuditRow]> rows;
+    in property <[string]> kinds: ["Todos os tipos"];
+    // Tipo escolhido (texto do ComboBox); "Todos os tipos" = sem filtro.
+    in-out property <string> kind: "Todos os tipos";
+    in-out property <string> query;
+    in-out property <string> limit: "200";
+    in property <int> page: 0;
+    in property <int> pages: 1;
+    in property <string> summary;
+    in property <int> selected: -1;
+    in property <string> detail-title;
+    in property <string> detail;
+    in property <bool> loading;
+    in property <string> error;
+
+    callback refresh();
+    callback filter();
+    callback prev-page();
+    callback next-page();
+    callback select(int);
+}
+
+component AuditItem inherits Rectangle {
+    in property <AuditRow> item;
+    in property <bool> selected;
+    accessible-role: AccessibleRole.button;
+    accessible-label: "Abrir registro " + (item.index + 1) + ": " + item.kind;
+    accessible-action-default => { AuditState.select(item.index); }
+    border-radius: Theme.radius-m;
+    background: selected ? Theme.accent.with-alpha(0.14) : touch.has-hover ? Theme.glass-hover : transparent;
+    border-width: selected ? 1px : 0px;
+    border-color: Theme.accent.with-alpha(0.4);
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { AuditState.select(item.index); }
+    }
+    VerticalLayout {
+        padding: Theme.sp-2;
+        spacing: 2px;
+        HorizontalLayout {
+            spacing: Theme.sp-2;
+            Badge { text: item.kind; tone: item.kind == "deny" || item.kind == "denied" ? Theme.danger : Theme.accent; }
+            Caption { text: item.ts + " · " + item.actor + (item.action != "" ? " · " + item.action : ""); vertical-alignment: center; horizontal-stretch: 1; }
+        }
+        Mono { text: item.summary; color: Theme.text-2; wrap: no-wrap; overflow: elide; }
+    }
+}
+
+export component AuditScreen inherits Rectangle {
+    property <bool> narrow: root.width < 600px;
+    ScrollView {
+        VerticalLayout {
+            padding: Theme.sp-4;
+            spacing: Theme.sp-3;
+            ScreenHeader {
+                title: "Auditoria";
+                subtitle: "Registro do que o daemon decidiu e alterou. Valores de segredo nunca são gravados.";
+                Btn {
+                    text: "Atualizar";
+                    icon: Icons.refresh;
+                    has-icon: true;
+                    compact: true;
+                    enabled: !AuditState.loading;
+                    clicked => { AuditState.refresh(); }
+                }
+            }
+            Banner { text: AuditState.error; }
+
+            Card {
+                if !narrow: HorizontalLayout {
+                    spacing: Theme.sp-2;
+                    Field {
+                        horizontal-stretch: 2;
+                        label: "Filtrar por texto";
+                        placeholder: "ator, ação, tipo ou detalhe";
+                        text <=> AuditState.query;
+                        edited => { AuditState.filter(); }
+                    }
+                    Choice {
+                        horizontal-stretch: 1;
+                        label: "Tipo";
+                        options: AuditState.kinds;
+                        value <=> AuditState.kind;
+                        picked => { AuditState.filter(); }
+                    }
+                    Field {
+                        horizontal-stretch: 0;
+                        min-width: 120px;
+                        label: "Limite (1–1000)";
+                        placeholder: "200";
+                        text <=> AuditState.limit;
+                        accepted => { AuditState.refresh(); }
+                    }
+                }
+                if narrow: VerticalLayout {
+                    spacing: Theme.sp-2;
+                    Field {
+                        label: "Filtrar por texto";
+                        placeholder: "ator, ação, tipo ou detalhe";
+                        text <=> AuditState.query;
+                        edited => { AuditState.filter(); }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.sp-2;
+                        Choice {
+                            horizontal-stretch: 1;
+                            label: "Tipo";
+                            options: AuditState.kinds;
+                            value <=> AuditState.kind;
+                            picked => { AuditState.filter(); }
+                        }
+                        Field {
+                            horizontal-stretch: 0;
+                            min-width: 100px;
+                            label: "Limite (1–1000)";
+                            placeholder: "200";
+                            text <=> AuditState.limit;
+                            accepted => { AuditState.refresh(); }
+                        }
+                    }
+                }
+                if !narrow: HorizontalLayout {
+                    spacing: Theme.sp-2;
+                    Caption { text: AuditState.summary; vertical-alignment: center; horizontal-stretch: 1; }
+                    Btn {
+                        text: "Página anterior";
+                        compact: true;
+                        kind: "ghost";
+                        enabled: AuditState.page > 0;
+                        clicked => { AuditState.prev-page(); }
+                    }
+                    Caption { text: "Página " + (AuditState.page + 1) + " de " + AuditState.pages; vertical-alignment: center; }
+                    Btn {
+                        text: "Próxima página";
+                        compact: true;
+                        kind: "ghost";
+                        enabled: AuditState.page + 1 < AuditState.pages;
+                        clicked => { AuditState.next-page(); }
+                    }
+                }
+                if narrow: VerticalLayout {
+                    spacing: Theme.sp-2;
+                    Caption { text: AuditState.summary; }
+                    HorizontalLayout {
+                        spacing: Theme.sp-2;
+                        Btn {
+                            text: "Página anterior";
+                            compact: true;
+                            kind: "ghost";
+                            enabled: AuditState.page > 0;
+                            clicked => { AuditState.prev-page(); }
+                        }
+                        Caption { text: (AuditState.page + 1) + "/" + AuditState.pages; vertical-alignment: center; horizontal-stretch: 1; horizontal-alignment: center; }
+                        Btn {
+                            text: "Próxima página";
+                            compact: true;
+                            kind: "ghost";
+                            enabled: AuditState.page + 1 < AuditState.pages;
+                            clicked => { AuditState.next-page(); }
+                        }
+                    }
+                }
+            }
+
+            if AuditState.selected >= 0: Card {
+                accessible-role: AccessibleRole.groupbox;
+                accessible-label: "Detalhe do registro";
+                HorizontalLayout {
+                    spacing: Theme.sp-2;
+                    SectionTitle { text: AuditState.detail-title; horizontal-stretch: 1; vertical-alignment: center; }
+                    Btn {
+                        text: "Fechar detalhe";
+                        compact: true;
+                        kind: "ghost";
+                        clicked => { AuditState.select(-1); }
+                    }
+                }
+                Rectangle {
+                    border-radius: Theme.radius-s;
+                    background: Theme.dark ? #00000055 : #0000000c;
+                    VerticalLayout {
+                        padding: Theme.sp-3;
+                        Mono {
+                            text: AuditState.detail;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "Detalhe em JSON";
+                        }
+                    }
+                }
+            }
+
+            if AuditState.rows.length == 0 && !AuditState.loading: EmptyState {
+                icon: Icons.audit;
+                title: "Nenhum registro";
+                hint: AuditState.query != "" || AuditState.kind != "Todos os tipos" ? "Nada corresponde ao filtro." : "Quando o daemon decidir ou alterar algo, o registro aparece aqui.";
+            }
+            if AuditState.rows.length > 0: Card {
+                pad: Theme.sp-2;
+                for row in AuditState.rows: AuditItem {
+                    item: row;
+                    selected: AuditState.selected == row.index;
+                }
+            }
+        }
+    }
 }
