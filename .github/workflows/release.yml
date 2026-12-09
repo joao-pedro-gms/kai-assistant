@@ -128,7 +128,7 @@ jobs:
 
       - name: Toolchain Arch
         run: |
-          pacman -Sy --noconfirm rust cargo sudo
+          pacman -Sy --noconfirm base-devel debugedit fakeroot rust cargo sudo
           useradd -m builder
           chown -R builder:builder "$GITHUB_WORKSPACE"
 
