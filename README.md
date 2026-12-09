@@ -1,5 +1,10 @@
 # kAI Assistant
 
+[![CI](https://github.com/joao-pedro-gms/kai-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/joao-pedro-gms/kai-assistant/actions/workflows/ci.yml)
+[![Release](https://github.com/joao-pedro-gms/kai-assistant/actions/workflows/release.yml/badge.svg)](https://github.com/joao-pedro-gms/kai-assistant/actions/workflows/release.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+
 Agente de IA local para Linux, com daemon central e três clientes (CLI, TUI e — em fase posterior — GUI). Desenhado para CachyOS/KDE Plasma/Wayland, com política de ações fail-closed, aprovação humana e auditoria append-only.
 
 > **Estado:** v0.1 funcional do núcleo. GUI nativa e extensões WASM são fases posteriores (ver [Estado](#estado-da-implementação)). A especificação, a arquitetura e as decisões estão em [`SPEC.md`](SPEC.md), [`ARCHITECTURE.md`](ARCHITECTURE.md), [`SABATINA.md`](SABATINA.md) e [`docs/adr/`](docs/adr/).
