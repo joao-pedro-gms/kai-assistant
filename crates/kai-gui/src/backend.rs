@@ -145,7 +145,8 @@ impl ThreadBackend {
                             None => {
                                 idle += 1;
                                 // Batimento: detecta queda do daemon sem eventos.
-                                if idle % 6 == 0 && client.call(methods::STATUS, json!({})).is_err()
+                                if idle.is_multiple_of(6)
+                                    && client.call(methods::STATUS, json!({})).is_err()
                                 {
                                     break;
                                 }

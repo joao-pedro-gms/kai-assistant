@@ -281,3 +281,18 @@ fn approval_request_updates_badge_and_plays_sound() {
     press(&h.ui, "Revisar no painel de aprovações");
     assert_eq!(h.ui.global::<AppState>().get_screen(), "approvals");
 }
+
+#[test]
+fn sounds_respect_the_preference() {
+    let h = H::new();
+    h.fake.respond_with(daemon_with_session());
+    h.connect();
+    h.ctx.prefs.borrow_mut().sounds = false;
+    h.event("s1", "run.started", json!({"run_id": "r1", "prompt": "x"}));
+    h.event(
+        "s1",
+        "run.error",
+        json!({"run_id": "r1", "error": "falhou"}),
+    );
+    assert!(h.played().is_empty(), "som tocou com sons desligados");
+}

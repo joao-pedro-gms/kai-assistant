@@ -93,10 +93,10 @@ pub fn on_event(ctx: &Ctx, ev: &EventEnvelope) {
             ctx.play(Sfx::Approval);
             refresh(ctx);
         }
-        "tool.decision" | "run.finished" | "run.error" => {
-            if ctx.ui().global::<AppState>().get_pending_approvals() > 0 {
-                refresh(ctx);
-            }
+        "tool.decision" | "run.finished" | "run.error"
+            if ctx.ui().global::<AppState>().get_pending_approvals() > 0 =>
+        {
+            refresh(ctx);
         }
         _ => {}
     }
