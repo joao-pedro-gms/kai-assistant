@@ -385,24 +385,52 @@ fn chrono_stamp() -> String {
     format!("nota {secs}")
 }
 
+/// Creates a fresh capture file in the temp dir, unique per call: pid +
+/// process-wide counter + wall-clock nanos, opened with `create_new`
+/// (O_EXCL) so an existing path — a concurrent run or a planted symlink —
+/// is never reused or truncated.
+fn create_capture_file(tag: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+    use std::sync::atomic::AtomicU64;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let mut last_err = None;
+    for _ in 0..16 {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "kai-{tag}-{}-{}-{nanos}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(f) => return Ok((path, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last_err = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("sem nome livre")))
+}
+
 fn run_shell(command: &str, cwd: &Path, timeout: Duration, cancel: &AtomicBool) -> ToolOutput {
     if command.trim().is_empty() {
         return ToolOutput::err("comando vazio");
     }
-    let stamp = format!(
-        "{}-{}",
-        std::process::id(),
-        Instant::now().elapsed().as_nanos()
-    );
-    let out_path = std::env::temp_dir().join(format!("kai-out-{stamp}"));
-    let err_path = std::env::temp_dir().join(format!("kai-err-{stamp}"));
-    let out = match std::fs::File::create(&out_path) {
-        Ok(f) => f,
+    let (out_path, out) = match create_capture_file("out") {
+        Ok(v) => v,
         Err(e) => return ToolOutput::err(format!("falha ao criar arquivo de saída: {e}")),
     };
-    let err = match std::fs::File::create(&err_path) {
-        Ok(f) => f,
-        Err(e) => return ToolOutput::err(format!("falha ao criar arquivo de erro: {e}")),
+    let (err_path, err) = match create_capture_file("err") {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = std::fs::remove_file(&out_path);
+            return ToolOutput::err(format!("falha ao criar arquivo de erro: {e}"));
+        }
     };
     let mut cmd = Command::new("sh");
     cmd.arg("-c")
@@ -604,5 +632,39 @@ mod tests {
             &c,
         );
         assert!(!out.content.contains("super-secret"));
+    }
+
+    /// Concurrent shell.exec calls in the same process must not share the
+    /// stdout/stderr capture files (regression: the file name used a
+    /// near-constant stamp, so parallel runs truncated or deleted each
+    /// other's output).
+    #[test]
+    fn concurrent_shell_outputs_do_not_collide() {
+        let dir = tmpdir();
+        let handles: Vec<_> = (0..16)
+            .map(|i| {
+                let dir = dir.clone();
+                std::thread::spawn(move || {
+                    let c = AtomicBool::new(false);
+                    let cmd = format!("for n in 1 2 3 4 5; do echo marca-{i}-$n; sleep 0.02; done");
+                    (i, execute("shell.exec", &json!({"command": cmd}), &dir, &c))
+                })
+            })
+            .collect();
+        for h in handles {
+            let (i, out) = h.join().unwrap();
+            assert!(!out.is_error, "{}", out.content);
+            let body: Vec<&str> = out
+                .content
+                .lines()
+                .filter(|l| l.starts_with("marca-"))
+                .collect();
+            let want: Vec<String> = (1..=5).map(|n| format!("marca-{i}-{n}")).collect();
+            assert_eq!(
+                body, want,
+                "saída da execução {i} corrompida: {}",
+                out.content
+            );
+        }
     }
 }
