@@ -1,0 +1,10 @@
+[package]
+name = "kai-widgets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Widgets declarativos (gráficos, tabelas, métricas, escolhas) escritos pelo modelo na resposta."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
