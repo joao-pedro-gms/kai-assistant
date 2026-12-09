@@ -1,0 +1,13 @@
+[package]
+name = "kai-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kai-protocol.workspace = true
+kai-providers.workspace = true
+kai-policy.workspace = true
+kai-tools.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true

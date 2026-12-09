@@ -1,0 +1,477 @@
+use anyhow::{Context, Result};
+use kai_policy::Rule;
+use kai_providers::{RouteRule, RouteTarget};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub workspace: Option<String>,
+    pub daemon: DaemonCfg,
+    pub providers: Vec<ProviderCfg>,
+    pub routing: RoutingCfg,
+    pub policy: PolicyCfg,
+    pub limits: LimitsCfg,
+    pub memory: MemoryCfg,
+    pub media: MediaCfg,
+    pub token_opt: TokenOptCfg,
+    pub mcp: McpCfg,
+    pub mcp_servers: Vec<McpServerCfg>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            workspace: None,
+            daemon: DaemonCfg::default(),
+            providers: vec![ProviderCfg {
+                name: "mock".into(),
+                kind: "mock".into(),
+                base_url: None,
+                api_key: None,
+                model: Some("mock".into()),
+                include_usage: None,
+                referer: None,
+                title: None,
+                routing: None,
+                auth: None,
+                headers: Default::default(),
+                models: vec![],
+            }],
+            routing: RoutingCfg::default(),
+            policy: PolicyCfg::default(),
+            limits: LimitsCfg::default(),
+            memory: MemoryCfg::default(),
+            media: MediaCfg::default(),
+            token_opt: TokenOptCfg::default(),
+            mcp: McpCfg::default(),
+            mcp_servers: vec![],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct DaemonCfg {
+    pub approval_timeout_secs: u64,
+    pub notify: bool,
+    pub socket: Option<String>,
+}
+
+impl Default for DaemonCfg {
+    fn default() -> Self {
+        Self {
+            approval_timeout_secs: 180,
+            notify: true,
+            socket: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ProviderCfg {
+    pub name: String,
+    pub kind: String,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub include_usage: Option<bool>,
+    /// OpenRouter attribution header (HTTP-Referer), optional.
+    #[serde(default)]
+    pub referer: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    /// OpenRouter `provider` routing preferences.
+    #[serde(default)]
+    pub routing: Option<ProviderRoutingCfg>,
+    /// `bearer` | `api_key` | `none` | `header:<name>`; overrides the preset.
+    #[serde(default)]
+    pub auth: Option<String>,
+    /// Extra HTTP headers on every request (some plans require attribution).
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+    /// Models declared manually (capabilities + catalogue when the gateway
+    /// exposes none). Empty input/output default to text.
+    #[serde(default)]
+    pub models: Vec<ModelCfg>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ModelCfg {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub context: u64,
+    #[serde(default)]
+    pub input: Vec<String>,
+    #[serde(default)]
+    pub output: Vec<String>,
+    #[serde(default)]
+    pub params: Vec<String>,
+    #[serde(default)]
+    pub price_prompt: f64,
+    #[serde(default)]
+    pub price_completion: f64,
+}
+
+impl ProviderCfg {
+    /// Where an Anthropic-protocol provider can list models, when the plan
+    /// exposes it. Explicit `models` always win over this.
+    pub fn models_url(&self) -> Option<String> {
+        if !self.models.is_empty() {
+            return None;
+        }
+        let base = self.base_url.clone().unwrap_or_default();
+        if base.is_empty() {
+            return None;
+        }
+        let base = base.trim_end_matches('/');
+        Some(format!("{base}/v1/models"))
+    }
+}
+
+impl ModelCfg {
+    pub fn to_info(&self) -> kai_providers::ModelInfo {
+        kai_providers::ModelInfo {
+            id: self.id.clone(),
+            name: if self.name.is_empty() {
+                self.id.clone()
+            } else {
+                self.name.clone()
+            },
+            context_length: self.context,
+            input_modalities: if self.input.is_empty() {
+                vec!["text".into()]
+            } else {
+                self.input.clone()
+            },
+            output_modalities: if self.output.is_empty() {
+                vec!["text".into()]
+            } else {
+                self.output.clone()
+            },
+            supported_parameters: self.params.clone(),
+            price_prompt: self.price_prompt,
+            price_completion: self.price_completion,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ProviderRoutingCfg {
+    pub allow_fallbacks: Option<bool>,
+    pub require_parameters: Option<bool>,
+    pub data_collection: Option<String>,
+    pub zdr: Option<bool>,
+    pub sort: Option<String>,
+    pub order: Vec<String>,
+    pub only: Vec<String>,
+    pub ignore: Vec<String>,
+    pub quantizations: Vec<String>,
+}
+
+impl ProviderRoutingCfg {
+    pub fn to_json(&self) -> serde_json::Value {
+        let mut obj = serde_json::Map::new();
+        if let Some(v) = self.allow_fallbacks {
+            obj.insert("allow_fallbacks".into(), serde_json::json!(v));
+        }
+        if let Some(v) = self.require_parameters {
+            obj.insert("require_parameters".into(), serde_json::json!(v));
+        }
+        if let Some(v) = &self.data_collection {
+            obj.insert("data_collection".into(), serde_json::json!(v));
+        }
+        if let Some(v) = self.zdr {
+            obj.insert("zdr".into(), serde_json::json!(v));
+        }
+        if let Some(v) = &self.sort {
+            obj.insert("sort".into(), serde_json::json!(v));
+        }
+        if !self.order.is_empty() {
+            obj.insert("order".into(), serde_json::json!(self.order));
+        }
+        if !self.only.is_empty() {
+            obj.insert("only".into(), serde_json::json!(self.only));
+        }
+        if !self.ignore.is_empty() {
+            obj.insert("ignore".into(), serde_json::json!(self.ignore));
+        }
+        if !self.quantizations.is_empty() {
+            obj.insert(
+                "quantizations".into(),
+                serde_json::json!(self.quantizations),
+            );
+        }
+        serde_json::Value::Object(obj)
+    }
+}
+
+/// Defaults for media operations. Everything is optional: omitted values fall
+/// back to the provider's own default model.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct MediaCfg {
+    pub provider: Option<String>,
+    pub vision_model: Option<String>,
+    pub audio_model: Option<String>,
+    pub image_model: Option<String>,
+    pub tts_model: Option<String>,
+    pub tts_voice: Option<String>,
+    pub transcription_model: Option<String>,
+    pub embedding_model: Option<String>,
+    pub decision_model: Option<String>,
+    pub rerank_model: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct RoutingCfg {
+    pub default: Vec<RouteTarget>,
+    pub local_only: Vec<RouteTarget>,
+    pub rules: Vec<RouteRule>,
+    /// Decision-model router (routes chosen by a `decisions` model).
+    pub decision: Option<kai_providers::DecisionRouter>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct PolicyCfg {
+    pub rules: Vec<Rule>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct LimitsCfg {
+    pub max_steps: usize,
+    pub compact_at_tokens: u64,
+    pub max_tokens_per_call: u32,
+    pub budget_tokens: u64,
+    pub max_repeats: usize,
+    pub keep_after_compaction: usize,
+}
+
+impl Default for LimitsCfg {
+    fn default() -> Self {
+        Self {
+            max_steps: 16,
+            compact_at_tokens: 24_000,
+            max_tokens_per_call: 4_096,
+            budget_tokens: 200_000,
+            max_repeats: 3,
+            keep_after_compaction: 4,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct MemoryCfg {
+    pub dirs: Vec<String>,
+    pub skills_dir: Option<String>,
+    pub watch_secs: u64,
+    /// When set, chunks get embeddings from this model and search becomes hybrid.
+    pub embedding_provider: Option<String>,
+    pub embedding_model: Option<String>,
+    /// When set, FTS/embedding candidates are reranked with this model.
+    pub rerank_provider: Option<String>,
+    pub rerank_model: Option<String>,
+}
+
+impl Default for MemoryCfg {
+    fn default() -> Self {
+        Self {
+            dirs: vec![],
+            skills_dir: None,
+            watch_secs: 10,
+            embedding_provider: None,
+            embedding_model: None,
+            rerank_provider: None,
+            rerank_model: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct McpCfg {
+    pub expose_ask: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct McpServerCfg {
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+}
+
+impl Config {
+    /// Load `path`, writing a starter config the first time so the daemon is
+    /// usable immediately after install (mock provider, current dir workspace).
+    pub fn load_or_init(path: &Path) -> Result<Self> {
+        if !path.exists() {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).ok();
+            }
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let starter = format!(
+                "workspace: {}\n\
+                 providers:\n  - name: mock\n    kind: mock\n    model: mock\n\
+                 routing:\n  default:\n    - provider: mock\n      model: mock\n\
+                 memory:\n  dirs:\n    - {}\n  skills_dir: {}\n",
+                cwd.display(),
+                kai_client::paths::memory_dir().display(),
+                kai_client::paths::skills_dir().display()
+            );
+            std::fs::write(path, starter)
+                .with_context(|| format!("write starter config {}", path.display()))?;
+        }
+        let text = std::fs::read_to_string(path)?;
+        let cfg: Config =
+            serde_yaml::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+        Ok(cfg)
+    }
+
+    pub fn workspace_path(&self) -> PathBuf {
+        match &self.workspace {
+            Some(w) => expand_home(w),
+            None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+        }
+    }
+
+    pub fn socket_path(&self) -> PathBuf {
+        self.daemon
+            .socket
+            .as_ref()
+            .map(PathBuf::from)
+            .unwrap_or_else(kai_client::paths::socket_path)
+    }
+
+    pub fn memory_dirs(&self) -> Vec<PathBuf> {
+        if self.memory.dirs.is_empty() {
+            vec![kai_client::paths::memory_dir()]
+        } else {
+            self.memory
+                .dirs
+                .iter()
+                .map(|d| expand_home(d.as_str()))
+                .collect()
+        }
+    }
+
+    pub fn skills_dir(&self) -> PathBuf {
+        self.memory
+            .skills_dir
+            .as_ref()
+            .map(|d| expand_home(d.as_str()))
+            .unwrap_or_else(kai_client::paths::skills_dir)
+    }
+
+    /// Fall back to "first provider" when routing is not configured, so a
+    /// half-written config still runs instead of silently doing nothing.
+    pub fn effective_route(&self) -> (Vec<RouteTarget>, Vec<RouteTarget>, Vec<RouteRule>) {
+        let mut def = self.routing.default.clone();
+        if def.is_empty() {
+            for p in &self.providers {
+                def.push(RouteTarget {
+                    provider: p.name.clone(),
+                    model: p.model.clone().unwrap_or_default(),
+                });
+            }
+        }
+        (
+            def,
+            self.routing.local_only.clone(),
+            self.routing.rules.clone(),
+        )
+    }
+}
+
+/// Token optimization switches. Defaults are ON: ponytail full, rtk auto,
+/// headroom native — each layer falls back gracefully when unavailable.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct TokenOptCfg {
+    /// off | lite | full | ultra
+    pub ponytail: Option<String>,
+    /// auto | off | require
+    pub rtk: Option<String>,
+    pub rtk_binary: Option<String>,
+    /// off | native | external
+    pub headroom: Option<String>,
+    pub headroom_python: Option<String>,
+    pub headroom_model: Option<String>,
+    pub headroom_min_tokens: Option<u64>,
+}
+
+impl Default for TokenOptCfg {
+    fn default() -> Self {
+        Self {
+            ponytail: Some("full".into()),
+            rtk: Some("auto".into()),
+            rtk_binary: None,
+            headroom: Some("native".into()),
+            headroom_python: None,
+            headroom_model: None,
+            headroom_min_tokens: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadroomMode {
+    Off,
+    Native,
+    External,
+}
+
+impl HeadroomMode {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_lowercase().as_str() {
+            "off" | "none" | "false" | "0" => HeadroomMode::Off,
+            "external" | "python" | "proxy" => HeadroomMode::External,
+            _ => HeadroomMode::Native,
+        }
+    }
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            HeadroomMode::Off => "off",
+            HeadroomMode::Native => "native",
+            HeadroomMode::External => "external",
+        }
+    }
+}
+
+pub fn expand_home(raw: &str) -> PathBuf {
+    if raw == "~" {
+        return kai_client::paths::home();
+    }
+    if let Some(rest) = raw.strip_prefix("~/") {
+        return kai_client::paths::home().join(rest);
+    }
+    PathBuf::from(raw)
+}
+
+pub fn mcp_configs(cfg: &Config) -> Vec<kai_mcp::McpServerConfig> {
+    cfg.mcp_servers
+        .iter()
+        .map(|m| kai_mcp::McpServerConfig {
+            name: m.name.clone(),
+            command: m.command.clone(),
+            args: m.args.clone(),
+            env: m.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        })
+        .collect()
+}

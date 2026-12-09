@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=kAI Assistant
+GenericName=Agente de IA local
+Comment=Conversa, aprova e audita ações de um agente de IA rodando na sua máquina
+Exec=kai-gui
+Icon=kai
+Terminal=false
+Categories=Utility;
+Keywords=ai;agent;assistant;llm;terminal;
+StartupNotify=false

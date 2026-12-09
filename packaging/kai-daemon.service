@@ -1,0 +1,23 @@
+[Unit]
+Description=kAI Assistant daemon (agente local)
+Documentation=file:/usr/share/doc/kai-assistant/README.md
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/kai-daemon
+Restart=on-failure
+RestartSec=2
+# O socket fica em $XDG_RUNTIME_DIR/kai/daemon.sock (0700) e o banco em
+# $XDG_DATA_HOME/kai/kai.db. Nenhuma porta de rede é aberta.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/share/kai %h/.config/kai %h/.cache/kai
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=default.target

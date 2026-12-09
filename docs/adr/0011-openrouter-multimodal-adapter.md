@@ -1,0 +1,9 @@
+# ADR-0011: Adaptador OpenRouter dedicado para multimodalidade; chat delega ao adaptador OpenAI-compatível
+
+Status: accepted (implementado na v0.1)
+
+O OpenRouter não é só "mais um endpoint OpenAI-compatível": ele tem catálogos por modalidade (`/models?output_modalities=…`, `/images/models`, `/embeddings/models`, `/audio/speech/models`, `/audio/transcriptions/models`, `/rerank/models`), geração de imagem dedicada (`POST /images`, com `input_references`, `aspect_ratio`, `resolution`, `n`), embeddings (`/embeddings`), TTS (`/audio/speech`), transcrição (`/audio/transcriptions`, JSON base64 ou multipart), rerank (`/rerank`) e Decisions em alpha (`POST /api/alpha/decisions`, perguntas tipadas `noul`/`choice`/`score`/`box` sobre um `state`). Por isso o provedor `openrouter` é um adaptador próprio que delega o chat ao adaptador OpenAI-compatível (mesmo formato de fio, com o objeto `provider` de roteamento e headers de atribuição) e implementa os demais endpoints diretamente. O adaptador genérico OpenAI-compatível também ganha embeddings/TTS/imagens no formato OpenAI clássico (`/images/generations`), e o mock local implementa todas as operações para testes offline.
+
+Considered Options: tratar OpenRouter como provedor `openai` comum (perde imagem dedicada, decisions, rerank e o catálogo por modalidade); um crate/cliente HTTP por operação (duplica auth, headers e tratamento de erro); multipart para transcrição também no OpenRouter (o endpoint aceita JSON base64, bem mais simples com `ureq` e sem limite de 25 MiB do multipart).
+
+Consequences: o roteador passa a filtrar rotas por modalidade declarada (fail-closed); mídia vira ferramenta governada (`media.*`) com classes de política próprias; embeddings alimentam a busca híbrida da memória (FTS5 + cosseno + rerank opcional, ADR-0010 continua valendo para provedores locais); o endpoint de decisions é alpha — por isso `decisions()` devolve o JSON bruto das respostas em vez de tipos fechados nossos.

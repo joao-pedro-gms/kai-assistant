@@ -1,0 +1,249 @@
+# Exemplo completo de configuração do kAI Assistant.
+# Copie para ~/.config/kai/config.yaml e ajuste.
+
+workspace: ~/projetos/meu-repo
+
+daemon:
+  approval_timeout_secs: 180
+  notify: true                 # usa org.freedesktop.Notifications via notify-send
+
+providers:
+  # Offline, sem rede: útil para demo e testes.
+  - name: mock
+    kind: mock
+    model: mock
+
+  # OpenAI / OpenRouter / vLLM / llama.cpp-server usam o mesmo adaptador.
+  - name: openai
+    kind: openai
+    base_url: https://api.openai.com/v1
+    model: gpt-4o-mini
+    api_key: secret://openai
+
+  # Assinaturas/planos com endpoint compatível. Basta a chave; o preset fixa
+  # protocolo e base URL (todos sobrescrevíveis).
+  - name: go
+    kind: opencode-go
+    model: deepseek-v4-pro
+    api_key: secret://opencode-go
+    models:
+      - id: deepseek-v4-pro
+        context: 200000
+        input: [text]
+        output: [text]
+        params: [tools]
+
+  - name: ollama-cloud
+    kind: ollama-cloud
+    model: glm-5:cloud
+    api_key: secret://ollama-cloud
+    models:
+      - id: glm-5:cloud
+        context: 202752
+        input: [text]
+        output: [text]
+        params: [tools]
+
+  - name: minimax
+    kind: minimax-token-plan
+    model: MiniMax-M2.7
+    api_key: secret://minimax
+    models:
+      - id: MiniMax-M2.7
+        context: 204800
+        input: [text]
+        output: [text]
+        params: [tools]
+      - id: MiniMax-M2.7-highspeed
+        context: 204800
+        input: [text]
+        output: [text]
+        params: [tools]
+
+  - name: kimi
+    kind: kimi-for-coding
+    base_url: https://api.moonshot.ai/anthropic
+    model: kimi-k2.7-code
+    api_key: secret://kimi
+    auth: bearer
+    models:
+      - id: kimi-k2.7-code
+        context: 262144
+        input: [text]
+        output: [text]
+        params: [tools]
+      - id: kimi-k3
+        context: 1000000
+        input: [text, image]
+        output: [text]
+        params: [tools]
+
+  - name: claude
+    kind: claude-agent
+    model: claude-sonnet-4-5
+    api_key: secret://claude-agent
+    auth: bearer
+    models:
+      - id: claude-sonnet-4-5
+        context: 200000
+        input: [text, image]
+        output: [text]
+        params: [tools]
+
+  # OpenRouter: adaptador dedicado (modelos por modalidade, /images,
+  # /embeddings, /audio/speech, /audio/transcriptions, /rerank, decisions).
+  - name: openrouter
+    kind: openrouter
+    base_url: https://openrouter.ai/api/v1
+    model: anthropic/claude-sonnet-4
+    api_key: secret://openrouter
+    referer: https://kai-assistant.local
+    title: kAI Assistant
+    routing:
+      allow_fallbacks: true
+      require_parameters: true
+      data_collection: deny
+      sort: price
+
+  - name: anthropic
+    kind: anthropic
+    model: claude-sonnet-4-5
+    api_key: secret://anthropic
+
+  - name: gemini
+    kind: gemini
+    model: gemini-2.0-flash
+    api_key: secret://gemini
+
+  - name: local
+    kind: ollama
+    base_url: http://127.0.0.1:11434/v1
+    model: qwen2.5-coder
+    api_key: ""
+
+routing:
+  default:
+    - provider: openai
+      model: gpt-4o-mini
+    - provider: anthropic
+      model: claude-sonnet-4-5
+    - provider: local
+      model: qwen2.5-coder
+  local_only:
+    - provider: local
+      model: qwen2.5-coder
+  rules:
+    - task_type: coding
+      needs_tools: true
+      chain:
+        - provider: local
+          model: qwen2.5-coder
+        - provider: openai
+          model: gpt-4o-mini
+
+  # Roteamento por modelo de decisão (OpenRouter Decisions, ex.: Jev).
+  # O modelo escolhe UMA rota nomeada pela descrição; regras estáticas viram
+  # guardas, e qualquer falha/baixa confiança volta para `default`/`rules`.
+  decision:
+    enabled: true
+    provider: openrouter
+    model: typesafe/jev-1.13
+    min_confidence: 0.55
+    cache_secs: 300
+    instructions: >-
+      Escolha a rota que melhor descreve o que o usuário quer agora.
+      Prefira `coding` para código/testes/builds, `visual` para imagens,
+      `deep` para raciocínio longo e `chat` para o resto.
+    fallback_route: chat
+    routes:
+      - name: coding
+        description: editar código, compilar, rodar testes, depurar, revisar diff
+        needs_tools: true
+        chain:
+          - provider: local
+            model: qwen2.5-coder
+          - provider: openai
+            model: gpt-4o-mini
+      - name: visual
+        description: gerar, editar ou analisar imagens, screenshots e diagramas
+        needs_image_output: false
+        chain:
+          - provider: openrouter
+            model: google/gemini-2.5-flash
+      - name: deep
+        description: raciocínio longo, arquitetura, comparações e decisões difíceis
+        chain:
+          - provider: openrouter
+            model: anthropic/claude-sonnet-4
+          - provider: openai
+            model: gpt-4o-mini
+      - name: chat
+        description: conversa simples, perguntas gerais, resumos curtos
+        chain:
+          - provider: openai
+            model: gpt-4o-mini
+
+policy:
+  rules:
+    # Regras ordenadas; a primeira que casar vence. Negar duro nunca é
+    # contornado por regra: segredos, sudo e destruição ampla continuam negados.
+    - starts_with: "cargo "
+      effect: allow
+      reason: builds do projeto
+    - starts_with: "git status"
+      effect: allow
+    - contains: "git push"
+      effect: ask
+    - path_prefix: "docs/"
+      effect: allow
+      reason: documentação
+
+limits:
+  max_steps: 16
+  compact_at_tokens: 24000
+  max_tokens_per_call: 4096
+  budget_tokens: 200000
+  max_repeats: 3
+  keep_after_compaction: 4
+
+memory:
+  dirs:
+    - ~/.local/share/kai/memory
+    - ~/projetos/meu-repo/docs
+  skills_dir: ~/.config/kai/skills
+  watch_secs: 10
+  # Busca híbrida: FTS5 + embeddings (+ rerank opcional). Sem isto, só FTS5.
+  embedding_provider: openrouter
+  embedding_model: openai/text-embedding-3-small
+  rerank_provider: openrouter
+  rerank_model: cohere/rerank-v3.5
+
+media:
+  provider: openrouter
+  vision_model: google/gemini-2.5-flash
+  audio_model: google/gemini-2.5-flash
+  image_model: bytedance-seed/seedream-4.5
+  tts_model: openai/gpt-4o-mini-tts
+  tts_voice: alloy
+  transcription_model: openai/whisper-large-v3
+  embedding_model: openai/text-embedding-3-small
+  decision_model: typesafe/jev-1.13
+  rerank_model: cohere/rerank-v3.5
+
+token_opt:
+  ponytail: full        # off | lite | full | ultra — disciplina de menor código
+  rtk: auto             # auto | off | require — reescreve comandos simples p/ `rtk ...`
+  headroom: native      # off | native | external (external = lib Python headroom-ai)
+  # headroom_python: ~/.local/share/kai/headroom/bin/python  # padrão do instalador
+  headroom_min_tokens: 250
+
+mcp:
+  # Expõe a ferramenta kai.ask pelo servidor MCP (desligado por padrão).
+  expose_ask: false
+
+mcp_servers:
+  - name: files
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "/home/user/projetos/meu-repo"]
+    env:
+      NODE_NO_WARNINGS: "1"

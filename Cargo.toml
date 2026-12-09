@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+anyhow = "1"
+thiserror = "2"
+rusqlite = { version = "0.32", features = ["bundled"] }
+clap = { version = "4", features = ["derive"] }
+ureq = { version = "2.10", features = ["json"] }
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+ratatui = "0.29"
+egui = "=0.29.1"
+eframe = { version = "=0.29.1", default-features = false }
+crossterm = "0.28"
+
+kai-protocol = { path = "crates/kai-protocol" }
+kai-client = { path = "crates/kai-client" }
+kai-store = { path = "crates/kai-store" }
+kai-policy = { path = "crates/kai-policy" }
+kai-providers = { path = "crates/kai-providers" }
+kai-tools = { path = "crates/kai-tools" }
+kai-memory = { path = "crates/kai-memory" }
+kai-core = { path = "crates/kai-core" }
+kai-mcp = { path = "crates/kai-mcp" }
+kai-tui = { path = "crates/kai-tui" }
+kai-tokens = { path = "crates/kai-tokens" }
+kai-motion = { path = "crates/kai-motion" }

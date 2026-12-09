@@ -1,0 +1,28 @@
+[package]
+name = "kai-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "kai-daemon"
+path = "src/main.rs"
+
+[dependencies]
+kai-protocol.workspace = true
+kai-client.workspace = true
+kai-store.workspace = true
+kai-policy.workspace = true
+kai-providers.workspace = true
+kai-tools.workspace = true
+kai-memory.workspace = true
+kai-core.workspace = true
+kai-mcp.workspace = true
+kai-tokens.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+ureq.workspace = true
+uuid.workspace = true

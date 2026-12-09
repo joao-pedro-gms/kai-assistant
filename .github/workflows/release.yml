@@ -1,0 +1,180 @@
+name: Release
+
+# Publica uma release quando uma tag v*.*.* é enviada (ou manualmente via
+# workflow_dispatch). Inclui: tarball com binários + pacote Arch (.pkg.tar.zst),
+# checksums e changelog automático gerado pelo GitHub.
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag para publicar (ex: v0.1.0). Deve bater com a versão do Cargo.toml"
+        required: true
+        type: string
+      prerelease:
+        description: "Marcar como pré-release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Testar e montar o tarball
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolver e validar a tag
+        id: tag
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          CARGO_VERSION="$(grep -m1 '^version =' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          if [ "v${CARGO_VERSION}" != "${TAG}" ]; then
+            echo "::error::tag '${TAG}' não bate com a versão do Cargo.toml (${CARGO_VERSION})"
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Publicando ${TAG} (Cargo ${CARGO_VERSION})"
+
+      - name: Criar a tag (dispatch manual)
+        if: ${{ inputs.tag != '' }}
+        shell: bash
+        run: |
+          TAG="${{ inputs.tag }}"
+          if git rev-parse "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "tag ${TAG} já existe"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "${TAG}" -m "Release ${TAG}"
+            git push origin "${TAG}"
+          fi
+
+      - name: Dependências de sistema (GUI/Wayland)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libwayland-dev libxkbcommon-dev libfontconfig1-dev
+
+      - name: Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache do Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Testes (gate do release)
+        run: cargo test --workspace --locked
+
+      - name: Build release
+        run: cargo build --release --locked --bins
+
+      - name: Montar tarball
+        shell: bash
+        run: |
+          TAG="${{ steps.tag.outputs.tag }}"
+          VER="${TAG#v}"
+          ROOT="kai-assistant-${VER}-x86_64-linux"
+          STAGE="${RUNNER_TEMP}/${ROOT}"
+          mkdir -p "${STAGE}/usr/bin" \
+                   "${STAGE}/usr/lib/systemd/user" \
+                   "${STAGE}/usr/share/applications" \
+                   "${STAGE}/usr/share/icons/hicolor/scalable/apps" \
+                   "${STAGE}/usr/share/doc/kai-assistant"
+          install -Dm755 target/release/kai "${STAGE}/usr/bin/kai"
+          install -Dm755 target/release/kai-daemon "${STAGE}/usr/bin/kai-daemon"
+          install -Dm755 target/release/kai-gui "${STAGE}/usr/bin/kai-gui"
+          install -Dm644 packaging/kai-daemon.service "${STAGE}/usr/lib/systemd/user/kai-daemon.service"
+          install -Dm644 packaging/kai.desktop "${STAGE}/usr/share/applications/kai.desktop"
+          install -Dm644 packaging/kai.svg "${STAGE}/usr/share/icons/hicolor/scalable/apps/kai.svg"
+          for f in README.md SPEC.md ARCHITECTURE.md ROADMAP.md LICENSE; do
+            install -Dm644 "$f" "${STAGE}/usr/share/doc/kai-assistant/$f"
+          done
+          install -Dm644 examples/config.yaml "${STAGE}/usr/share/doc/kai-assistant/config.example.yaml"
+          mkdir -p dist
+          tar -czf "dist/${ROOT}.tar.gz" -C "${RUNNER_TEMP}" "${ROOT}"
+          cd dist && sha256sum ./*.tar.gz > sha256sums.txt
+          ls -lh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: dist/*
+          if-no-files-found: error
+
+  arch:
+    name: Pacote Arch (.pkg.tar.zst)
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux/archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain Arch
+        run: |
+          pacman -Sy --noconfirm rust cargo sudo
+          useradd -m builder
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+
+      - name: Tarball de fontes + makepkg
+        run: |
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          sudo -u builder bash -c '
+            set -e
+            cd "$GITHUB_WORKSPACE"
+            ./packaging/make-source.sh
+            cd packaging
+            makepkg -f --noconfirm
+            ls -lh *.pkg.tar.zst
+          '
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-arch
+          path: packaging/*.pkg.tar.zst
+          if-no-files-found: error
+
+  publish:
+    name: Publicar release no GitHub
+    needs: [build, arch]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums de tudo
+        shell: bash
+        run: |
+          cd dist
+          # sha256sums.txt do tarball já vem do job build; adiciona o pacote Arch se faltar.
+          grep -q '\.pkg\.tar\.zst' sha256sums.txt 2>/dev/null || sha256sum ./*.pkg.tar.zst >> sha256sums.txt || true
+          ls -lh
+          cat sha256sums.txt
+
+      - name: Criar release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build.outputs.tag }}
+          name: kAI Assistant ${{ needs.build.outputs.tag }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          prerelease: ${{ inputs.prerelease || false }}
+          files: dist/*

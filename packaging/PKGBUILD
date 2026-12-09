@@ -1,0 +1,50 @@
+# Maintainer: kAI Assistant contributors
+pkgname=kai-assistant
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Agente de IA local com daemon, CLI e TUI para Linux (Wayland/KDE)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/kai-assistant/kai-assistant"
+license=('MIT')
+depends=('gcc-libs')
+makedepends=('cargo' 'rust')
+checkdepends=('python')
+optdepends=(
+  'libnotify: notificações nativas de aprovação'
+  'libsecret: secret-tool para chaves no KWallet/Secret Service'
+  'ollama: modelos locais'
+)
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')
+# LTO global quebra o link estático do SQLite (libsqlite3-sys bundled) com lld.
+options=('!lto')
+
+build() {
+  cd "$pkgname-$pkgver"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --release --locked --workspace
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo test --release --locked --workspace
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 "$srcdir/target/release/kai" "$pkgdir/usr/bin/kai"
+  install -Dm755 "$srcdir/target/release/kai-daemon" "$pkgdir/usr/bin/kai-daemon"
+  install -Dm755 "$srcdir/target/release/kai-gui" "$pkgdir/usr/bin/kai-gui"
+
+  install -Dm644 packaging/kai-daemon.service "$pkgdir/usr/lib/systemd/user/kai-daemon.service"
+  install -Dm644 packaging/kai.desktop "$pkgdir/usr/share/applications/kai.desktop"
+  install -Dm644 packaging/kai.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/kai.svg"
+
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 SPEC.md "$pkgdir/usr/share/doc/$pkgname/SPEC.md"
+  install -Dm644 ARCHITECTURE.md "$pkgdir/usr/share/doc/$pkgname/ARCHITECTURE.md"
+  install -Dm644 ROADMAP.md "$pkgdir/usr/share/doc/$pkgname/ROADMAP.md"
+  install -Dm644 examples/config.yaml "$pkgdir/usr/share/doc/$pkgname/config.example.yaml"
+}

@@ -1,0 +1,18 @@
+[package]
+name = "kai-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "kai-gui"
+path = "src/main.rs"
+
+[dependencies]
+kai-protocol.workspace = true
+kai-client.workspace = true
+kai-motion.workspace = true
+egui.workspace = true
+eframe = { workspace = true, features = ["glow", "wayland", "x11", "accesskit", "default_fonts"] }
+serde_json.workspace = true
+anyhow.workspace = true
