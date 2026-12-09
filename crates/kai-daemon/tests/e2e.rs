@@ -312,3 +312,20 @@ fn status_and_doctor_expose_runtime_truth() {
     assert_eq!(d["workspace_exists"], true);
     assert!(d["socket_exists"].as_bool().unwrap_or(false));
 }
+
+#[test]
+fn interactive_system_prompt_teaches_widgets_but_jobs_do_not() {
+    let h = setup("widgets_prompt");
+    let app = h._app.clone();
+    let interactive = app.system_prompt(kai_core::Profile::Interactive);
+    assert!(
+        interactive.contains("```kai-widget"),
+        "prompt interativo sem widgets"
+    );
+    assert!(interactive.contains("NUNCA aprovam"));
+    let job = app.system_prompt(kai_core::Profile::Job);
+    assert!(
+        !job.contains("kai-widget"),
+        "jobs não têm interface gráfica"
+    );
+}

@@ -19,6 +19,7 @@ kai-memory.workspace = true
 kai-core.workspace = true
 kai-mcp.workspace = true
 kai-tokens.workspace = true
+kai-widgets.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true

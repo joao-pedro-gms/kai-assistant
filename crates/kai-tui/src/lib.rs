@@ -482,7 +482,8 @@ impl App {
                         joined
                     };
                     if !final_text.trim().is_empty() {
-                        self.push("assistant", final_text);
+                        // Widgets do modelo viram texto no terminal.
+                        self.push("assistant", kai_widgets::to_plain(&final_text));
                     }
                     self.stream.clear();
                     self.busy = false;

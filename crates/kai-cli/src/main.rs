@@ -1265,6 +1265,8 @@ fn chat(socket: Option<PathBuf>, session: Option<String>, new: bool) -> Result<(
 
 fn stream_events(c: &Client, session_id: &str, run_id: &str) -> Result<()> {
     let mut printed_any = false;
+    // Widgets do modelo viram texto no terminal (mesmo durante o streaming).
+    let mut plain = kai_widgets::PlainStream::default();
     while let Some(ev) = c.next_event(Duration::from_secs(600)) {
         if ev.session_id != session_id {
             continue;
@@ -1279,10 +1281,12 @@ fn stream_events(c: &Client, session_id: &str, run_id: &str) -> Result<()> {
             "text.delta" => {
                 print!(
                     "{}",
-                    ev.payload
-                        .get("text")
-                        .and_then(|t| t.as_str())
-                        .unwrap_or("")
+                    plain.push(
+                        ev.payload
+                            .get("text")
+                            .and_then(|t| t.as_str())
+                            .unwrap_or("")
+                    )
                 );
                 std::io::stdout().flush().ok();
                 printed_any = true;
@@ -1370,13 +1374,16 @@ fn stream_events(c: &Client, session_id: &str, run_id: &str) -> Result<()> {
                 );
             }
             "run.finished" => {
+                print!("{}", plain.finish());
                 if !printed_any {
                     println!(
                         "{}",
-                        ev.payload
-                            .get("text")
-                            .and_then(|t| t.as_str())
-                            .unwrap_or("")
+                        kai_widgets::to_plain(
+                            ev.payload
+                                .get("text")
+                                .and_then(|t| t.as_str())
+                                .unwrap_or("")
+                        )
                     );
                 }
                 println!();

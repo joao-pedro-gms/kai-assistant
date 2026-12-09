@@ -12,11 +12,13 @@
 //! usuário (`escolhi: <rótulo>`); nunca aprovam uma Ação.
 
 mod format;
+mod plain;
 mod prompt;
 mod svg;
 
 use serde::{Deserialize, Serialize};
 
+pub use plain::{to_plain, PlainStream};
 pub use prompt::PROMPT;
 pub use svg::{chart_svg, SvgStyle};
 

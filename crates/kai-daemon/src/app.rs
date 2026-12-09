@@ -351,6 +351,12 @@ impl App {
             }
         ));
         out.push_str("Sem permissão para expandir privilégios (sudo, root).\n");
+        // Widgets só fazem sentido onde há um humano olhando (GUI/TUI/CLI).
+        if profile == Profile::Interactive {
+            out.push('\n');
+            out.push_str(kai_widgets::PROMPT);
+            out.push('\n');
+        }
         if self.ponytail.is_active() {
             out.push_str(self.ponytail.system_prompt());
             out.push('\n');

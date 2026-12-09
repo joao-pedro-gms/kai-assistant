@@ -2698,6 +2698,7 @@ dependencies = [
  "kai-mcp",
  "kai-protocol",
  "kai-tui",
+ "kai-widgets",
  "serde_json",
 ]
 
@@ -2738,6 +2739,7 @@ dependencies = [
  "kai-store",
  "kai-tokens",
  "kai-tools",
+ "kai-widgets",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -2854,6 +2856,7 @@ dependencies = [
  "kai-client",
  "kai-motion",
  "kai-protocol",
+ "kai-widgets",
  "ratatui",
  "serde_json",
 ]
