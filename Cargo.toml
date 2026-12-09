@@ -38,3 +38,4 @@ kai-mcp = { path = "crates/kai-mcp" }
 kai-tui = { path = "crates/kai-tui" }
 kai-tokens = { path = "crates/kai-tokens" }
 kai-motion = { path = "crates/kai-motion" }
+kai-widgets = { path = "crates/kai-widgets" }
