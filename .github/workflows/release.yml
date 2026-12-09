@@ -134,15 +134,17 @@ jobs:
 
       - name: Tarball de fontes + makepkg
         run: |
-          chown -R builder:builder "$GITHUB_WORKSPACE"
-          sudo -u builder bash -c '
-            set -e
-            cd "$GITHUB_WORKSPACE"
-            ./packaging/make-source.sh
-            cd packaging
-            makepkg -f --noconfirm
-            ls -lh *.pkg.tar.zst
-          '
+          cat > /tmp/build-pkg.sh <<'EOS'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd /github/workspace
+          ./packaging/make-source.sh
+          cd packaging
+          makepkg -f --noconfirm
+          ls -lh *.pkg.tar.zst
+          EOS
+          chmod +x /tmp/build-pkg.sh
+          sudo -u builder /tmp/build-pkg.sh
 
       - uses: actions/upload-artifact@v4
         with:
