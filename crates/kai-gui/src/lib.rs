@@ -13,6 +13,7 @@ pub mod ui {
 pub mod audio;
 pub mod backend;
 pub mod fmt;
+pub mod gallery;
 pub mod local;
 pub mod prefs;
 pub mod screens;
@@ -203,7 +204,10 @@ pub fn wire(ctx: &Rc<Ctx>) {
 }
 
 /// Executa a interface real: daemon pelo socket, sons reais, preferências em disco.
-pub fn run_app(socket: std::path::PathBuf) -> anyhow::Result<()> {
+pub fn run_app(
+    socket: std::path::PathBuf,
+    gallery: Option<gallery::Gallery>,
+) -> anyhow::Result<()> {
     let ui = AppWindow::new()?;
     let weak = ui.as_weak();
     let backend = backend::ThreadBackend::start(socket, move |inbound| {
@@ -222,6 +226,9 @@ pub fn run_app(socket: std::path::PathBuf) -> anyhow::Result<()> {
     let ctx = Ctx::new(&ui, Box::new(backend), audio::player(), prefs);
     wire(&ctx);
     CTX.with(|c| *c.borrow_mut() = Some(ctx.clone()));
+    if let Some(g) = gallery {
+        gallery::run(ctx.clone(), g);
+    }
     ui.run()?;
     CTX.with(|c| *c.borrow_mut() = None);
     Ok(())

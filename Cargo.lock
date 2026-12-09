@@ -2756,6 +2756,7 @@ dependencies = [
  "kai-client",
  "kai-protocol",
  "kai-widgets",
+ "png",
  "serde",
  "serde_json",
  "slint",

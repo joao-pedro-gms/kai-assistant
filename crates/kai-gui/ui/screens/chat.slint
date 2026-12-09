@@ -285,6 +285,7 @@ export component ChatScreen inherits Rectangle {
                     self.content-y = min(0px, self.visible-height - self.content-height);
                 }
                 VerticalLayout {
+                    alignment: start;
                     padding: Theme.sp-3;
                     padding-bottom: Theme.sp-5;
                     spacing: Theme.sp-4;
@@ -337,6 +338,8 @@ export component ChatScreen inherits Rectangle {
                     }
                     keys := FocusScope {
                         horizontal-stretch: 1;
+                        min-height: 44px;
+                        preferred-height: min(160px, max(44px, input.preferred-height));
                         // Enter envia; Shift+Enter quebra a linha.
                         capture-key-pressed(e) => {
                             if (e.text == "\n" && !e.modifiers.shift) {
@@ -351,8 +354,8 @@ export component ChatScreen inherits Rectangle {
                             text <=> ChatState.draft;
                             placeholder-text: ChatState.busy ? "Aguardando a resposta…" : "Mensagem para o kAI (Enter envia, Shift+Enter quebra linha)";
                             wrap: word-wrap;
-                            min-height: 44px;
-                            max-height: 160px;
+                            width: parent.width;
+                            height: parent.height;
                             accessible-label: "Mensagem";
                         }
                     }

@@ -64,6 +64,7 @@ export component Btn inherits Rectangle {
     drop-shadow-blur: kind == "primary" && enabled ? 16px : 0px;
     drop-shadow-offset-y: 4px;
     drop-shadow-color: Theme.accent.with-alpha(0.35);
+    transform-scale: 1.0;
 
     focus := FocusScope {
         key-pressed(e) => {
