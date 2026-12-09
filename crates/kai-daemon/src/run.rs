@@ -84,6 +84,8 @@ fn execute_run(
     cancel: Arc<AtomicBool>,
     attachments: Vec<Block>,
 ) {
+    // A Run inteira usa esta visão da configuração, mesmo que haja reload no meio.
+    let live = app.live();
     let session = match app.store.lock().unwrap().get_session(&session_id) {
         Ok(Some(s)) => s,
         _ => {
@@ -131,6 +133,7 @@ fn execute_run(
     };
     let mut host = RunHost {
         app: app.clone(),
+        live: live.clone(),
         run_id: run_id.clone(),
         session_id: session_id.clone(),
         profile,
@@ -138,7 +141,7 @@ fn execute_run(
         current_action: None,
         cancel: cancel.clone(),
     };
-    let outcome = run_turn(&app.agent_cfg, &app.registry, input, &mut host);
+    let outcome = run_turn(&live.agent_cfg, &live.registry, input, &mut host);
 
     {
         let mut st = app.store.lock().unwrap();
@@ -188,6 +191,8 @@ fn execute_run(
 
 pub struct RunHost {
     pub app: Arc<App>,
+    /// Configuração capturada no início da Run.
+    pub live: Arc<crate::app::Live>,
     pub run_id: String,
     pub session_id: String,
     pub profile: Profile,
@@ -429,7 +434,7 @@ impl TurnHost for RunHost {
         self.app
             .notify_desktop("kAI Assistant: aprovação necessária", &action.summary);
 
-        let timeout = Duration::from_secs(self.app.cfg.daemon.approval_timeout_secs.max(5));
+        let timeout = Duration::from_secs(self.live.cfg.daemon.approval_timeout_secs.max(5));
         let deadline = Instant::now() + timeout;
         let mut decision: Option<WaiterDecision> = None;
         let mut timed_out = false;
@@ -601,7 +606,7 @@ impl TurnHost for RunHost {
             kai_tools::execute(
                 &action.tool,
                 &effective_args,
-                &self.app.workspace,
+                &self.live.workspace,
                 &self.cancel,
             )
         };

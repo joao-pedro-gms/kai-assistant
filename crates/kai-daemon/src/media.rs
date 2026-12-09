@@ -33,17 +33,17 @@ fn resolve_provider(
 ) -> Result<(String, Arc<dyn Provider>)> {
     let name = if !explicit.is_empty() {
         explicit.to_string()
-    } else if let Some(p) = &app.cfg.media.provider {
+    } else if let Some(p) = &app.cfg().media.provider {
         p.clone()
     } else {
-        app.registry
+        app.registry()
             .first_supporting(operation)
             .ok_or_else(|| anyhow!("nenhum provedor configurado para {operation}"))?
     };
-    let provider = app.registry.get(&name).ok_or_else(|| {
+    let provider = app.registry().get(&name).ok_or_else(|| {
         anyhow!(
             "provedor '{name}' não configurado (disponíveis: {})",
-            app.registry.names().join(", ")
+            app.registry().names().join(", ")
         )
     })?;
     Ok((name, provider))
@@ -53,7 +53,7 @@ fn cfg_model(app: &App, op: &str, explicit: &str) -> String {
     if !explicit.is_empty() {
         return explicit.to_string();
     }
-    let m = &app.cfg.media;
+    let m = &app.cfg().media;
     let v = match op {
         "image" => m.image_model.clone(),
         "tts" => m.tts_model.clone(),
@@ -72,7 +72,7 @@ fn read_workspace_file(app: &App, raw: &str) -> Result<(Vec<u8>, String)> {
     if raw.trim().is_empty() {
         bail!("path vazio");
     }
-    let path = kai_tools::confine(raw, &app.workspace)?;
+    let path = kai_tools::confine(raw, &app.workspace())?;
     let meta = std::fs::metadata(&path)?;
     if meta.is_dir() {
         bail!("{} é um diretório", path.display());
@@ -127,7 +127,7 @@ fn audio_format_for(path: &str) -> String {
 }
 
 fn save_bytes(app: &App, raw: &str, bytes: &[u8]) -> Result<PathBuf> {
-    let path = kai_tools::confine_write(raw, &app.workspace)?;
+    let path = kai_tools::confine_write(raw, &app.workspace())?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -284,7 +284,7 @@ pub fn tts(app: &App, args: &Value) -> Result<(String, Value)> {
     let voice = if !arg(args, "voice").is_empty() {
         arg(args, "voice").to_string()
     } else {
-        app.cfg.media.tts_voice.clone().unwrap_or_default()
+        app.cfg().media.tts_voice.clone().unwrap_or_default()
     };
     let req = TtsRequest {
         input: text.to_string(),

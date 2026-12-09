@@ -117,16 +117,16 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
                 "protocol": kai_protocol::PROTOCOL_VERSION,
                 "pid": std::process::id(),
                 "socket": app.socket.display().to_string(),
-                "workspace": app.workspace.display().to_string(),
+                "workspace": app.workspace().display().to_string(),
                 "uptime_secs": app.started.elapsed().as_secs(),
                 "counts": counts,
-                "providers": app.registry.info(),
+                "providers": app.registry().info(),
                 "mcp_servers": app.mcp.server_names(),
             }))
         }
         methods::SESSION_CREATE => {
             let title = p_str(p, "title").unwrap_or_else(|| "nova sessão".into());
-            let cwd = p_str(p, "cwd").unwrap_or_else(|| app.workspace.display().to_string());
+            let cwd = p_str(p, "cwd").unwrap_or_else(|| app.workspace().display().to_string());
             let profile = p_str(p, "profile").unwrap_or_else(|| "interactive".into());
             let mut st = app.store.lock().unwrap();
             let s = st.create_session(&title, &cwd, &profile)?;
@@ -265,7 +265,7 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
                         .unwrap()
                         .create_session(
                             &format!("job: {name}"),
-                            &app.workspace.display().to_string(),
+                            &app.workspace().display().to_string(),
                             "job",
                         )?
                         .id
@@ -320,10 +320,10 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
             Ok(out)
         }
         methods::PROVIDER_LIST => {
-            let mut list = app.registry.info();
+            let mut list = app.registry().info();
             for item in list.iter_mut() {
                 let name = item["name"].as_str().unwrap_or("").to_string();
-                if let Some(cfg) = app.cfg.providers.iter().find(|p| p.name == name) {
+                if let Some(cfg) = app.cfg().providers.iter().find(|p| p.name == name) {
                     item["configured_kind"] = json!(cfg.kind);
                     item["base_url"] = json!(cfg.base_url);
                     item["model"] = json!(cfg.model);
@@ -380,7 +380,7 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false),
             };
-            let outcome = app.registry.route_turn(&meta, &prompt);
+            let outcome = app.registry().route_turn(&meta, &prompt);
             Ok(json!({
                 "route": outcome.route,
                 "source": outcome.source,
@@ -407,7 +407,7 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
             )
         }
         methods::TOKENS_PONYTAIL_INSTALL => {
-            let dir = app.cfg.skills_dir();
+            let dir = app.cfg().skills_dir();
             std::fs::create_dir_all(&dir)?;
             let dest = dir.join("ponytail.md");
             std::fs::write(&dest, kai_tokens::ponytail::SKILL_MD)?;
@@ -449,7 +449,7 @@ fn parse_attachments(app: &Arc<App>, p: &Value) -> Result<Vec<Block>> {
                     }
                     out.push(Block::image_url(url.to_string()));
                 } else if !path.is_empty() {
-                    let confined = kai_tools::confine(path, &app.workspace)?;
+                    let confined = kai_tools::confine(path, &app.workspace())?;
                     let bytes = std::fs::read(&confined)?;
                     if bytes.len() > 20 * 1024 * 1024 {
                         return Err(anyhow!("anexo de imagem excede 20 MiB"));
@@ -466,7 +466,7 @@ fn parse_attachments(app: &Arc<App>, p: &Value) -> Result<Vec<Block>> {
                 if path.is_empty() {
                     return Err(anyhow!("anexo de áudio requer path no workspace"));
                 }
-                let confined = kai_tools::confine(path, &app.workspace)?;
+                let confined = kai_tools::confine(path, &app.workspace())?;
                 let bytes = std::fs::read(&confined)?;
                 if bytes.len() > 25 * 1024 * 1024 {
                     return Err(anyhow!("anexo de áudio excede 25 MiB"));
