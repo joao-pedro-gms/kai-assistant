@@ -20,11 +20,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Dependências de sistema (GUI/Wayland)
+      - name: Dependências de sistema (GUI Slint + Skia)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libwayland-dev libxkbcommon-dev libfontconfig1-dev
+            pkg-config libwayland-dev libxkbcommon-dev libfontconfig1-dev libfreetype-dev
 
       - name: Rust (stable + rustfmt + clippy)
         uses: dtolnay/rust-toolchain@stable

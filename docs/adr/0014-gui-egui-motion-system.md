@@ -1,6 +1,6 @@
 # ADR-0014: GUI em egui com sistema de motion compartilhado (kai-motion); TUI animada com o mesmo vocabulário
 
-Status: accepted (implementado na v0.1) — sucede ADR-0002 na escolha do toolkit
+Status: superseded por ADR-0016 (GUI reescrita em Slint) — sucedia ADR-0002 na escolha do toolkit; `kai-motion` continua valendo para a TUI
 
 A GUI precisava de (a) animações diversas por ocasião, (b) responsividade real em várias
 resoluções/escalas e (c) pintura customizada (pulsos, shimmer, caret, burst). Pesquisamos as

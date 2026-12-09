@@ -2,23 +2,28 @@
 pkgname=kai-assistant
 pkgver=0.1.0
 pkgrel=1
-pkgdesc="Agente de IA local com daemon, CLI e TUI para Linux (Wayland/KDE)"
+pkgdesc="Agente de IA local com daemon, CLI, TUI e GUI para Linux (Wayland/KDE)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/kai-assistant/kai-assistant"
 license=('MIT')
-depends=('gcc-libs')
+# GUI em Slint + Skia: fontconfig/freetype ligados; wayland/xkbcommon/libx11 via dlopen.
+depends=('gcc-libs' 'fontconfig' 'freetype2' 'libxkbcommon' 'wayland')
 makedepends=('cargo' 'rust')
 checkdepends=('python')
 optdepends=(
   'libnotify: notificações nativas de aprovação'
   'libsecret: secret-tool para chaves no KWallet/Secret Service'
   'ollama: modelos locais'
+  'pipewire: efeitos sonoros da GUI (pw-play; paplay/aplay também servem)'
+  'kdialog: seletor de arquivos da GUI (ou zenity)'
+  'zenity: seletor de arquivos da GUI (alternativa ao kdialog)'
 )
 source=("$pkgname-$pkgver.tar.gz")
 sha256sums=('SKIP')
 # LTO global quebra o link estático do SQLite (libsqlite3-sys bundled) com lld.
 options=('!lto')
 
+# O skia-bindings baixa binários pré-compilados do Skia durante o build (rede necessária).
 build() {
   cd "$pkgname-$pkgver"
   export CARGO_TARGET_DIR="$srcdir/target"
@@ -42,6 +47,9 @@ package() {
   install -Dm644 packaging/kai.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/kai.svg"
 
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  # Fontes embutidas na GUI (SIL OFL 1.1).
+  install -Dm644 crates/kai-gui/ui/fonts/Inter-OFL.txt "$pkgdir/usr/share/licenses/$pkgname/Inter-OFL.txt"
+  install -Dm644 crates/kai-gui/ui/fonts/JetBrainsMono-OFL.txt "$pkgdir/usr/share/licenses/$pkgname/JetBrainsMono-OFL.txt"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm644 SPEC.md "$pkgdir/usr/share/doc/$pkgname/SPEC.md"
   install -Dm644 ARCHITECTURE.md "$pkgdir/usr/share/doc/$pkgname/ARCHITECTURE.md"

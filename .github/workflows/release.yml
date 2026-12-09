@@ -67,11 +67,11 @@ jobs:
             git push origin "${TAG}"
           fi
 
-      - name: Dependências de sistema (GUI/Wayland)
+      - name: Dependências de sistema (GUI Slint + Skia)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libwayland-dev libxkbcommon-dev libfontconfig1-dev
+            pkg-config libwayland-dev libxkbcommon-dev libfontconfig1-dev libfreetype-dev
 
       - name: Rust (stable)
         uses: dtolnay/rust-toolchain@stable
@@ -105,6 +105,9 @@ jobs:
           install -Dm644 packaging/kai.svg "${STAGE}/usr/share/icons/hicolor/scalable/apps/kai.svg"
           for f in README.md SPEC.md ARCHITECTURE.md ROADMAP.md LICENSE; do
             install -Dm644 "$f" "${STAGE}/usr/share/doc/kai-assistant/$f"
+          done
+          for f in crates/kai-gui/ui/fonts/*-OFL.txt; do
+            install -Dm644 "$f" "${STAGE}/usr/share/doc/kai-assistant/$(basename "$f")"
           done
           install -Dm644 examples/config.yaml "${STAGE}/usr/share/doc/kai-assistant/config.example.yaml"
           mkdir -p dist
