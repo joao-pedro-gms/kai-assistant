@@ -18,7 +18,8 @@ fn cfg() -> Value {
         "policy": {"rules": [{"tool": "shell.exec", "contains": "sudo", "effect": "deny", "reason": "sem sudo"}]},
         "routing": {"default": [], "local_only": [], "rules": [], "decision": null},
         "limits": {"max_steps": 16, "compact_at_tokens": 24000, "max_tokens_per_call": 4096,
-                   "budget_tokens": 200000, "max_repeats": 3, "keep_after_compaction": 4},
+                   "budget_tokens": 200000, "max_repeats": 3, "keep_after_compaction": 4,
+                   "dynamic_limits": false, "hard_max_steps": 64, "hard_budget_tokens": 1000000},
         "media": {"provider": null},
         "memory": {"dirs": [], "skills_dir": null, "watch_secs": 10},
         "token_opt": {},
@@ -240,12 +241,38 @@ fn limits_preset_dropdown_applies_values_and_save_sends_them() {
     assert_eq!(
         call.params["value"],
         json!({"max_steps": 8, "compact_at_tokens": 12000, "max_tokens_per_call": 2048,
-               "budget_tokens": 50000, "max_repeats": 3, "keep_after_compaction": 4})
+               "budget_tokens": 50000, "max_repeats": 3, "keep_after_compaction": 4,
+               "dynamic_limits": false, "hard_max_steps": 64, "hard_budget_tokens": 1000000})
     );
-    // Estendido também.
+    // Estendido também — e liga o modo dinâmico.
     st(&h).invoke_apply_limit_preset(2);
     assert_eq!(st(&h).get_max_steps(), "32");
     assert_eq!(st(&h).get_budget_tokens(), "500000");
+    assert_eq!(st(&h).get_limits_mode_index(), 1);
+    assert!(st(&h).get_limits_summary().contains("modo dinâmico"));
+}
+
+#[test]
+fn dynamic_mode_and_hard_ceilings_are_saved() {
+    let h = open();
+    let s = st(&h);
+    // Carregou fixo com os tetos padrão do daemon.
+    assert_eq!(s.get_limits_mode_index(), 0);
+    assert_eq!(s.get_hard_max_steps(), "64");
+    assert_eq!(s.get_hard_budget_tokens(), "1000000");
+    // Virar o dropdown para Dinâmico sem mudar valores sai do preset equilibrado.
+    s.set_limits_mode_index(1);
+    s.invoke_limits_mode_picked(1);
+    assert_eq!(st(&h).get_limits_preset_index(), 3);
+    press(&h.ui, "Avançado (valores dos limites)");
+    type_into(&h.ui, "Teto absoluto de passos", "40");
+    h.fake.clear();
+    press(&h.ui, "Salvar limites");
+    h.settle();
+    let call = h.fake.last("config.section_set").unwrap();
+    assert_eq!(call.params["value"]["dynamic_limits"], true);
+    assert_eq!(call.params["value"]["hard_max_steps"], 40);
+    assert_eq!(call.params["value"]["hard_budget_tokens"], 1000000);
 }
 
 #[test]

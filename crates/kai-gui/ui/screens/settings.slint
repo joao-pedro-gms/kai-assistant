@@ -83,6 +83,10 @@ export global SettingsState {
     in-out property <int> limits-preset-index: 1;
     in property <string> limits-summary;
     in-out property <bool> limits-advanced: false;
+    // Modo dos limites: 0 = Fixo, 1 = Dinâmico (juiz pode estender até os tetos).
+    in-out property <int> limits-mode-index: 0;
+    in-out property <string> hard-max-steps;
+    in-out property <string> hard-budget-tokens;
     // Timeout de aprovação por preset (segundos em approval-timeout).
     in-out property <int> timeout-index: 1;
 
@@ -117,6 +121,7 @@ export global SettingsState {
     callback save-daemon();
     callback save-limits();
     callback apply-limit-preset(int);
+    callback limits-mode-picked(int);
     callback limits-edited();
     callback timeout-picked(int);
     callback pick-section(string);
@@ -285,6 +290,12 @@ SectionTitle { text: "Daemon"; }
                 Card {
 SectionTitle { text: "Limites do agente"; }
                     Choice {
+                        label: "Modo dos limites";
+                        options: ["Fixo", "Dinâmico"];
+                        index <=> SettingsState.limits-mode-index;
+                        picked(i) => { SettingsState.limits-mode-picked(i); }
+                    }
+                    Choice {
                         label: "Perfil de limites";
                         options: ["Conservador", "Equilibrado", "Estendido", "Personalizado (avançado)"];
                         index <=> SettingsState.limits-preset-index;
@@ -318,6 +329,13 @@ SectionTitle { text: "Limites do agente"; }
                         Field { label: "Tokens por chamada"; text <=> SettingsState.max-tokens-per-call; edited => { SettingsState.limits-edited(); } }
                         Field { label: "Orçamento de tokens por execução"; text <=> SettingsState.budget-tokens; edited => { SettingsState.limits-edited(); } }
                         Field { label: "Compactar a partir de (tokens)"; text <=> SettingsState.compact-at-tokens; edited => { SettingsState.limits-edited(); } }
+                        Field { label: "Teto absoluto de passos"; text <=> SettingsState.hard-max-steps; edited => { SettingsState.limits-edited(); } }
+                        Field { label: "Teto absoluto de orçamento (tokens)"; text <=> SettingsState.hard-budget-tokens; edited => { SettingsState.limits-edited(); } }
+                    }
+                    if SettingsState.limits-advanced && !narrow: HorizontalLayout {
+                        spacing: Theme.sp-3;
+                        Field { label: "Teto absoluto de passos"; text <=> SettingsState.hard-max-steps; edited => { SettingsState.limits-edited(); } }
+                        Field { label: "Teto absoluto de orçamento (tokens)"; text <=> SettingsState.hard-budget-tokens; edited => { SettingsState.limits-edited(); } }
                     }
                     HorizontalLayout {
                         alignment: end;
