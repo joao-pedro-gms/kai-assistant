@@ -267,6 +267,12 @@ pub struct LimitsCfg {
     pub budget_tokens: u64,
     pub max_repeats: usize,
     pub keep_after_compaction: usize,
+    /// Limites dinâmicos: os valores acima viram soft limits e o juiz de
+    /// progresso do `kai-core` pode estendê-los até os tetos abaixo.
+    /// Desligado (default), comportamento histórico intacto.
+    pub dynamic_limits: bool,
+    pub hard_max_steps: usize,
+    pub hard_budget_tokens: u64,
 }
 
 impl Default for LimitsCfg {
@@ -278,6 +284,9 @@ impl Default for LimitsCfg {
             budget_tokens: 200_000,
             max_repeats: 3,
             keep_after_compaction: 4,
+            dynamic_limits: false,
+            hard_max_steps: 64,
+            hard_budget_tokens: 1_000_000,
         }
     }
 }
