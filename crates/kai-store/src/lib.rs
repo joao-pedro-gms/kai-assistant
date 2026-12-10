@@ -142,6 +142,14 @@ CREATE TABLE IF NOT EXISTS embeddings(
   PRIMARY KEY(chunk_id, model)
 );
 CREATE INDEX IF NOT EXISTS idx_embeddings_model ON embeddings(model, chunk_id);
+CREATE TABLE IF NOT EXISTS mcp_tool_schemas(
+  server TEXT NOT NULL,
+  tool TEXT NOT NULL,
+  schema_hash TEXT NOT NULL,
+  schema_json TEXT NOT NULL,
+  approved_at TEXT NOT NULL,
+  PRIMARY KEY(server, tool)
+);
 "#;
 
 /// (chunk_id, path, heading, content, vector)
@@ -606,6 +614,45 @@ impl Store {
             }))
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    // ---- MCP schema review gate -------------------------------------------
+    /// Marca `(server, tool)` com o hash do esquema revisado/aprovado pelo
+    /// operador. Só a aprovação explícita (CLI/RPC) grava aqui; descoberta
+    /// em `tools/list` nunca grava.
+    pub fn mcp_approve_tool_schema(
+        &mut self,
+        server: &str,
+        tool: &str,
+        schema_hash: &str,
+        schema: &Value,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO mcp_tool_schemas(server,tool,schema_hash,schema_json,approved_at) VALUES(?,?,?,?,?) \
+             ON CONFLICT(server,tool) DO UPDATE SET schema_hash=excluded.schema_hash, schema_json=excluded.schema_json, approved_at=excluded.approved_at",
+            params![server, tool, schema_hash, schema.to_string(), now()],
+        )?;
+        Ok(())
+    }
+
+    /// `(server, tool) -> schema_hash` aprovado mais recentemente.
+    pub fn mcp_approved_schemas(&self) -> Result<std::collections::HashMap<(String, String), String>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT server,tool,schema_hash FROM mcp_tool_schemas")?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let (s, t, h) = row?;
+            out.insert((s, t), h);
+        }
+        Ok(out)
     }
 
     // ---- jobs -------------------------------------------------------------

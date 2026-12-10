@@ -93,6 +93,11 @@ enum Cmd {
     Doctor,
     /// Expõe o daemon como servidor MCP (stdio)
     McpServe,
+    /// Servidores MCP externos: revisão de esquema de ferramentas
+    Mcp {
+        #[command(subcommand)]
+        action: McpAction,
+    },
     /// Otimização de tokens: Ponytail, RTK e Headroom
     Tokens {
         #[command(subcommand)]
@@ -157,6 +162,14 @@ enum Cmd {
         #[arg(long, default_value_t = 50)]
         limit: u64,
     },
+}
+
+#[derive(Subcommand)]
+enum McpAction {
+    /// Ferramentas MCP pendentes de revisão de esquema (não expostas ao modelo)
+    Pending,
+    /// Aprova o esquema atual de uma ferramenta pendente (tool="*" = todas do servidor)
+    Approve { server: String, tool: String },
 }
 
 #[derive(Subcommand)]
@@ -604,6 +617,47 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Doctor => doctor(socket, json),
+        Cmd::Mcp { action } => {
+            let c = connect(socket)?;
+            match action {
+                McpAction::Pending => {
+                    let v = c.call(methods::MCP_TOOLS_PENDING, json!({}))?;
+                    print_json_or(&v, json, |v| {
+                        let list = v.as_array().cloned().unwrap_or_default();
+                        if list.is_empty() {
+                            println!("nenhuma ferramenta MCP pendente de revisão");
+                        }
+                        for p in &list {
+                            println!(
+                                "{} ({}: {} — pendente de revisão, não exposta ao modelo)",
+                                p["name"].as_str().unwrap_or(""),
+                                p["server"].as_str().unwrap_or(""),
+                                p["reason"].as_str().unwrap_or(""),
+                            );
+                            println!("  esquema: {}", p["schema"]);
+                            println!(
+                                "  aprove com: kai mcp approve {} {}",
+                                p["server"].as_str().unwrap_or(""),
+                                p["tool"].as_str().unwrap_or("")
+                            );
+                        }
+                    });
+                    Ok(())
+                }
+                McpAction::Approve { server, tool } => {
+                    let v = c.call(
+                        methods::MCP_APPROVE_TOOL,
+                        json!({"server": server, "tool": tool}),
+                    )?;
+                    print_json_or(&v, json, |v| {
+                        for n in v["approved"].as_array().cloned().unwrap_or_default() {
+                            println!("aprovada: {}", n.as_str().unwrap_or(""));
+                        }
+                    });
+                    Ok(())
+                }
+            }
+        }
         Cmd::McpServe => {
             let c = connect(socket)?;
             let expose = std::env::var("KAI_MCP_EXPOSE_ASK")

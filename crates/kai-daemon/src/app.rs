@@ -80,7 +80,7 @@ pub struct App {
     pub config_write: Mutex<()>,
     pub socket: PathBuf,
     pub store: Mutex<Store>,
-    pub mcp: kai_mcp::McpManager,
+    pub mcp: Mutex<kai_mcp::McpManager>,
     pub broadcaster: Mutex<Vec<(u64, Sender<Frame>)>>,
     pub conn_seq: AtomicU64,
     pub approvals: Mutex<HashMap<String, Arc<Waiter>>>,
@@ -106,7 +106,10 @@ impl App {
     pub fn new(cfg: Config, socket: PathBuf, db: PathBuf) -> Result<Arc<Self>> {
         let mut warnings = Vec::new();
         let store = Store::open(&db).with_context(|| format!("open {}", db.display()))?;
-        let mcp = kai_mcp::McpManager::start(&mcp_configs(&cfg));
+        // Portão de revisão de esquema MCP: só o último esquema aprovado
+        // (persistido) volta à rota; novo/alterado fica pendente.
+        let approved = store.mcp_approved_schemas().unwrap_or_default();
+        let mcp = kai_mcp::McpManager::start_gated(&mcp_configs(&cfg), &approved);
         warnings.extend(mcp.warnings.clone());
         let ponytail = PonytailLevel::parse(cfg.token_opt.ponytail.as_deref().unwrap_or("full"));
         let rtk_mode = RtKMode::parse(cfg.token_opt.rtk.as_deref().unwrap_or("auto"));
@@ -142,7 +145,7 @@ impl App {
             config_write: Mutex::new(()),
             socket,
             store: Mutex::new(store),
-            mcp,
+            mcp: Mutex::new(mcp),
             broadcaster: Mutex::new(Vec::new()),
             conn_seq: AtomicU64::new(1),
             approvals: Mutex::new(HashMap::new()),
@@ -242,7 +245,7 @@ impl App {
         *self.live.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(live);
         {
             let mut w = self.warnings.lock().unwrap();
-            *w = self.mcp.warnings.clone();
+            *w = self.mcp.lock().unwrap().warnings.clone();
             w.extend(warnings);
         }
         self.ensure_dirs();
@@ -345,8 +348,18 @@ impl App {
                 }
             }
         }
-        tools.extend(self.mcp.tools());
+        tools.extend(self.mcp.lock().unwrap().tools());
         tools
+    }
+
+    /// Configuração opt-in do bubblewrap para `shell.exec` neste run.
+    pub fn shell_sandbox(&self) -> kai_tools::ShellSandbox {
+        let cfg = self.cfg();
+        kai_tools::ShellSandbox {
+            enabled: cfg.shell.sandbox_bwrap,
+            network: cfg.shell.sandbox_network,
+            binary: cfg.shell.bwrap_binary.clone(),
+        }
     }
 
     pub fn policy_context(&self, profile: Profile, session: Option<&str>) -> PolicyContext {
@@ -800,7 +813,13 @@ impl App {
                         "rerank_model": self.cfg().memory.rerank_model},
             "skills": self.skills.lock().unwrap().len(),
             "providers": providers,
-            "mcp_servers": self.mcp.server_names(),
+            "mcp_servers": self.mcp.lock().unwrap().server_names(),
+            "mcp_pending": self.mcp.lock().unwrap().pending_json(),
+            "shell": {
+                "sandbox_bwrap": self.cfg().shell.sandbox_bwrap,
+                "sandbox_network": self.cfg().shell.sandbox_network,
+                "mode": if self.cfg().shell.sandbox_bwrap { "bubblewrap opt-in (home RO exceto workspace)" } else { "sem sandbox (política/auditoria; não é sandbox)" },
+            },
             "warnings": self.warnings.lock().unwrap().clone(),
             "policy_rules": self.cfg().policy.rules.len(),
             "token_opt": self.token_opt_status(),

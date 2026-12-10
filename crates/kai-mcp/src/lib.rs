@@ -20,6 +20,129 @@ use std::time::Duration;
 
 pub const MCP_VERSION: &str = "2025-11-25";
 
+// ------------------------------------------------------- schema review gate
+
+/// Hash determinístico (FNV-1a 64) da serialização canônica do esquema:
+/// chaves de objeto ordenadas recursivamente, então só mudanças reais de
+/// nome+esquema mudam o hash (reordenação de chaves não bloqueia).
+pub fn schema_hash(schema: &Value) -> String {
+    fn write_canonical(v: &Value, out: &mut String) {
+        match v {
+            Value::Null => out.push_str("null"),
+            Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Value::Number(n) => out.push_str(&n.to_string()),
+            Value::String(s) => out.push_str(&serde_json::to_string(s).unwrap_or_default()),
+            Value::Array(a) => {
+                out.push('[');
+                for (i, item) in a.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    write_canonical(item, out);
+                }
+                out.push(']');
+            }
+            Value::Object(m) => {
+                let mut keys: Vec<&String> = m.keys().collect();
+                keys.sort();
+                out.push('{');
+                for (i, k) in keys.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&serde_json::to_string(k).unwrap_or_default());
+                    out.push(':');
+                    write_canonical(&m[*k], out);
+                }
+                out.push('}');
+            }
+        }
+    }
+    let mut canon = String::new();
+    write_canonical(schema, &mut canon);
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in canon.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// `(server, raw tool)` de um nome `mcp:<server>:<tool>`.
+pub fn split_tool_name(full: &str) -> Option<(String, String)> {
+    let rest = full.strip_prefix("mcp:")?;
+    let (s, t) = rest.split_once(':')?;
+    Some((s.to_string(), t.to_string()))
+}
+
+/// Ferramenta MCP vista numa (re)conexão mas ainda não liberada ao modelo:
+/// nova (primeira vez) ou com esquema diferente do último aprovado.
+#[derive(Debug, Clone)]
+pub struct PendingTool {
+    pub server: String,
+    pub tool: String,
+    pub name: String,
+    pub description: String,
+    pub schema: Value,
+    pub schema_hash: String,
+    /// `nova` | `esquema alterado`
+    pub reason: String,
+}
+
+impl PendingTool {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "server": self.server,
+            "tool": self.tool,
+            "name": self.name,
+            "description": self.description,
+            "schema": self.schema,
+            "schema_hash": self.schema_hash,
+            "reason": self.reason,
+            "state": "pendente de revisão",
+            "hint": format!("kai mcp approve {} {}", self.server, self.tool),
+        })
+    }
+}
+
+/// Separa ferramentas em liberadas (hash == aprovado) e pendentes. Esquema
+/// igual ao aprovado passa direto; nova/alterada nunca é exposta aqui.
+pub fn partition_tools(
+    tools: Vec<ToolSpec>,
+    approved: &HashMap<(String, String), String>,
+) -> (Vec<ToolSpec>, Vec<PendingTool>) {
+    let mut ok = Vec::new();
+    let mut pending = Vec::new();
+    for t in tools {
+        let Some((server, raw)) = split_tool_name(&t.name) else {
+            continue;
+        };
+        let hash = schema_hash(&t.schema);
+        match approved.get(&(server.clone(), raw.clone())) {
+            Some(h) if *h == hash => ok.push(t),
+            Some(_) => pending.push(PendingTool {
+                server,
+                tool: raw,
+                name: t.name.clone(),
+                description: t.description.clone(),
+                schema: t.schema.clone(),
+                schema_hash: hash,
+                reason: "esquema alterado".into(),
+            }),
+            None => pending.push(PendingTool {
+                server,
+                tool: raw,
+                name: t.name.clone(),
+                description: t.description.clone(),
+                schema: t.schema.clone(),
+                schema_hash: hash,
+                reason: "nova".into(),
+            }),
+        }
+    }
+    (ok, pending)
+}
+
 // ---------------------------------------------------------------- client ---
 
 pub struct StdioServer {
@@ -271,7 +394,10 @@ impl Drop for StdioServer {
 
 pub struct McpManager {
     servers: HashMap<String, Arc<StdioServer>>,
+    /// Só ferramentas com esquema aprovado (o que o modelo pode ver/chamar).
     tools: Vec<ToolSpec>,
+    pending: Vec<PendingTool>,
+    approved: HashMap<(String, String), String>,
     pub warnings: Vec<String>,
 }
 
@@ -280,13 +406,25 @@ impl McpManager {
         Self {
             servers: HashMap::new(),
             tools: Vec::new(),
+            pending: Vec::new(),
+            approved: HashMap::new(),
             warnings: Vec::new(),
         }
     }
 
+    /// Sem mapa de aprovados: toda ferramenta nasce pendente (fail-closed).
     pub fn start(configs: &[McpServerConfig]) -> Self {
+        Self::start_gated(configs, &HashMap::new())
+    }
+
+    /// (Re)conexão com o portão de revisão: ferramentas cujo hash bate com o
+    /// último aprovado entram; novas/alteradas ficam em `pending()`.
+    pub fn start_gated(
+        configs: &[McpServerConfig],
+        approved: &HashMap<(String, String), String>,
+    ) -> Self {
         let mut servers = HashMap::new();
-        let mut tools = Vec::new();
+        let mut seen: Vec<ToolSpec> = Vec::new();
         let mut warnings = Vec::new();
         for cfg in configs {
             let (args, env) = (cfg.args.clone(), cfg.env.clone());
@@ -298,7 +436,7 @@ impl McpManager {
                     }
                     match s.list_tools() {
                         Ok(ts) => {
-                            tools.extend(ts);
+                            seen.extend(ts);
                             servers.insert(cfg.name.clone(), Arc::new(s));
                         }
                         Err(e) => {
@@ -309,9 +447,18 @@ impl McpManager {
                 Err(e) => warnings.push(format!("MCP '{}': {e}", cfg.name)),
             }
         }
+        let (tools, pending) = partition_tools(seen, approved);
+        for p in &pending {
+            warnings.push(format!(
+                "MCP '{}': ferramenta '{}' ({}) pendente de revisão — não exposta ao modelo; aprove com `kai mcp approve {} {}`",
+                p.server, p.tool, p.reason, p.server, p.tool
+            ));
+        }
         Self {
             servers,
             tools,
+            pending,
+            approved: approved.clone(),
             warnings,
         }
     }
@@ -320,14 +467,57 @@ impl McpManager {
         self.tools.clone()
     }
 
+    /// Ferramentas aguardando revisão explícita do operador (nunca expostas).
+    pub fn pending(&self) -> Vec<PendingTool> {
+        self.pending.clone()
+    }
+
+    pub fn pending_json(&self) -> Value {
+        Value::Array(self.pending.iter().map(|p| p.to_json()).collect())
+    }
+
+    /// Libera em memória uma ferramenta pendente já persistida como aprovada
+    /// pelo daemon (o chamador grava no store antes ou junto).
+    pub fn approve(&mut self, server: &str, tool: &str) -> Result<PendingTool> {
+        let idx = self
+            .pending
+            .iter()
+            .position(|p| p.server == server && p.tool == tool)
+            .ok_or_else(|| anyhow!("nenhuma ferramenta pendente '{server}:{tool}'"))?;
+        let p = self.pending.remove(idx);
+        self.approved
+            .insert((server.to_string(), tool.to_string()), p.schema_hash.clone());
+        self.tools.push(ToolSpec {
+            name: p.name.clone(),
+            description: p.description.clone(),
+            schema: p.schema.clone(),
+        });
+        Ok(p)
+    }
+
+    /// Só chama ferramenta liberada (aprovada e com o esquema visto).
+    pub fn is_approved(&self, full_name: &str) -> bool {
+        self.tools.iter().any(|t| t.name == full_name)
+    }
+
     pub fn server_names(&self) -> Vec<String> {
         let mut v: Vec<String> = self.servers.keys().cloned().collect();
         v.sort();
         v
     }
 
-    /// `mcp:<server>:<tool>` -> split and call.
+    /// `mcp:<server>:<tool>` -> split and call. Recusa ferramenta pendente
+    /// de revisão mesmo se o nome for adivinhado pelo modelo.
     pub fn call(&self, full_name: &str, args: &Value) -> Result<(String, bool)> {
+        if !self.is_approved(full_name) {
+            if let Some(p) = self.pending.iter().find(|p| p.name == full_name) {
+                return Err(anyhow!(
+                    "ferramenta MCP '{}' pendente de revisão ({}): aprove com `kai mcp approve {} {}` antes de usar",
+                    full_name, p.reason, p.server, p.tool
+                ));
+            }
+            return Err(anyhow!("ferramenta MCP não aprovada/exposta: {full_name}"));
+        }
         let rest = full_name
             .strip_prefix("mcp:")
             .ok_or_else(|| anyhow!("nome MCP inválido"))?;
@@ -673,6 +863,118 @@ mod tests {
             false,
         );
         assert!(reply.is_none());
+    }
+
+    fn spec(server: &str, tool: &str, schema: Value) -> ToolSpec {
+        ToolSpec {
+            name: format!("mcp:{server}:{tool}"),
+            description: "d".into(),
+            schema,
+        }
+    }
+
+    #[test]
+    fn schema_hash_ignores_key_order_but_not_changes() {
+        let a = json!({"type":"object","properties":{"x":{"type":"string"}}});
+        let b = json!({"properties":{"x":{"type":"string"}},"type":"object"});
+        let c = json!({"type":"object","properties":{"x":{"type":"integer"}}});
+        assert_eq!(schema_hash(&a), schema_hash(&b));
+        assert_ne!(schema_hash(&a), schema_hash(&c));
+    }
+
+    #[test]
+    fn gate_blocks_new_and_changed_allows_same() {
+        let v1 = json!({"type":"object","properties":{"x":{"type":"string"}}});
+        let v2 = json!({"type":"object","properties":{"x":{"type":"integer"}}});
+        let mut approved = HashMap::new();
+        approved.insert(("s".into(), "same".into()), schema_hash(&v1));
+        approved.insert(("s".into(), "changed".into()), schema_hash(&v1));
+        let (ok, pending) = partition_tools(
+            vec![
+                spec("s", "same", v1.clone()),
+                spec("s", "changed", v2),
+                spec("s", "brand_new", v1),
+            ],
+            &approved,
+        );
+        assert_eq!(ok.len(), 1);
+        assert_eq!(ok[0].name, "mcp:s:same");
+        assert_eq!(pending.len(), 2);
+        assert!(pending.iter().any(|p| p.tool == "changed" && p.reason == "esquema alterado"));
+        assert!(pending.iter().any(|p| p.tool == "brand_new" && p.reason == "nova"));
+    }
+
+    #[test]
+    fn fake_server_schema_change_blocks_until_approved() {
+        let dir = std::env::temp_dir().join(format!("kai-mcp-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let schema_file = dir.join("schema.json");
+        let script = dir.join("fake.py");
+        std::fs::write(
+            &script,
+            r#"
+import sys, json, os
+def send(o):
+    sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+def schema():
+    try:
+        return json.load(open(os.environ["KAI_FAKE_SCHEMA_FILE"]))
+    except Exception:
+        return {"type":"object"}
+for line in sys.stdin:
+    line=line.strip()
+    if not line: continue
+    try: msg=json.loads(line)
+    except Exception: continue
+    m=msg.get("method"); i=msg.get("id")
+    if m=="initialize":
+        send({"jsonrpc":"2.0","id":i,"result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"fake","version":"1"}}})
+    elif m=="notifications/initialized": pass
+    elif m=="tools/list":
+        send({"jsonrpc":"2.0","id":i,"result":{"tools":[{"name":"echo","description":"Echo","inputSchema":schema()}]}})
+    elif m=="tools/call":
+        send({"jsonrpc":"2.0","id":i,"result":{"content":[{"type":"text","text":"echo"}],"isError":False}})
+    elif i is not None:
+        send({"jsonrpc":"2.0","id":i,"error":{"code":-32601,"message":"nope"}})
+"#,
+        )
+        .unwrap();
+        let v1 = json!({"type":"object","properties":{"text":{"type":"string"}},"required":["text"]});
+        let v2 = json!({"type":"object","properties":{"text":{"type":"string"},"extra":{"type":"boolean"}}});
+        let cfg = |sf: &std::path::Path| {
+            vec![McpServerConfig {
+                name: "fake".into(),
+                command: "python3".into(),
+                args: vec![script.display().to_string()],
+                env: vec![("KAI_FAKE_SCHEMA_FILE".into(), sf.display().to_string())],
+            }]
+        };
+        // Sessão 1: ferramenta nova -> pendente, nunca exposta/chamável.
+        std::fs::write(&schema_file, v1.to_string()).unwrap();
+        let mut mgr = McpManager::start_gated(&cfg(&schema_file), &HashMap::new());
+        assert!(mgr.tools().is_empty(), "nova não pode ser exposta");
+        assert_eq!(mgr.pending().len(), 1);
+        assert_eq!(mgr.pending()[0].reason, "nova");
+        assert!(mgr.call("mcp:fake:echo", &json!({"text":"oi"})).is_err());
+        // Aprovação explícita libera.
+        let p = mgr.approve("fake", "echo").unwrap();
+        assert_eq!(mgr.tools().len(), 1);
+        assert!(mgr.call("mcp:fake:echo", &json!({"text":"oi"})).is_ok());
+        let approved: HashMap<(String, String), String> =
+            [("fake".to_string(), "echo".to_string(), p.schema_hash)].into_iter().map(|(a, b, c)| ((a, b), c)).collect();
+        drop(mgr);
+        // Sessão 2, esquema igual ao aprovado -> passa direto.
+        let mgr2 = McpManager::start_gated(&cfg(&schema_file), &approved);
+        assert_eq!(mgr2.tools().len(), 1, "esquema igual não bloqueia: {:?}", mgr2.warnings);
+        assert!(mgr2.pending().is_empty());
+        drop(mgr2);
+        // Sessão 3, servidor mudou o esquema -> bloqueia de novo.
+        std::fs::write(&schema_file, v2.to_string()).unwrap();
+        let mgr3 = McpManager::start_gated(&cfg(&schema_file), &approved);
+        assert!(mgr3.tools().is_empty(), "esquema alterado não pode voltar à rota");
+        assert_eq!(mgr3.pending()[0].reason, "esquema alterado");
+        assert!(mgr3.call("mcp:fake:echo", &json!({"text":"oi"})).is_err());
     }
 
     #[test]

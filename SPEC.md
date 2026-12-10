@@ -158,5 +158,5 @@ Premissa comum: as três são **clientes** do mesmo daemon. Estado nunca mora s�
 6. **Vazamento de segredo via contexto:** valores de segredo nunca entram no contexto do modelo; só referências (`secret://nome`) resolvidas no daemon para chamadas de provedor/ferramenta.
 7. **Fadiga de aprovação:** escopos de "lembrar" granulares e revogáveis; tela de aprovação mostra comando/diff/domínio exatos; nada de "aprovar tudo".
 
-### 6.3 O que honestamente NÃO é sandbox (MVP)
-Shell executa como o usuário, fora de boundary de kernel. A Política governa **intenção e auditoria**, não contenção. Contenção de verdade (bubblewrap/Landlock/seccomp) é fase de hardening nomeada no roadmap — até lá, toda comunicação do produto evita prometer isolamento que não existe.
+### 6.3 O que honestamente NÃO é sandbox (por padrão)
+Por padrão, shell executa como o usuário, fora de boundary de kernel. A Política governa **intenção e auditoria**, não contenção. Com `shell.sandbox_bwrap: true` (opt-in, Fase 8), o `shell.exec` roda sob bubblewrap — home somente-leitura exceto o Workspace montado gravável, rede desligada salvo `shell.sandbox_network: true`, timeout e allowlist de ambiente preservados, fail-closed se o `bwrap` faltar. Só nesse modo a palavra "sandbox" vale para o shell; Landlock/seccomp e contenção das demais ferramentas continuam fora. Toda comunicação do produto evita prometer isolamento que não existe no modo padrão.

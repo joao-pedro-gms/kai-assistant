@@ -24,6 +24,8 @@ pub struct Config {
     pub memory: MemoryCfg,
     pub media: MediaCfg,
     pub token_opt: TokenOptCfg,
+    #[serde(default)]
+    pub shell: ShellCfg,
     pub mcp: McpCfg,
     pub mcp_servers: Vec<McpServerCfg>,
 }
@@ -55,6 +57,7 @@ impl Default for Config {
             memory: MemoryCfg::default(),
             media: MediaCfg::default(),
             token_opt: TokenOptCfg::default(),
+            shell: ShellCfg::default(),
             mcp: McpCfg::default(),
             mcp_servers: vec![],
         }
@@ -561,6 +564,18 @@ impl Default for MemoryCfg {
 pub struct ProjectCfg {
     pub name: String,
     pub path: String,
+}
+
+/// Shell sob bubblewrap (Fase 8, opt-in).comportamento atual honesto
+/// (`não é sandbox`) continua o default; só com `sandbox_bwrap: true` o
+/// produto pode dizer sandbox — home RO exceto workspace, sem rede salvo
+/// `sandbox_network: true`, fail-closed se o `bwrap` não existir.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ShellCfg {
+    pub sandbox_bwrap: bool,
+    pub sandbox_network: bool,
+    pub bwrap_binary: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]

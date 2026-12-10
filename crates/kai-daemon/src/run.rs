@@ -829,7 +829,7 @@ impl TurnHost for RunHost {
         let out = if action.tool.starts_with("media.") {
             crate::media::exec_tool(&self.app, &action.tool, &effective_args)
         } else if action.tool.starts_with("mcp:") {
-            match self.app.mcp.call(&action.tool, &action.args) {
+            match self.app.mcp.lock().unwrap().call(&action.tool, &action.args) {
                 Ok((text, is_error)) => {
                     if is_error {
                         ToolOutput::err(text)
@@ -840,11 +840,17 @@ impl TurnHost for RunHost {
                 Err(e) => ToolOutput::err(format!("MCP falhou: {e}")),
             }
         } else {
-            kai_tools::execute(
+            let sandbox = kai_tools::ShellSandbox {
+                enabled: self.live.cfg.shell.sandbox_bwrap,
+                network: self.live.cfg.shell.sandbox_network,
+                binary: self.live.cfg.shell.bwrap_binary.clone(),
+            };
+            kai_tools::execute_with(
                 &action.tool,
                 &effective_args,
                 &self.live.workspace,
                 &self.cancel,
+                &sandbox,
             )
         };
 
