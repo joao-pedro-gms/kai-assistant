@@ -5,7 +5,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { Icons } from "../icons.slint";
-import { Btn, Badge, Caption, Body, Mono, Card, ScreenHeader, SectionTitle, Field, AreaField, ToggleRow, KV, EmptyState, Banner } from "../components/base.slint";
+import { Btn, Badge, Caption, Body, Mono, Card, ScreenHeader, SectionTitle, Field, AreaField, ToggleRow, KV, EmptyState, Banner, Choice } from "../components/base.slint";
 
 export struct ToolRow {
     name: string,
@@ -41,10 +41,16 @@ export global ToolsState {
     in property <string> routing-error;
     in property <string> routing-notice;
 
+    // Construtor de cadeia: modelos configurados (config.get) para anexar.
+    in property <[string]> chain-options: ["(nenhum modelo configurado)"];
+    in-out property <int> chain-pick-index: 0;
+
     callback refresh();
     callback explain();
     callback save-routing();
     callback revert-routing();
+    callback add-to-default-chain();
+    callback add-to-local-chain();
 }
 
 component ToolsList inherits Card {
@@ -123,6 +129,30 @@ component RoutingCard inherits Card {
     accessible-label: "Cadeias de roteamento";
     SectionTitle { text: "Cadeias de roteamento"; }
     Caption { text: "Uma entrada por linha, no formato provedor/modelo, em ordem de preferência."; }
+    Choice {
+        label: "Modelo configurado";
+        options: ToolsState.chain-options;
+        index <=> ToolsState.chain-pick-index;
+    }
+    HorizontalLayout {
+        spacing: Theme.sp-2;
+        alignment: start;
+        Btn {
+            text: "Adicionar à padrão";
+            accessible-label: "Adicionar modelo à cadeia padrão";
+            tooltip: "Anexa o modelo escolhido ao fim da cadeia padrão";
+            compact: true;
+            clicked => { ToolsState.add-to-default-chain(); }
+        }
+        Btn {
+            text: "Adicionar à local";
+            accessible-label: "Adicionar modelo à cadeia local";
+            tooltip: "Anexa o modelo escolhido ao fim da cadeia somente local";
+            kind: "ghost";
+            compact: true;
+            clicked => { ToolsState.add-to-local-chain(); }
+        }
+    }
     AreaField {
         label: "Cadeia padrão";
         placeholder: "openai/gpt-4o-mini";

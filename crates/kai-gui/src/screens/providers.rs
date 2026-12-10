@@ -120,8 +120,38 @@ fn key_state_for_ref(key_ref: &str) -> (String, String) {
     }
 }
 
-/// "ctx 128000 · entrada: text,image · saída: text" dos campos que houver.
-fn model_meta(ctx_len: u64, input: &[String], output: &[String]) -> String {
+/// Número > 0 de `m[key]` (preço/inteligência opcionais do contrato novo).
+fn positive(m: &Value, key: &str) -> Option<f64> {
+    m[key].as_f64().filter(|v| *v > 0.0)
+}
+
+/// Preço por 1M: prefere `price_in_per_1m`/`price_out_per_1m` (contrato com a
+/// frente de mídia); sem eles, deriva de `price_prompt`/`price_completion`
+/// (USD por token) que o `ModelInfo` atual já publica.
+fn price_per_1m(m: &Value) -> (Option<f64>, Option<f64>) {
+    let pin = positive(m, "price_in_per_1m")
+        .or_else(|| positive(m, "price_prompt").map(|v| v * 1_000_000.0));
+    let pout = positive(m, "price_out_per_1m")
+        .or_else(|| positive(m, "price_completion").map(|v| v * 1_000_000.0));
+    (pin, pout)
+}
+
+/// Índice de inteligência (`intelligence_index_for` na frente de mídia;
+/// chave tolerante a variantes enquanto o campo não chega).
+fn intelligence(m: &Value) -> Option<f64> {
+    ["intelligence_index", "intelligence", "intelligence_score"]
+        .iter()
+        .find_map(|k| positive(m, k))
+}
+
+/// "3,00" / "15,00" em pt-BR, sem agrupar milhares (preço por 1M costuma ser pequeno).
+fn brl2(v: f64) -> String {
+    format!("{v:.2}").replace('.', ",")
+}
+
+/// "ctx 128000 · entrada: text,image · saída: text · US$ 3,00/15,00 por 1M ·
+/// inteligência 55" — preço/inteligência viram "—" quando o backend não publica.
+fn model_meta(m: &Value, ctx_len: u64, input: &[String], output: &[String]) -> String {
     let mut parts: Vec<String> = Vec::new();
     if ctx_len > 0 {
         parts.push(format!("ctx {ctx_len}"));
@@ -132,6 +162,19 @@ fn model_meta(ctx_len: u64, input: &[String], output: &[String]) -> String {
     if !output.is_empty() {
         parts.push(format!("saída: {}", output.join(",")));
     }
+    let (pin, pout) = price_per_1m(m);
+    let price = match (pin, pout) {
+        (Some(i), Some(o)) => format!("US$ {}/{} por 1M", brl2(i), brl2(o)),
+        (Some(i), None) => format!("US$ {}/— por 1M", brl2(i)),
+        (None, Some(o)) => format!("US$ —/{} por 1M", brl2(o)),
+        (None, None) => "preço —".to_string(),
+    };
+    parts.push(price);
+    parts.push(match intelligence(m) {
+        Some(v) if v.fract() == 0.0 => format!("inteligência {}", v as i64),
+        Some(v) => format!("inteligência {:.1}", v).replace('.', ","),
+        None => "inteligência —".to_string(),
+    });
     parts.join(" · ")
 }
 
@@ -176,7 +219,7 @@ fn model_option(m: &Value) -> Option<ModelOptionRow> {
         } else {
             name.into()
         },
-        meta: model_meta(ctx_len, &input, &output).into(),
+        meta: model_meta(m, ctx_len, &input, &output).into(),
     })
 }
 

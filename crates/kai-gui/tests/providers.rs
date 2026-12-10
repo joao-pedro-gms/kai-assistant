@@ -64,9 +64,11 @@ fn open() -> (H, Responder) {
             }
             "media.models" => Ok(json!({"provider": "openai", "count": 2, "models": [
                 {"id": "gpt-x", "name": "GPT X", "context_length": 128000,
-                 "input_modalities": ["text", "image"], "output_modalities": ["text"]},
+                 "input_modalities": ["text", "image"], "output_modalities": ["text"],
+                 "price_in_per_1m": 3.0, "price_out_per_1m": 15.0, "intelligence_index": 55},
                 {"id": "gpt-y", "name": "", "context_length": 0,
-                 "input_modalities": [], "output_modalities": []}
+                 "input_modalities": [], "output_modalities": [],
+                 "price_prompt": 0.000001}
             ]})),
             _ => daemon_with_session()(c),
         }
@@ -433,6 +435,17 @@ fn model_picker_lists_endpoint_models_with_meta_and_picks_one() {
     assert_eq!(first.label, "GPT X");
     assert!(first.meta.contains("128000"), "{}", first.meta);
     assert!(first.meta.contains("image"), "{}", first.meta);
+    // Fatores do modelo: preço por 1M (contrato novo) e inteligência.
+    assert!(
+        first.meta.contains("US$ 3,00/15,00 por 1M"),
+        "{}",
+        first.meta
+    );
+    assert!(first.meta.contains("inteligência 55"), "{}", first.meta);
+    // Sem o contrato novo: deriva de price_prompt (por token); inteligência "—".
+    let second = opts.row_data(1).unwrap();
+    assert!(second.meta.contains("US$ 1,00/— por 1M"), "{}", second.meta);
+    assert!(second.meta.contains("inteligência —"), "{}", second.meta);
     // Escolher grava no campo e fecha o seletor.
     press(&h.ui, "Usar modelo gpt-y");
     assert_eq!(st(&h).get_f_model(), "gpt-y");
