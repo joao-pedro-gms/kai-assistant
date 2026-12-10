@@ -513,6 +513,15 @@ impl Policy {
 
     /// Map a user approval with scope "always"/"session" into a remember tuple.
     pub fn remember_for(action: &ProposedAction, decision: &str) -> (String, String, String) {
+        if action.tool == "agent.spawn" {
+            // Nunca por prefixo da tarefa (texto natural casa quase tudo);
+            // o padrão lembrado é a própria ferramenta.
+            return (
+                "tool".to_string(),
+                "agent.spawn".to_string(),
+                decision.to_string(),
+            );
+        }
         (
             action.class.remember_kind().to_string(),
             action.remember_pattern(),
@@ -590,6 +599,19 @@ fn truncate(s: &str, n: usize) -> String {
 }
 
 fn remember_match<'a>(ctx: &'a PolicyContext, action: &ProposedAction) -> Option<&'a str> {
+    if action.tool == "agent.spawn" {
+        // Spawn nunca é auto-aprovado por memória em perfil autônomo, e em
+        // qualquer perfil só casa o padrão por ferramenta — jamais o
+        // prefixo da tarefa (regras "shell" antigas não se aplicam).
+        if matches!(ctx.profile, Profile::Job | Profile::Mcp) {
+            return None;
+        }
+        return ctx
+            .remembered
+            .iter()
+            .find(|(k, pattern, _)| k == "tool" && pattern == "agent.spawn")
+            .map(|(_, _, decision)| decision.as_str());
+    }
     let kind = action.class.remember_kind();
     ctx.remembered
         .iter()
@@ -759,5 +781,45 @@ mod tests {
         assert_eq!(Policy::classify(&a, &ctx()).verdict, Verdict::Ask);
         let job = ctx().with_profile(Profile::Job);
         assert_eq!(Policy::classify(&a, &job).verdict, Verdict::Deny);
+    }
+
+    #[test]
+    fn agent_spawn_is_remembered_by_tool_never_by_task_prefix() {
+        let a = ProposedAction::from_tool("agent.spawn", &json!({"task":"resuma o repo"})).unwrap();
+        assert_eq!(
+            Policy::remember_for(&a, "allow"),
+            ("tool".to_string(), "agent.spawn".to_string(), "allow".to_string())
+        );
+        // Padrão antigo por prefixo de tarefa não auto-aprova mais.
+        let legacy = ctx().with_remembered(vec![(
+            "shell".to_string(),
+            "resuma".to_string(),
+            "allow".to_string(),
+        )]);
+        assert_eq!(Policy::classify(&a, &legacy).verdict, Verdict::Ask);
+        // Padrão por ferramenta vale no interativo…
+        let by_tool = ctx().with_remembered(vec![(
+            "tool".to_string(),
+            "agent.spawn".to_string(),
+            "allow".to_string(),
+        )]);
+        assert_eq!(Policy::classify(&a, &by_tool).verdict, Verdict::Allow);
+        // …mas nunca auto-aprova em perfil autônomo.
+        let job = ctx()
+            .with_profile(Profile::Job)
+            .with_remembered(vec![(
+                "tool".to_string(),
+                "agent.spawn".to_string(),
+                "allow".to_string(),
+            )]);
+        assert_eq!(Policy::classify(&a, &job).verdict, Verdict::Deny);
+        let mcp = ctx()
+            .with_profile(Profile::Mcp)
+            .with_remembered(vec![(
+                "tool".to_string(),
+                "agent.spawn".to_string(),
+                "allow".to_string(),
+            )]);
+        assert_eq!(Policy::classify(&a, &mcp).verdict, Verdict::Deny);
     }
 }
