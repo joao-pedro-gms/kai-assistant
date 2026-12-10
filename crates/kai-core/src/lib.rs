@@ -111,6 +111,9 @@ pub struct TurnInput {
     pub tools: Vec<ToolSpec>,
     pub meta: RunMeta,
     pub policy: PolicyContext,
+    /// Rank of the current user turn: the highest turn id in `history` (the
+    /// prompt included). A compaction summary is valid up to this point.
+    pub turn_rank: i64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -120,6 +123,7 @@ pub struct TurnOutcome {
     pub usage: Usage,
     pub steps: usize,
     pub summary: Option<String>,
+    pub summary_cutoff: Option<i64>,
     pub error: Option<String>,
     pub cancelled: bool,
 }
@@ -161,12 +165,14 @@ pub fn run_turn(
                     "contexto compactado automaticamente".into(),
                 ));
                 outcome.summary = Some(s);
+                outcome.summary_cutoff = Some(input.turn_rank - keep as i64);
             }
             None => {
                 // Summarizer unavailable: keep the most recent messages rather
                 // than dying. History is data, not authority.
                 let keep = cfg.keep_after_compaction.max(2).min(messages.len());
                 messages = messages.split_off(messages.len() - keep);
+                outcome.summary_cutoff = Some(input.turn_rank - keep as i64);
                 host.emit(AgentEvent::Notice(
                     "resumo falhou; histórico antigo descartado".into(),
                 ));
@@ -176,6 +182,8 @@ pub fn run_turn(
 
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut spent: u64 = 0;
+    // What the user saw, kept if the run is cancelled mid-stream.
+    let mut live_text = String::new();
 
     // Routing is decided once per turn: the decision model is asked at most
     // once, and fallback within the chosen chain stays inside that chain.
@@ -209,7 +217,7 @@ pub fn run_turn(
     for step in 0..cfg.max_steps {
         if host.cancelled() {
             outcome.cancelled = true;
-            outcome.error = Some("run cancelada".into());
+            outcome.text = live_text.clone();
             return outcome;
         }
         host.emit(AgentEvent::StepStarted(step + 1));
@@ -256,6 +264,7 @@ pub fn run_turn(
                 StreamEvent::TextDelta(t) => {
                     emitted_here = true;
                     streamed_any = true;
+                    live_text.push_str(&t);
                     host.emit(AgentEvent::TextDelta(t));
                 }
                 StreamEvent::ThinkingDelta(t) => {
@@ -264,6 +273,11 @@ pub fn run_turn(
                 }
             });
             last_provider = target.provider.clone();
+            if host.cancelled() {
+                outcome.cancelled = true;
+                outcome.text = live_text.clone();
+                return outcome;
+            }
             match result {
                 Ok(c) => {
                     if let Some(next) = targets.get(idx + 1) {
@@ -297,6 +311,12 @@ pub fn run_turn(
         let completion = match completion {
             Some(c) => c,
             None => {
+                // A cancel requested while streaming is a decision, not a failure.
+                if host.cancelled() {
+                    outcome.cancelled = true;
+                    outcome.text = live_text.clone();
+                    return outcome;
+                }
                 // If tokens already went out, keep them: the user saw them.
                 let err = last_error
                     .map(|e| e.to_string())
@@ -337,6 +357,11 @@ pub fn run_turn(
                 output: outcome.usage.output + completion.usage.output,
             };
             outcome.steps = step + 1;
+            // The answer arrived after the request and before a cancel was seen:
+            // it is still the terminal outcome, distinct from a cancel.
+            if host.cancelled() {
+                outcome.cancelled = true;
+            }
             return outcome;
         }
 
@@ -528,7 +553,7 @@ mod tests {
     use kai_policy::PolicyContext;
     use kai_providers::{Completion, Provider, Registry, RouteTarget, StopReason};
     use serde_json::json;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
     struct Scripted {
@@ -644,6 +669,7 @@ mod tests {
             tools: vec![],
             meta: RunMeta::default(),
             policy: PolicyContext::interactive("/tmp/kai-ws", "/home/u"),
+            turn_rank: 0,
         }
     }
 
@@ -820,6 +846,114 @@ mod tests {
         let out = run_turn(&AgentConfig::default(), &reg, i, &mut host);
         assert!(out.error.is_some());
         assert_eq!(out.text, "");
+    }
+
+    struct CancellingHost {
+        flag: Arc<AtomicBool>,
+        events: Vec<String>,
+    }
+
+    impl TurnHost for CancellingHost {
+        fn emit(&mut self, event: AgentEvent) {
+            self.events.push(format!("{event:?}"));
+        }
+        fn approve(&mut self, _action: &ProposedAction, _reason: &str) -> Approval {
+            Approval::default()
+        }
+        fn execute(&mut self, _action: &ProposedAction) -> ToolOutput {
+            ToolOutput::ok("nunca")
+        }
+        fn cancelled(&self) -> bool {
+            self.flag.load(Ordering::SeqCst)
+        }
+    }
+
+    struct CancelsWhileStreaming {
+        flag: Arc<AtomicBool>,
+    }
+
+    impl Provider for CancelsWhileStreaming {
+        fn name(&self) -> &str {
+            "slow"
+        }
+        fn kind(&self) -> &'static str {
+            "slow"
+        }
+        fn chat(
+            &self,
+            _req: &ChatRequest,
+            on_event: &mut dyn FnMut(StreamEvent),
+        ) -> Result<Completion, ProviderError> {
+            on_event(StreamEvent::TextDelta("parcial".into()));
+            self.flag.store(true, Ordering::SeqCst);
+            Ok(Completion {
+                blocks: vec![Block::text("parcial")],
+                usage: Usage {
+                    input: 1,
+                    output: 1,
+                },
+                stop: StopReason::Stop,
+            })
+        }
+    }
+
+    #[test]
+    fn cancel_seen_after_streaming_is_terminal_not_an_error() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let p = Arc::new(CancelsWhileStreaming { flag: flag.clone() });
+        let mut reg = registry(vec![p]);
+        reg.router.default_chain = vec![RouteTarget {
+            provider: "slow".into(),
+            model: "m".into(),
+        }];
+        let mut host = CancellingHost {
+            flag,
+            events: vec![],
+        };
+        let out = run_turn(&AgentConfig::default(), &reg, input("oi"), &mut host);
+        assert!(
+            out.cancelled,
+            "cancel is a decision, not a provider failure"
+        );
+        assert!(out.error.is_none(), "{:?}", out.error);
+        assert_eq!(out.text, "parcial", "what the user saw is kept");
+    }
+
+    #[test]
+    fn compaction_reports_the_cutoff_the_next_run_needs() {
+        let p = Arc::new(Scripted {
+            name: "m".into(),
+            responses: Mutex::new(vec![
+                Completion {
+                    blocks: vec![Block::text("resumo")],
+                    usage: Usage::default(),
+                    stop: StopReason::Stop,
+                },
+                Completion {
+                    blocks: vec![Block::text("ok")],
+                    usage: Usage::default(),
+                    stop: StopReason::Stop,
+                },
+            ]),
+        });
+        let mut reg = registry(vec![p]);
+        reg.router.default_chain = vec![RouteTarget {
+            provider: "m".into(),
+            model: "m".into(),
+        }];
+        let cfg = AgentConfig {
+            compact_at_tokens: 1,
+            keep_after_compaction: 2,
+            ..AgentConfig::default()
+        };
+        let mut i = input("agora");
+        i.history = vec![Message::user("a"), Message::user("b")];
+        i.turn_rank = 10;
+        let mut host = Host::default();
+        let out = run_turn(&cfg, &reg, i, &mut host);
+        assert!(out.ok(), "{out:?}");
+        assert_eq!(out.summary.as_deref(), Some("resumo"));
+        assert_eq!(out.summary_cutoff, Some(8), "turn_rank minus kept messages");
     }
 
     #[test]

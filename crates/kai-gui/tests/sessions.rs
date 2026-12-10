@@ -103,7 +103,7 @@ fn open_goes_to_chat_with_that_session() {
     h.settle();
     let call = h.fake.last("session.get").unwrap();
     assert_eq!(call.params["session_id"], "s2");
-    assert_eq!(call.tag, "chat:loaded");
+    assert!(call.tag.starts_with("chat:loaded:"), "{}", call.tag);
     assert_eq!(h.ui.global::<AppState>().get_screen(), "chat");
 }
 
@@ -267,4 +267,73 @@ fn narrow_window_details_replace_list() {
     assert!(!exists(&h.ui, "Abrir conversa Relatório mensal"));
     press(&h.ui, "Fechar detalhes");
     assert!(exists(&h.ui, "Abrir conversa Relatório mensal"));
+}
+
+// --------------------------------------------------- UX04 (latência) / UX05 --
+
+fn by_id(c: &Call) -> Result<Value, String> {
+    Ok(match c.method.as_str() {
+        "session.get" => {
+            let id = c.params["session_id"].as_str().unwrap_or("s1");
+            let title = if id == "s2" {
+                "Relatório mensal"
+            } else {
+                "Planejamento"
+            };
+            json!({
+                "session": {"id": id, "title": title, "cwd": "/w", "profile": "interactive",
+                            "created_at": "", "updated_at": ""},
+                "turns": [{"role": "user", "content": format!("turno de {id}"), "created_at": ""}],
+                "pending_approvals": [], "recent_actions": []
+            })
+        }
+        _ => daemon(c)?,
+    })
+}
+
+#[test]
+fn late_detail_reply_does_not_replace_the_current_selection() {
+    let h = H::new();
+    h.fake.respond_with(by_id);
+    h.connect();
+    h.ctx.navigate("sessions");
+    h.settle();
+    // A→B imediato: as duas respostas chegam em ordem, mas só B vale.
+    press(&h.ui, "Detalhes de Planejamento");
+    press(&h.ui, "Detalhes de Relatório mensal");
+    h.settle();
+    let st = h.ui.global::<SessionsState>();
+    assert_eq!(st.get_selected_id(), "s2");
+    assert_eq!(st.get_detail_title(), "Relatório mensal");
+    assert_eq!(st.get_turns().row_count(), 1);
+    assert!(st.get_turns().row_data(0).unwrap().text.contains("s2"));
+}
+
+#[test]
+fn closing_details_invalidates_the_request_and_returns_focus_to_the_row() {
+    let h = H::new();
+    h.fake.respond_with(by_id);
+    h.connect();
+    h.ctx.navigate("sessions");
+    h.settle();
+    press(&h.ui, "Detalhes de Planejamento");
+    h.settle();
+    h.fake.clear();
+    press(&h.ui, "Fechar detalhes");
+    let st = h.ui.global::<SessionsState>();
+    assert_eq!(st.get_selected_id(), "");
+    assert_eq!(st.get_focus_row(), 0);
+    assert_eq!(st.get_focus_token(), 1);
+    // Resposta que chegou depois do fecho não reabre o painel.
+    h.reply(
+        "sessions:detail:1",
+        Ok(json!({
+            "session": {"id": "s1", "title": "Planejamento", "cwd": "/w", "profile": "interactive",
+                        "created_at": "", "updated_at": ""},
+            "turns": [], "pending_approvals": [], "recent_actions": []
+        })),
+    );
+    let st = h.ui.global::<SessionsState>();
+    assert_eq!(st.get_detail_title(), "");
+    assert!(!st.get_detail_loading());
 }

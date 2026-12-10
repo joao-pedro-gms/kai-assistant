@@ -2,6 +2,7 @@
 
 fn main() -> anyhow::Result<()> {
     let mut socket = kai_client::paths::socket_path();
+    let mut explicit_socket = false;
     let mut gallery_dir: Option<std::path::PathBuf> = None;
     let (mut themes, mut widths, mut screens) = (Vec::new(), Vec::new(), Vec::new());
     let list = |v: Option<String>| -> Vec<String> {
@@ -15,9 +16,11 @@ fn main() -> anyhow::Result<()> {
     while let Some(a) = args.next() {
         match a.as_str() {
             "--socket" => {
-                if let Some(p) = args.next() {
-                    socket = p.into();
-                }
+                socket = args
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("--socket exige caminho"))?
+                    .into();
+                explicit_socket = true;
             }
             // Ferramenta de desenvolvimento: capturas PNG da janela real.
             "--gallery" => gallery_dir = args.next().map(Into::into),
@@ -42,5 +45,5 @@ fn main() -> anyhow::Result<()> {
     }
     let gallery =
         gallery_dir.map(|d| kai_gui::gallery::Gallery::new(d, &themes, &widths, &screens));
-    kai_gui::run_app(socket, gallery)
+    kai_gui::run_app_with_socket(socket, explicit_socket, gallery)
 }

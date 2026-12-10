@@ -65,7 +65,10 @@ fn entering_lists_with_default_limit() {
     assert_eq!(r0.actor, "client:0");
     assert_eq!(r0.ts, "09/12 10:00");
     assert!(r0.summary.contains("/c/0.yaml"));
-    assert_eq!(st(&h).get_summary(), "5 registro(s)");
+    assert_eq!(
+        st(&h).get_summary(),
+        "5 registro(s) carregados (limite 200)"
+    );
     let kinds: Vec<String> = st(&h).get_kinds().iter().map(|s| s.to_string()).collect();
     assert_eq!(
         kinds,
@@ -114,7 +117,10 @@ fn text_filter_narrows_the_list() {
     let rows = st(&h).get_rows();
     assert_eq!(rows.row_count(), 1, "filtro sem diferenciar maiúsculas");
     assert_eq!(rows.row_data(0).unwrap().actor, "client:4");
-    assert_eq!(st(&h).get_summary(), "1 de 6 registro(s)");
+    assert_eq!(
+        st(&h).get_summary(),
+        "1 de 6 registro(s) carregados (limite 200)"
+    );
     // Filtra também o detalhe.
     type_into(&h.ui, "Filtrar por texto", "chave5");
     assert_eq!(st(&h).get_rows().row_count(), 1);
@@ -172,13 +178,16 @@ fn selecting_a_record_shows_its_detail() {
     h.connect();
     open(&h);
     assert!(!exists(&h.ui, "Detalhe em JSON"));
-    press(&h.ui, "Abrir registro 3: secret.set");
+    press(
+        &h.ui,
+        "Abrir registro 3, tipo secret.set, 09/12 10:02: {\"name\":\"chave2\"}",
+    );
     assert_eq!(st(&h).get_selected(), 2);
     let d = st(&h).get_detail();
     assert!(d.contains("\"decision\": \"secret.set\""));
     assert!(d.contains("\"name\": \"chave2\""));
     assert!(exists(&h.ui, "Detalhe em JSON"));
-    press(&h.ui, "Fechar detalhe");
+    press(&h.ui, "Fechar detalhe (Esc)");
     assert_eq!(st(&h).get_selected(), -1);
     assert_eq!(st(&h).get_detail(), "");
 }
@@ -195,4 +204,58 @@ fn list_error_is_shown() {
     assert!(st(&h).get_error().contains("banco travado"));
     assert!(!st(&h).get_loading());
     assert!(h.played().contains(&Sfx::Error));
+}
+
+#[test]
+fn selected_record_is_announced_to_accessibility() {
+    let h = H::new();
+    h.fake.respond_with(daemon(3));
+    h.connect();
+    open(&h);
+    press(
+        &h.ui,
+        "Abrir registro 3, tipo secret.set, 09/12 10:02: {\"name\":\"chave2\"}",
+    );
+    assert_eq!(st(&h).get_selected(), 2);
+    assert!(exists(&h.ui, "Detalhe em JSON"));
+    let label =
+        "Selecionado. Abrir registro 3, tipo secret.set, 09/12 10:02: {\"name\":\"chave2\"}";
+    let item = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&h.ui, label)
+        .next()
+        .unwrap_or_else(|| panic!("rótulo anuncia seleção: {label}"));
+    assert_eq!(item.accessible_item_selected(), Some(true));
+    press(&h.ui, "Fechar detalhe (Esc)");
+    assert_eq!(st(&h).get_selected(), -1);
+}
+
+#[test]
+fn summary_states_the_loaded_recap() {
+    let h = H::new();
+    h.fake.respond_with(daemon(120));
+    h.connect();
+    open(&h);
+    assert!(
+        st(&h).get_summary().contains("limite 200"),
+        "{}",
+        st(&h).get_summary()
+    );
+    type_into(&h.ui, "Filtrar por texto", "client:4");
+    assert!(st(&h).get_summary().contains("de 120"));
+}
+
+#[test]
+fn a_read_failure_does_not_look_like_an_empty_audit() {
+    let h = H::new();
+    h.fake.respond_with(daemon(3));
+    h.connect();
+    open(&h);
+    h.fake.respond_with(|c| match c.method.as_str() {
+        "audit.list" => Err("disco indisponível".into()),
+        _ => daemon(3)(c),
+    });
+    press(&h.ui, "Atualizar");
+    h.settle();
+    assert_eq!(st(&h).get_rows().row_count(), 0);
+    assert!(st(&h).get_error().contains("disco indisponível"));
+    assert!(!exists(&h.ui, "Nenhum registro"));
 }

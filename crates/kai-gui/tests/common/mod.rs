@@ -6,6 +6,7 @@ use slint::ComponentHandle;
 
 thread_local! {
     static READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static NEXT_SEQ: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
 }
 
 /// Inicia o backend de testes do Slint uma vez por thread.
@@ -98,15 +99,28 @@ impl H {
         self.settle();
     }
 
+    /// Evento ao vivo; `seq` cresce como no daemon, para a deduplicação funcionar.
     pub fn event(&self, session: &str, kind: &str, payload: Value) {
+        let seq = NEXT_SEQ.with(|s| {
+            s.set(s.get() + 1);
+            s.get()
+        });
         self.ctx
             .handle(Inbound::Event(kai_protocol::EventEnvelope::new(
-                1,
+                seq,
                 session,
                 kind,
                 payload,
                 "2026-12-09T10:00:00Z",
             )));
+    }
+
+    /// Resposta pronta do daemon, para simular atraso/ordem fora do normal.
+    pub fn reply(&self, tag: &str, result: Result<Value, String>) {
+        self.ctx.handle(Inbound::Reply {
+            tag: tag.to_string(),
+            result,
+        });
     }
 
     pub fn played(&self) -> Vec<Sfx> {

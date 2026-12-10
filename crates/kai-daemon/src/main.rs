@@ -70,20 +70,34 @@ fn main() -> Result<()> {
                 eprintln!("[kai] job '{}' disparando", job.name);
                 match run::spawn_run(
                     app.clone(),
-                    job.session_id.clone(),
-                    job.prompt.clone(),
-                    Profile::Job,
-                    format!("job:{}", job.name),
-                    vec![],
+                    run::RunRequest {
+                        session_id: job.session_id.clone(),
+                        prompt: job.prompt.clone(),
+                        profile: Profile::Job,
+                        provenance: format!("job:{}", job.name),
+                        attachments: vec![],
+                        local_only: false,
+                        request_id: None,
+                        job_id: Some(job.id.clone()),
+                        controller: None,
+                    },
                 ) {
-                    Ok(rid) => {
+                    Ok(accepted) => {
                         app.emit(
                             &job.session_id,
                             "job.ran",
-                            serde_json::json!({"job": job.name, "run_id": rid}),
+                            serde_json::json!({"job": job.name, "run_id": accepted.run_id}),
                         );
                     }
-                    Err(e) => eprintln!("[kai] job '{}' não rodou: {e}", job.name),
+                    Err(e) => {
+                        // A refused attempt is recorded, never shown as a run.
+                        let _ = app
+                            .store
+                            .lock()
+                            .unwrap()
+                            .job_start_failed(&job.id, &e.to_string());
+                        eprintln!("[kai] job '{}' não rodou: {e}", job.name);
+                    }
                 }
             }
         });

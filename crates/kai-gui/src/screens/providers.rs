@@ -83,6 +83,19 @@ fn update_row(ctx: &Ctx, name: &str, f: impl Fn(&mut ProviderRow)) {
     }
 }
 
+/// Altera a linha cujo segredo tem este nome (a linha é do provedor).
+fn update_secret_row(ctx: &Ctx, secret: &str, f: impl Fn(&mut ProviderRow)) {
+    let model = ctx.ui().global::<ProvidersState>().get_items();
+    for i in 0..model.row_count() {
+        if let Some(mut r) = model.row_data(i) {
+            if r.secret_name.as_str() == secret {
+                f(&mut r);
+                model.set_row_data(i, r);
+            }
+        }
+    }
+}
+
 /// Mesmo contrato do daemon: `[a-z0-9._-]{1,64}`.
 fn valid_secret_name(name: &str) -> bool {
     !name.is_empty()
@@ -124,6 +137,7 @@ fn row_from(v: &Value) -> ProviderRow {
         test: SharedString::new(),
         test_level: SharedString::new(),
         confirm_remove: false,
+        busy: SharedString::new(),
     }
 }
 
@@ -311,6 +325,13 @@ fn set_confirm(ctx: &Ctx, name: &str, on: bool) {
 }
 
 fn remove(ctx: &Ctx, name: &str) {
+    let busy = rows(ctx)
+        .into_iter()
+        .any(|r| r.name == name && r.busy == "removendo");
+    if busy {
+        return;
+    }
+    update_row(ctx, name, |r| r.busy = "removendo".into());
     set_confirm(ctx, name, false);
     ctx.call(
         &format!("providers:remove:{name}"),
@@ -330,6 +351,13 @@ fn set_key(ctx: &Ctx, name: &str, value: SharedString) {
         st.set_error("Digite a chave antes de salvar.".into());
         return;
     }
+    if rows(ctx)
+        .iter()
+        .any(|r| r.secret_name == name && r.busy == "chave")
+    {
+        return;
+    }
+    update_secret_row(ctx, name, |r| r.busy = "chave".into());
     st.set_error("".into());
     // O valor só existe nesta chamada; o controlador não o guarda.
     ctx.call(
@@ -343,6 +371,13 @@ fn delete_key(ctx: &Ctx, name: &str) {
     if !valid_secret_name(name) {
         return;
     }
+    if rows(ctx)
+        .iter()
+        .any(|r| r.secret_name == name && r.busy == "chave")
+    {
+        return;
+    }
+    update_secret_row(ctx, name, |r| r.busy = "chave".into());
     ctx.call(
         &format!("providers:secret_delete:{name}"),
         methods::SECRET_DELETE,
@@ -431,11 +466,13 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
             on_enter(ctx);
         }
         ("secret_set", Ok(v)) => {
+            update_secret_row(ctx, item, |r| r.busy = SharedString::new());
             show_outcome(ctx, &v);
             ctx.toast("success", format!("Chave {item} salva no chaveiro."));
             query_secrets(ctx);
         }
         ("secret_delete", Ok(v)) => {
+            update_secret_row(ctx, item, |r| r.busy = SharedString::new());
             show_outcome(ctx, &v);
             ctx.toast("info", format!("Chave {item} apagada do chaveiro."));
             query_secrets(ctx);
@@ -464,6 +501,18 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
             });
             ctx.play(Sfx::Error);
         }
+        ("secret_set" | "secret_delete" | "remove", Err(e)) => {
+            update_secret_row(ctx, item, |r| r.busy = SharedString::new());
+            let what = match action {
+                "remove" => "remover o provedor",
+                "secret_set" => "salvar a chave",
+                _ => "apagar a chave",
+            };
+            st.set_error(
+                format!("Não foi possível {what} de “{item}”: {e}. Tente de novo.").into(),
+            );
+            ctx.play(Sfx::Error);
+        }
         ("config" | "presets", Err(e)) => {
             st.set_loading(false);
             st.set_error(format!("Não foi possível carregar: {e}").into());
@@ -478,12 +527,7 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
             st.set_error(format!("Não foi possível consultar o chaveiro: {e}").into());
         }
         (_, Err(e)) => {
-            let what = match action {
-                "remove" => "remover o provedor",
-                "secret_set" => "salvar a chave",
-                "secret_delete" => "apagar a chave",
-                _ => "concluir",
-            };
+            let what = "concluir";
             st.set_error(format!("Não foi possível {what}: {e}").into());
             ctx.play(Sfx::Error);
         }

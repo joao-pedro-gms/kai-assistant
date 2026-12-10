@@ -41,6 +41,7 @@ pub fn on_enter(ctx: &Ctx) {
     let ui = ctx.ui();
     let st = ui.global::<TokensState>();
     st.set_loading(true);
+    st.set_stats_ready(false);
     st.set_error("".into());
     ctx.call("tokens:stats", methods::TOKENS_STATS, json!({}));
     ctx.call("tokens:config", methods::CONFIG_GET, json!({}));
@@ -51,6 +52,7 @@ fn num(v: &Value) -> u64 {
 }
 
 fn show_stats(ctx: &Ctx, v: &Value) {
+    ctx.ui().global::<TokensState>().set_stats_ready(true);
     let ui = ctx.ui();
     let st = ui.global::<TokensState>();
     st.set_ponytail(v["ponytail"].as_str().unwrap_or("—").into());
@@ -153,12 +155,16 @@ fn show_stats(ctx: &Ctx, v: &Value) {
 fn retrieve(ctx: &Ctx) {
     let ui = ctx.ui();
     let st = ui.global::<TokensState>();
+    if st.get_retrieving() {
+        return;
+    }
     let id = st.get_retrieve_id().trim().to_string();
     if id.is_empty() {
         st.set_retrieve_error("Informe o ID do original.".into());
         return;
     }
     st.set_retrieve_error("".into());
+    st.set_retrieving(true);
     ctx.call(
         "tokens:retrieved",
         methods::TOKENS_RETRIEVE,
@@ -169,7 +175,18 @@ fn retrieve(ctx: &Ctx) {
 fn install(ctx: &Ctx, what: &str) {
     let ui = ctx.ui();
     let st = ui.global::<TokensState>();
+    if st.get_installing() {
+        return;
+    }
     st.set_installing(true);
+    st.set_install_target(
+        if what == "headroom" {
+            "headroom externo (venv Python)"
+        } else {
+            "skill ponytail"
+        }
+        .into(),
+    );
     st.set_install_note("".into());
     st.set_install_error("".into());
     if what == "headroom" {
@@ -286,6 +303,7 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
             load_opt(ctx, &opt);
         }
         ("retrieved", Ok(v)) => {
+            st.set_retrieving(false);
             st.set_r_meta(
                 format!(
                     "{} · {} · {}",
@@ -299,12 +317,14 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
             st.set_retrieved(true);
         }
         ("retrieved", Err(e)) => {
+            st.set_retrieving(false);
             st.set_retrieved(false);
             st.set_retrieve_error(format!("Não foi possível recuperar: {e}").into());
             ctx.play(Sfx::Error);
         }
         ("installed_headroom", Ok(v)) => {
             st.set_installing(false);
+            st.set_install_target("".into());
             st.set_install_note(
                 format!(
                     "Headroom instalado em {}. Use o modo external para ativá-lo.",
@@ -316,6 +336,7 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
         }
         ("installed_ponytail", Ok(v)) => {
             st.set_installing(false);
+            st.set_install_target("".into());
             st.set_install_note(
                 format!(
                     "Skill ponytail gravada em {} ({} skills carregadas).",
@@ -328,6 +349,7 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
         }
         ("installed_headroom" | "installed_ponytail", Err(e)) => {
             st.set_installing(false);
+            st.set_install_target("".into());
             st.set_install_error(format!("A instalação falhou: {e}").into());
             ctx.play(Sfx::Error);
         }
@@ -363,6 +385,8 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
         }
         (_, Err(e)) => {
             st.set_loading(false);
+            st.set_retrieving(false);
+            st.set_installing(false);
             st.set_error(format!("Não foi possível carregar: {e}").into());
             ctx.play(Sfx::Error);
         }

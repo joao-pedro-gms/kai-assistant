@@ -80,10 +80,13 @@ impl OpenAiCompat {
     }
 
     pub fn agent(&self) -> ureq::Agent {
-        ureq::AgentBuilder::new()
+        let builder = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(15))
-            .timeout_read(Duration::from_secs(300))
-            .build()
+            .timeout_read(Duration::from_secs(300));
+        if self.is_local() {
+            return builder.redirects(0).try_proxy_from_env(false).build();
+        }
+        builder.build()
     }
 
     fn with_routing(&self, body: &mut Value) {
@@ -162,6 +165,17 @@ impl Provider for OpenAiCompat {
 
     fn kind(&self) -> &'static str {
         "openai-compatible"
+    }
+
+    fn is_local(&self) -> bool {
+        ureq::post(&self.endpoint()).request_url().is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url
+                    .host()
+                    .trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        })
     }
 
     fn chat(

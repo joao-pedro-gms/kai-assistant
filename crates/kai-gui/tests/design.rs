@@ -137,7 +137,114 @@ fn audit_hides_pagination_when_there_is_a_single_page() {
     assert!(!exists(&h.ui, "Página anterior"));
 }
 
-// -------------------------------------------------------------- conversa --
+// ------------------------------------------------------------ foco e avisos --
+
+#[test]
+fn focus_ring_is_distinguishable_over_card_and_primary_fill() {
+    let h = H::new();
+    let t = h.ui.global::<Theme>();
+    let mut errs = Vec::new();
+    for dark in [true, false] {
+        t.set_dark(dark);
+        let card = over(t.get_glass(), t.get_bg_1());
+        for (name, fg, bg) in [
+            ("anel externo", t.get_focus_outer(), card),
+            (
+                "anel sobre preenchimento",
+                t.get_focus_inner(),
+                t.get_accent(),
+            ),
+            (
+                "par externo/interno",
+                t.get_focus_inner(),
+                t.get_focus_outer(),
+            ),
+        ] {
+            let r = ratio(fg, bg);
+            if r < 3.0 {
+                errs.push(format!("dark={dark} {name}: {r:.2}"));
+            }
+        }
+    }
+    assert!(errs.is_empty(), "\n{}", errs.join("\n"));
+}
+
+#[test]
+fn error_notice_keeps_its_place_instead_of_covering_the_screen() {
+    let h = H::new();
+    h.fake.respond_with(populated_daemon());
+    h.connect();
+    h.ctx.navigate("sessions");
+    h.settle();
+    let before = ElementHandle::find_by_accessible_label(&h.ui, "Criar sessão")
+        .next()
+        .expect("botão da tela")
+        .absolute_position()
+        .y;
+    h.ctx.toast(
+        "error",
+        "Não foi possível salvar as preferências porque o diretório de configuração está sem permissão de escrita. \
+         Verifique o caminho indicado e use Salvar novamente; as escolhas desta sessão continuam valendo.",
+    );
+    let banner = ElementHandle::find_by_accessible_label(&h.ui, "Dispensar aviso")
+        .next()
+        .expect("aviso visível");
+    let after = ElementHandle::find_by_accessible_label(&h.ui, "Criar sessão")
+        .next()
+        .expect("botão da tela")
+        .absolute_position()
+        .y;
+    assert!(
+        after > before,
+        "o aviso deve ocupar lugar próprio: {before} → {after}"
+    );
+    assert!(
+        banner.size().height > 0.0 && banner.absolute_position().y + banner.size().height <= after,
+        "o aviso não pode se sobrepor ao conteúdo"
+    );
+}
+
+#[test]
+fn standard_widgets_palette_follows_a_live_theme_change() {
+    let h = H::new();
+    for theme in ["light", "dark", "light"] {
+        h.ctx.prefs.borrow_mut().theme = theme.into();
+        h.ctx.apply_prefs();
+        assert!(
+            h.ui.get_palette_follows_theme(),
+            "paleta dos widgets padrão ficou no tema anterior ({theme})"
+        );
+    }
+}
+
+#[test]
+fn prefs_failure_offers_retry_without_leaving_the_screen() {
+    let h = H::new();
+    h.ui.global::<AppState>()
+        .set_prefs_error("Preferências válidas nesta sessão; não foi possível salvá-las.".into());
+    assert!(exists(&h.ui, "Salvar novamente"));
+    common::press(&h.ui, "Salvar novamente");
+    assert_eq!(
+        h.ui.global::<AppState>().get_prefs_error(),
+        "",
+        "tentar de novo limpa o aviso quando o salvamento passa"
+    );
+}
+
+#[test]
+fn error_persists_with_the_next_action_and_success_is_transient() {
+    let h = H::new();
+    h.ctx.toast("error", "falhou ao salvar");
+    let app = h.ui.global::<AppState>();
+    assert_eq!(app.get_persistent_notice(), "falhou ao salvar");
+    h.ctx.toast("success", "salvo");
+    assert_eq!(
+        app.get_persistent_notice(),
+        "falhou ao salvar",
+        "um sucesso não apaga o aviso crítico"
+    );
+    assert_eq!(app.get_toast(), "salvo");
+}
 
 #[test]
 fn take_control_only_shows_when_someone_holds_the_session() {

@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 /// Passos (espelham `OnboardingState.step`).
 const DAEMON: i32 = 0;
@@ -24,6 +25,7 @@ const REPLY: i32 = 4;
 const DONE: i32 = 5;
 
 const FIRST_PROMPT: &str = "Olá! Responda em uma frase curta, em português: você está funcionando?";
+const DEMO_TITLE: &str = "Demonstração do onboarding";
 
 #[derive(Default)]
 struct Model {
@@ -34,6 +36,10 @@ struct Model {
     waiting: bool,
     /// Sessão usada pela mensagem de teste do onboarding.
     session_id: Option<String>,
+    run_id: Option<String>,
+    early_terminal: Vec<EventEnvelope>,
+    generation: u64,
+    attempt: u64,
 }
 
 thread_local! {
@@ -70,6 +76,15 @@ pub fn wire(ctx: &Rc<Ctx>) {
     st.on_test(move || with(&w, test));
     let w = ctx.weak();
     st.on_send_first(move || with(&w, send_first));
+    let w = ctx.weak();
+    st.on_cancel_first(move || with(&w, cancel_first));
+    st.set_demo_prompt(FIRST_PROMPT.into());
+    st.set_demo_title(DEMO_TITLE.into());
+}
+
+fn call(ctx: &Ctx, action: &str, method: &str, params: Value) {
+    let generation = model(|m| m.generation);
+    ctx.call(&format!("onboarding:{action}:{generation}"), method, params);
 }
 
 fn ob(ctx: &Ctx) -> crate::ui::AppWindow {
@@ -79,8 +94,11 @@ fn ob(ctx: &Ctx) -> crate::ui::AppWindow {
 /// Abre o assistente do começo (primeira execução ou "Refazer o onboarding").
 pub fn open(ctx: &Ctx) {
     model(|m| {
-        m.waiting = false;
-        m.session_id = None;
+        let generation = m.generation.wrapping_add(1);
+        *m = Model {
+            generation,
+            ..Model::default()
+        };
     });
     let ui = ob(ctx);
     let s = ui.global::<OnboardingState>();
@@ -94,6 +112,7 @@ pub fn open(ctx: &Ctx) {
     s.set_test_ok(false);
     s.set_test_detail("".into());
     s.set_reply("".into());
+    s.set_can_cancel(false);
     ui.global::<AppState>().set_onboarding_open(true);
 }
 
@@ -105,8 +124,11 @@ fn is_open(ctx: &Ctx) -> bool {
 /// Nos dois casos não reabre sozinho; dá para refazer nas Configurações.
 fn close(ctx: &Ctx, finished: bool) {
     model(|m| {
+        m.generation = m.generation.wrapping_add(1);
         m.waiting = false;
         m.session_id = None;
+        m.run_id = None;
+        m.early_terminal.clear();
     });
     let ui = ob(ctx);
     ui.global::<OnboardingState>().set_key("".into());
@@ -116,27 +138,47 @@ fn close(ctx: &Ctx, finished: bool) {
     if finished {
         ctx.navigate("chat");
     }
+    ui.global::<OnboardingState>().invoke_closed(finished);
 }
 
 pub fn on_connected(ctx: &Ctx) {
-    if ctx.prefs.borrow().onboarding_done || is_open(ctx) {
+    if is_open(ctx) {
+        recover_demo(ctx);
         return;
     }
-    ctx.call("onboarding:check", methods::CONFIG_GET, json!({}));
+    if ctx.prefs.borrow().onboarding_done {
+        return;
+    }
+    call(ctx, "check", methods::CONFIG_GET, json!({}));
+}
+
+pub fn on_disconnected(ctx: &Ctx) {
+    if is_open(ctx) {
+        if model(|m| m.waiting) {
+            let ui = ob(ctx);
+            let s = ui.global::<OnboardingState>();
+            s.set_can_cancel(false);
+            s.set_info("Conexão perdida. A resposta será verificada na reconexão.".into());
+        }
+    } else if !ctx.prefs.borrow().onboarding_done {
+        open(ctx);
+    }
 }
 
 /// Abre só se a resposta for legível e não houver provedor além do `mock`
 /// (o daemon sempre tem ao menos um provedor; o padrão é o `mock`).
 fn needs_onboarding(cfg: &Value) -> bool {
     match cfg["providers"].as_array() {
-        Some(list) => list.iter().all(|p| p["kind"].as_str() == Some("mock")),
+        // Lista vazia é resposta ilegível, não "só o mock": `all` vazio abriria
+        // o assistente em qualquer config.get incompleto.
+        Some(list) => !list.is_empty() && list.iter().all(|p| p["kind"].as_str() == Some("mock")),
         None => false,
     }
 }
 
 fn fetch(ctx: &Ctx) {
-    ctx.call("onboarding:presets", methods::PROVIDER_PRESETS, json!({}));
-    ctx.call("onboarding:config", methods::CONFIG_GET, json!({}));
+    call(ctx, "presets", methods::PROVIDER_PRESETS, json!({}));
+    call(ctx, "config", methods::CONFIG_GET, json!({}));
 }
 
 // ------------------------------------------------------------------ passos --
@@ -243,8 +285,9 @@ fn save_key(ctx: &Ctx) {
     }
     s.set_error("".into());
     s.set_busy(true);
-    ctx.call(
-        "onboarding:secret",
+    call(
+        ctx,
+        "secret",
         methods::SECRET_SET,
         json!({"name": name, "value": value.as_str()}),
     );
@@ -268,8 +311,9 @@ fn upsert(ctx: &Ctx) {
     }
     s.set_error("".into());
     s.set_busy(true);
-    ctx.call(
-        "onboarding:upsert",
+    call(
+        ctx,
+        "upsert",
         methods::CONFIG_PROVIDER_UPSERT,
         json!({"provider": provider}),
     );
@@ -317,8 +361,9 @@ fn after_upsert(ctx: &Ctx) {
     let provider = s.get_chosen().to_string();
     let model_id = s.get_model().trim().to_string();
     match default_route(&provider, &model_id) {
-        Some(routing) => ctx.call(
-            "onboarding:route",
+        Some(routing) => call(
+            ctx,
+            "route",
             methods::CONFIG_SECTION_SET,
             json!({"section": "routing", "value": routing}),
         ),
@@ -339,8 +384,9 @@ fn test(ctx: &Ctx) {
     s.set_test_ok(false);
     s.set_busy(true);
     s.set_info("Testando a conexão…".into());
-    ctx.call(
-        "onboarding:test",
+    call(
+        ctx,
+        "test",
         methods::PROVIDER_TEST,
         json!({"name": s.get_chosen().as_str()}),
     );
@@ -349,37 +395,75 @@ fn test(ctx: &Ctx) {
 fn send_first(ctx: &Ctx) {
     let ui = ob(ctx);
     let s = ui.global::<OnboardingState>();
-    if s.get_busy() {
+    if s.get_busy() || !ctx.connected.get() || s.get_step() != REPLY {
         return;
     }
-    if ctx.chat.borrow().busy {
-        s.set_error("A conversa atual ainda está respondendo; aguarde e tente de novo.".into());
-        return;
-    }
-    let sid = ctx.chat.borrow().session.as_ref().map(|x| x.id.clone());
-    model(|m| {
+    let attempt = model(|m| {
         m.waiting = true;
-        m.session_id = sid.clone();
+        m.session_id = None;
+        m.run_id = None;
+        m.early_terminal.clear();
+        m.attempt = m.attempt.wrapping_add(1);
+        (m.generation, m.attempt)
     });
     s.set_error("".into());
     s.set_busy(true);
-    s.set_info("Aguardando a resposta do modelo…".into());
-    match sid {
-        Some(sid) => {
-            ctx.call(
-                "onboarding:send",
-                methods::SESSION_SEND,
-                json!({"session_id": sid, "prompt": FIRST_PROMPT}),
-            );
-            ctx.play(Sfx::Send);
+    s.set_info("Criando a conversa de demonstração…".into());
+    demo_call(
+        ctx,
+        "create",
+        methods::SESSION_CREATE,
+        json!({"title": DEMO_TITLE}),
+    );
+    let weak = ctx.weak();
+    slint::Timer::single_shot(Duration::from_secs(90), move || {
+        with(&weak, |c| {
+            if model(|m| m.waiting && (m.generation, m.attempt) == attempt) {
+                if c.connected.get() && model(|m| m.session_id.is_some()) {
+                    recover_demo(c);
+                } else {
+                    fail_demo(
+                        c,
+                        "Tempo esgotado. Uma nova tentativa usará outra conversa de demonstração.",
+                    );
+                }
+            }
+        });
+    });
+}
+
+fn demo_call(ctx: &Ctx, action: &str, method: &str, params: Value) {
+    let attempt = model(|m| m.attempt);
+    call(ctx, &format!("{action}:{attempt}"), method, params);
+}
+
+fn recover_demo(ctx: &Ctx) {
+    if let Some(sid) = model(|m| m.waiting.then(|| m.session_id.clone()).flatten()) {
+        demo_call(
+            ctx,
+            "recover",
+            methods::SESSION_GET,
+            json!({"session_id": sid, "after_event": 0}),
+        );
+    }
+}
+
+fn cancel_first(ctx: &Ctx) {
+    let scope = model(|m| Some((m.session_id.clone()?, m.run_id.clone()?)));
+    if let Some((sid, run)) = scope.filter(|_| ctx.connected.get()) {
+        let ui = ob(ctx);
+        let s = ui.global::<OnboardingState>();
+        if !s.get_can_cancel() {
+            return;
         }
-        None => {
-            ctx.call(
-                "onboarding:create",
-                methods::SESSION_CREATE,
-                json!({"title": crate::fmt::short(FIRST_PROMPT, 48)}),
-            );
-        }
+        s.set_can_cancel(false);
+        s.set_info("Cancelamento solicitado…".into());
+        demo_call(
+            ctx,
+            "cancel",
+            methods::SESSION_CANCEL,
+            json!({"session_id": sid, "run_id": run}),
+        );
     }
 }
 
@@ -394,14 +478,44 @@ fn fail(ctx: &Ctx, what: &str, e: &str) {
     ctx.play(Sfx::Error);
 }
 
+fn fail_demo(ctx: &Ctx, message: &str) {
+    model(|m| {
+        m.waiting = false;
+        m.early_terminal.clear();
+    });
+    let ui = ob(ctx);
+    let s = ui.global::<OnboardingState>();
+    s.set_busy(false);
+    s.set_can_cancel(false);
+    s.set_info("".into());
+    s.set_error(message.into());
+}
+
 pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
+    let Some((action, generation)) = action.rsplit_once(':') else {
+        return;
+    };
+    if generation.parse::<u64>().ok() != Some(model(|m| m.generation)) {
+        return;
+    }
+    if action != "check" && !is_open(ctx) {
+        return;
+    }
+    let action = if let Some((action, attempt)) = action.split_once(':') {
+        if !model(|m| m.waiting && attempt.parse::<u64>().ok() == Some(m.attempt)) {
+            return;
+        }
+        action
+    } else {
+        action
+    };
     let ui = ob(ctx);
     let s = ui.global::<OnboardingState>();
     match (action, result) {
         ("check", Ok(v)) => {
-            if needs_onboarding(&v) && !ctx.prefs.borrow().onboarding_done {
-                model(|m| m.config = v);
+            if needs_onboarding(&v) && !ctx.prefs.borrow().onboarding_done && !is_open(ctx) {
                 open(ctx);
+                model(|m| m.config = v);
             }
         }
         ("check", Err(_)) => {}
@@ -474,10 +588,12 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
                 fail(ctx, "criar a sessão", "resposta inválida do daemon");
                 return;
             }
-            super::chat::on_reply(ctx, "created", Ok(v));
             model(|m| m.session_id = Some(sid.clone()));
-            ctx.call(
-                "onboarding:send",
+            super::chat::reload_sessions(ctx);
+            s.set_info("Aguardando a resposta do modelo…".into());
+            demo_call(
+                ctx,
+                "send",
                 methods::SESSION_SEND,
                 json!({"session_id": sid, "prompt": FIRST_PROMPT}),
             );
@@ -492,16 +608,55 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
         }
         ("send", Ok(v)) => {
             if let Some(r) = v["run_id"].as_str() {
-                ctx.chat.borrow_mut().run_id = Some(r.to_string());
+                let terminal = model(|m| {
+                    m.run_id = Some(r.to_string());
+                    std::mem::take(&mut m.early_terminal)
+                        .into_iter()
+                        .find(|event| event.payload["run_id"].as_str() == Some(r))
+                });
+                s.set_can_cancel(ctx.connected.get());
+                if let Some(event) = terminal {
+                    on_event(ctx, &event);
+                }
+            } else {
+                fail_demo(ctx, "O daemon não identificou a execução. Confira a conversa de demonstração antes de tentar novamente.");
             }
         }
         ("send", Err(e)) => {
-            model(|m| {
-                m.waiting = false;
-                m.session_id = None;
-            });
-            fail(ctx, "enviar a primeira mensagem", &e);
+            fail_demo(
+                ctx,
+                &format!("Não foi possível confirmar a mensagem de teste: {e}"),
+            );
+            ctx.play(Sfx::Error);
         }
+        ("cancel", Ok(_)) => {}
+        ("cancel", Err(e)) => {
+            s.set_error(format!("Não foi possível confirmar o cancelamento: {e}").into());
+            recover_demo(ctx);
+        }
+        ("recover", Ok(v)) => {
+            let events: Vec<EventEnvelope> =
+                serde_json::from_value(v["events"].clone()).unwrap_or_default();
+            for event in events {
+                on_event(ctx, &event);
+            }
+            if model(|m| m.waiting) {
+                let run = model(|m| m.run_id.clone());
+                if run
+                    .as_deref()
+                    .is_some_and(|id| v["run"]["run_id"].as_str() == Some(id))
+                {
+                    s.set_can_cancel(v["run"]["status"] != "cancelling");
+                    s.set_info("A execução continua. Aguarde ou solicite o cancelamento.".into());
+                } else {
+                    fail_demo(ctx, "Não foi possível confirmar o resultado. Confira a conversa de demonstração ou faça um novo teste.");
+                }
+            }
+        }
+        ("recover", Err(e)) => fail_demo(
+            ctx,
+            &format!("Não foi possível verificar a demonstração: {e}"),
+        ),
         _ => {}
     }
 }
@@ -509,45 +664,59 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
 // ------------------------------------------------------------------- events --
 
 pub fn on_event(ctx: &Ctx, ev: &EventEnvelope) {
-    if !model(|m| m.waiting) {
+    if !is_open(ctx)
+        || !matches!(
+            ev.kind.as_str(),
+            "run.finished" | "run.cancelled" | "run.error"
+        )
+    {
         return;
     }
-    let expected = model(|m| m.session_id.clone())
-        .or_else(|| ctx.chat.borrow().session.as_ref().map(|s| s.id.clone()));
-    if expected.is_some_and(|id| id != ev.session_id) {
+    let Some(run) = ev.payload["run_id"].as_str() else {
+        return;
+    };
+    if !model(|m| {
+        if !m.waiting || m.session_id.as_deref() != Some(ev.session_id.as_str()) {
+            return false;
+        }
+        if m.run_id.is_none() && m.early_terminal.len() < 16 {
+            m.early_terminal.push(ev.clone());
+        }
+        m.run_id.as_deref() == Some(run)
+    }) {
         return;
     }
     let ui = ob(ctx);
     let s = ui.global::<OnboardingState>();
     match ev.kind.as_str() {
-        "run.finished" => {
+        "run.finished" if ev.payload["status"] != "cancelled" => {
             model(|m| {
                 m.waiting = false;
                 m.session_id = None;
             });
-            let mut text = ev.payload["text"].as_str().unwrap_or("").to_string();
-            if text.is_empty() {
-                text = ctx
-                    .chat
-                    .borrow()
-                    .msgs
-                    .iter()
-                    .rev()
-                    .find(|m| m.role == "assistant")
-                    .map(|m| m.text.clone())
-                    .unwrap_or_default();
+            let text = ev.payload["text"].as_str().unwrap_or("");
+            if text.trim().is_empty() {
+                fail_demo(
+                    ctx,
+                    "A demonstração terminou sem texto. Você pode testar novamente.",
+                );
+                return;
             }
             s.set_busy(false);
+            s.set_can_cancel(false);
             s.set_reply(text.into());
             set_step(ctx, DONE);
         }
+        "run.cancelled" | "run.finished" => {
+            fail_demo(ctx, "Demonstração cancelada. Você pode testar novamente.")
+        }
         "run.error" => {
-            model(|m| {
-                m.waiting = false;
-                m.session_id = None;
-            });
             let err = ev.payload["error"].as_str().unwrap_or("erro desconhecido");
-            fail(ctx, "obter a primeira resposta", err);
+            fail_demo(
+                ctx,
+                &format!("Não foi possível obter a primeira resposta: {err}"),
+            );
+            ctx.play(Sfx::Error);
         }
         _ => {}
     }
@@ -558,8 +727,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_mock_or_empty_needs_onboarding() {
-        assert!(needs_onboarding(&json!({"providers": []})));
+    fn only_mock_needs_onboarding() {
+        assert!(!needs_onboarding(&json!({"providers": []})));
         assert!(needs_onboarding(
             &json!({"providers": [{"name": "mock", "kind": "mock"}]})
         ));

@@ -19,53 +19,42 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Testar e montar o tarball
+  verify:
+    name: Verificar origem e tag
     runs-on: ubuntu-latest
     outputs:
-      tag: ${{ steps.tag.outputs.tag }}
+      tag: ${{ steps.source.outputs.tag }}
+      sha: ${{ steps.source.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Resolver e validar a tag
-        id: tag
+      - name: Validar a fonte do release
+        id: source
         shell: bash
-        run: |
-          if [ -n "${{ inputs.tag }}" ]; then
-            TAG="${{ inputs.tag }}"
-          else
-            TAG="${GITHUB_REF_NAME}"
-          fi
-          CARGO_VERSION="$(grep -m1 '^version =' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
-          if [ "v${CARGO_VERSION}" != "${TAG}" ]; then
-            echo "::error::tag '${TAG}' não bate com a versão do Cargo.toml (${CARGO_VERSION})"
-            exit 1
-          fi
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "Publicando ${TAG} (Cargo ${CARGO_VERSION})"
+        env:
+          RELEASE_INPUT_TAG: ${{ inputs.tag }}
+        run: bash .github/scripts/release-source.sh validate
 
-      - name: Criar a tag (dispatch manual)
-        if: ${{ inputs.tag != '' }}
-        shell: bash
-        run: |
-          TAG="${{ inputs.tag }}"
-          if git rev-parse "refs/tags/${TAG}" >/dev/null 2>&1; then
-            echo "tag ${TAG} já existe"
-          else
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag -a "${TAG}" -m "Release ${TAG}"
-            git push origin "${TAG}"
-          fi
+  build:
+    name: Testar e montar o tarball
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
 
       - name: Dependências de sistema (GUI Slint + Skia)
         run: |
@@ -87,8 +76,9 @@ jobs:
 
       - name: Montar tarball
         shell: bash
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
         run: |
-          TAG="${{ steps.tag.outputs.tag }}"
           VER="${TAG#v}"
           ROOT="kai-assistant-${VER}-x86_64-linux"
           STAGE="${RUNNER_TEMP}/${ROOT}"
@@ -123,11 +113,15 @@ jobs:
 
   arch:
     name: Pacote Arch (.pkg.tar.zst)
+    needs: verify
     runs-on: ubuntu-latest
     container:
       image: archlinux/archlinux:latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
 
       - name: Toolchain Arch
         run: |
@@ -159,9 +153,15 @@ jobs:
 
   publish:
     name: Publicar release no GitHub
-    needs: [build, arch]
+    needs: [verify, build, arch]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -176,11 +176,20 @@ jobs:
           ls -lh
           cat sha256sums.txt
 
+      - name: Confirmar ou criar a tag da fonte compilada
+        shell: bash
+        env:
+          RELEASE_INPUT_TAG: ${{ inputs.tag }}
+          RELEASE_BUILD_TAG: ${{ needs.verify.outputs.tag }}
+          RELEASE_BUILD_SHA: ${{ needs.verify.outputs.sha }}
+        run: bash .github/scripts/release-source.sh prepare
+
       - name: Criar release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ needs.build.outputs.tag }}
-          name: kAI Assistant ${{ needs.build.outputs.tag }}
+          tag_name: ${{ needs.verify.outputs.tag }}
+          target_commitish: ${{ needs.verify.outputs.sha }}
+          name: kAI Assistant ${{ needs.verify.outputs.tag }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           prerelease: ${{ inputs.prerelease || false }}

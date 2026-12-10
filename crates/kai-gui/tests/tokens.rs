@@ -60,6 +60,8 @@ fn open() -> (H, Over) {
     // Janela alta: os testes só alcançam o que está dentro da área visível.
     h.ui.window()
         .set_size(slint::LogicalSize::new(1300.0, 1800.0));
+    // Sem assistente no connect: a tela é o alvo do teste, não o onboarding.
+    h.ctx.prefs.borrow_mut().onboarding_done = true;
     h.connect();
     h.ctx.navigate("tokens");
     h.settle();

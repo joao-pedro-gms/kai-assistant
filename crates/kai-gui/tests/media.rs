@@ -397,3 +397,84 @@ fn pick_cancel_is_silent_and_failure_toasts() {
         assert_eq!(!t.is_empty(), toast, "{err}: {t}");
     }
 }
+
+#[test]
+fn previous_result_stays_readable_while_a_new_run_waits() {
+    let h = H::new();
+    h.fake.respond_with(|c| match c.method.as_str() {
+        "media.tts" => Ok(json!({"provider": "mock", "text": "primeiro"})),
+        _ => daemon_with_session()(c),
+    });
+    h.connect();
+    open_media(&h);
+    press(&h.ui, "Texto em fala");
+    st(&h).set_tts_text("a".into());
+    press(&h.ui, "Executar");
+    h.settle();
+    assert_eq!(result(&h, 1).text, "primeiro");
+    h.fake.respond_with(|c| match c.method.as_str() {
+        "media.tts" => Ok(json!({"provider": "mock", "text": "segundo"})),
+        _ => daemon_with_session()(c),
+    });
+    press(&h.ui, "Executar");
+    let waiting = result(&h, 1);
+    assert!(waiting.busy);
+    assert_eq!(
+        waiting.text, "primeiro",
+        "o resultado anterior continua legível"
+    );
+    assert!(exists(
+        &h.ui,
+        "Aguardando a nova execução; o resultado abaixo é o da execução anterior."
+    ));
+    h.settle();
+    assert_eq!(result(&h, 1).text, "segundo");
+}
+
+#[test]
+fn picker_cancel_is_neutral_and_failure_is_persistent() {
+    let h = H::new();
+    h.fake.respond_with(|c| match c.method.as_str() {
+        "local.pick_file" => Err("cancelado".into()),
+        _ => daemon_with_session()(c),
+    });
+    h.connect();
+    open_media(&h);
+    press(&h.ui, "Descrever imagem");
+    press(&h.ui, "Escolher imagem");
+    assert_eq!(st(&h).get_picking(), "image");
+    h.settle();
+    assert_eq!(st(&h).get_picking(), "");
+    assert_eq!(st(&h).get_pick_error(), "");
+    h.fake.respond_with(|c| match c.method.as_str() {
+        "local.pick_file" => Err("helper indisponível; informe o caminho manualmente".into()),
+        _ => daemon_with_session()(c),
+    });
+    press(&h.ui, "Escolher imagem");
+    h.settle();
+    let error = st(&h).get_pick_error();
+    assert!(error.contains("manualmente"), "{error}");
+    assert!(h.played().contains(&Sfx::Error));
+}
+
+#[test]
+fn open_failure_names_the_way_out() {
+    let h = H::new();
+    let path = temp_png("open");
+    let p2 = path.clone();
+    h.fake.respond_with(move |c| match c.method.as_str() {
+        "media.image" => Ok(json!({"provider": "mock", "images": [{"path": p2}]})),
+        "local.open_path" => Err("nenhum aplicativo padrão; copie /tmp/x.png".into()),
+        _ => daemon_with_session()(c),
+    });
+    h.connect();
+    open_media(&h);
+    st(&h).set_image_prompt("x".into());
+    press(&h.ui, "Executar");
+    h.settle();
+    press(&h.ui, "Abrir arquivo gerado");
+    h.settle();
+    let error = st(&h).get_open_error();
+    assert!(error.contains("copie"), "{error}");
+    assert!(error.contains(path.as_str()));
+}

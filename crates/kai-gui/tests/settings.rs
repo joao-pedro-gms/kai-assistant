@@ -385,3 +385,55 @@ fn policy_set_error_keeps_the_draft() {
     assert!(st(&h).get_rules_dirty());
     assert_eq!(st(&h).get_rules().row_count(), 0);
 }
+
+#[test]
+fn refreshing_keeps_an_unsaved_rules_draft_and_says_so() {
+    let h = open();
+    press(&h.ui, "Adicionar regra");
+    press(&h.ui, "Efeito: permitir");
+    type_into(&h.ui, "Ferramenta da regra", "fs.read");
+    press(&h.ui, "Adicionar regra");
+    assert!(st(&h).get_rules_dirty());
+    let before = st(&h).get_rules().row_count();
+    st(&h).invoke_refresh();
+    h.settle();
+    assert!(st(&h).get_rules_dirty());
+    assert_eq!(
+        st(&h).get_rules().row_count(),
+        before,
+        "rascunho preservado"
+    );
+    assert!(st(&h).get_notice().contains("Descartar"));
+    press(&h.ui, "Descartar alterações");
+    assert!(!st(&h).get_rules_dirty());
+    assert_eq!(st(&h).get_rules().row_count(), 1);
+}
+
+#[test]
+fn saved_section_is_named_next_to_the_result() {
+    let h = open();
+    press(&h.ui, "Salvar limites");
+    h.settle();
+    let notice = st(&h).get_notice();
+    assert!(notice.contains("“limits”"), "{notice}");
+    assert_eq!(st(&h).get_error(), "");
+}
+
+#[test]
+fn a_section_error_names_the_section_and_keeps_the_form() {
+    let h = open_with(|c| match c.method.as_str() {
+        "config.section_set" => Err("max_steps fora do intervalo".into()),
+        _ => daemon(c),
+    });
+    type_into(&h.ui, "Máximo de passos", "9999");
+    press(&h.ui, "Salvar limites");
+    h.settle();
+    let error = st(&h).get_error();
+    assert!(error.contains("“limits”"), "{error}");
+    assert!(error.contains("max_steps"), "{error}");
+    assert_eq!(
+        st(&h).get_max_steps(),
+        "9999",
+        "o formulário mantém o valor digitado"
+    );
+}

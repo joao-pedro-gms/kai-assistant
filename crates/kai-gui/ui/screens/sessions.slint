@@ -43,6 +43,9 @@ export global SessionsState {
     in-out property <string> query;
     in-out property <string> new-title;
     in-out property <string> rename-text;
+    // Foco de teclado: linha (índice na lista filtrada) e token que o aciona.
+    in-out property <int> focus-row: -1;
+    in-out property <int> focus-token;
 
     // Detalhes da sessão selecionada ("" = nenhuma).
     in property <string> selected-id;
@@ -114,14 +117,31 @@ component SessionList inherits VerticalLayout {
         VerticalLayout {
             spacing: Theme.sp-2;
             padding-right: Theme.sp-2;
-            for s in SessionsState.items: Rectangle {
+            for s[i] in SessionsState.items: Rectangle {
                 property <bool> selected: s.id == SessionsState.selected-id;
                 border-radius: Theme.radius-m;
                 background: selected ? Theme.accent.with-alpha(0.12) : touch.has-hover ? Theme.glass-hover : Theme.glass;
-                border-width: 1px;
-                border-color: selected ? Theme.accent.with-alpha(0.5) : Theme.glass-edge-2;
+                border-width: row-focus.has-focus ? 2px : 1px;
+                border-color: row-focus.has-focus ? Theme.accent
+                    : selected ? Theme.accent.with-alpha(0.5) : Theme.glass-edge-2;
                 accessible-role: AccessibleRole.list-item;
                 accessible-label: "Sessão " + s.title;
+                accessible-description: "Enter ou Espaço abre os detalhes";
+                row-focus := FocusScope {
+                    property <int> focus-watch: SessionsState.focus-token;
+                    changed focus-watch => {
+                        if (SessionsState.focus-row == i) {
+                            self.focus();
+                        }
+                    }
+                    key-pressed(e) => {
+                        if (e.text == " " || e.text == "\n") {
+                            SessionsState.details(s.id);
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
                 touch := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { SessionsState.details(s.id); }
@@ -273,6 +293,8 @@ component SessionDetails inherits ScrollView {
 }
 
 export component SessionsScreen inherits Rectangle {
+    // Foco inicial da tela: o primeiro controle do cabeçalho.
+    public function focus-entry() { refresh-btn.focus(); }
     // Lado a lado em telas largas; em telas estreitas os detalhes substituem a lista.
     property <bool> wide: root.width >= 860px;
     property <bool> has-detail: SessionsState.selected-id != "";
@@ -281,7 +303,7 @@ export component SessionsScreen inherits Rectangle {
         spacing: Theme.sp-3;
         ScreenHeader {
             subtitle: "Conversas guardadas pelo daemon. Abra, renomeie ou crie uma nova.";
-            Btn {
+            refresh-btn := Btn {
                 text: "Atualizar";
                 icon: Icons.refresh;
                 has-icon: true;

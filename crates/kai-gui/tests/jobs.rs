@@ -16,7 +16,8 @@ fn daemon(c: &Call) -> Result<Value, String> {
              "last_run": "2026-12-09T08:00:00Z"},
             {"id": "j2", "name": "limpeza", "session_id": "s8", "interval_secs": 90,
              "prompt": "limpe /tmp", "profile": "job", "next_run_at": 0, "enabled": false,
-             "last_run": ""}
+             "last_run": "", "last_attempt_at": "2026-12-09T09:58:00Z",
+             "last_attempt_status": "failed", "last_attempt_error": "sessão ocupada"}
         ]),
         "job.add" => json!({"id": "j3", "name": "novo", "session_id": "s7", "interval_secs": 600,
                             "prompt": "p", "profile": "job", "next_run_at": 0, "enabled": true}),
@@ -121,7 +122,8 @@ fn create_validates_locally() {
             h.fake.last("job.add").is_none(),
             "{name}/{interval}/{prompt}"
         );
-        assert!(!h.ui.global::<JobsState>().get_error().is_empty());
+        let st = h.ui.global::<JobsState>();
+        assert!(!st.get_error().is_empty() || !st.get_interval_error().is_empty());
     }
 }
 
@@ -226,4 +228,74 @@ fn default_interval_is_one_hour() {
         h.fake.last("job.add").unwrap().params["interval_secs"],
         3600
     );
+}
+
+#[test]
+fn attempt_state_and_error_are_separate_from_the_last_run() {
+    let h = open();
+    let a = h.ui.global::<JobsState>().get_items().row_data(0).unwrap();
+    assert!(a.last.contains("08:00"), "{}", a.last);
+    assert_eq!(a.attempt, "");
+    let b = h.ui.global::<JobsState>().get_items().row_data(1).unwrap();
+    assert!(
+        b.attempt.contains("09:58") && b.attempt.contains("falha ao iniciar"),
+        "{}",
+        b.attempt
+    );
+    assert_eq!(b.attempt_error, "sessão ocupada");
+    assert_eq!(b.next, "não executa mais");
+}
+
+#[test]
+fn an_old_daemon_without_attempt_fields_still_lists_jobs() {
+    let h = H::new();
+    h.fake.respond_with(|c| match c.method.as_str() {
+        "job.list" => Ok(json!([{"id": "j1", "name": "backup", "session_id": "s1",
+            "interval_secs": 60, "prompt": "p", "profile": "job", "next_run_at": 0,
+            "enabled": true, "last_run": ""}])),
+        _ => daemon_with_session()(c),
+    });
+    h.connect();
+    h.ctx.navigate("jobs");
+    h.settle();
+    let st = h.ui.global::<JobsState>();
+    let row = st.get_items().row_data(0).unwrap();
+    assert_eq!(row.name, "backup");
+    assert_eq!(row.attempt, "");
+    assert_eq!(row.attempt_error, "");
+    assert!(row.next.contains("agendada") || row.next.contains("Próxima tentativa em"));
+}
+
+#[test]
+fn creating_blocks_duplicates_and_keeps_a_newer_draft() {
+    let h = open();
+    h.fake.clear();
+    type_into(&h.ui, "Nome do job", "primeiro");
+    type_into(&h.ui, "Prompt do job", "p1");
+    let st = h.ui.global::<JobsState>();
+    st.invoke_create();
+    assert!(st.get_creating());
+    st.invoke_create();
+    assert_eq!(
+        h.fake.methods().iter().filter(|m| *m == "job.add").count(),
+        1
+    );
+    st.set_name("segundo".into());
+    h.settle();
+    assert_eq!(st.get_name(), "segundo");
+    assert!(!st.get_creating());
+    assert!(st.get_create_notice().contains("novo") || st.get_create_notice().contains("criado"));
+}
+
+#[test]
+fn interval_error_points_to_the_field() {
+    let h = open();
+    type_into(&h.ui, "Nome do job", "n");
+    type_into(&h.ui, "Prompt do job", "p");
+    type_into(&h.ui, "Intervalo", "0");
+    press(&h.ui, "Criar job");
+    h.settle();
+    let st = h.ui.global::<JobsState>();
+    assert!(st.get_interval_error().contains("5 segundos"));
+    assert_eq!(st.get_error(), "");
 }

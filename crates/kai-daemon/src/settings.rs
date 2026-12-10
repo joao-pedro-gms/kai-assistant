@@ -180,7 +180,11 @@ fn validate_config(cfg: &Config) -> Result<()> {
         }
         let path = crate::config::expand_home(&p.path);
         if !path.is_dir() {
-            bail!("projeto '{}' não é um diretório existente: {}", p.name, path.display());
+            bail!(
+                "projeto '{}' não é um diretório existente: {}",
+                p.name,
+                path.display()
+            );
         }
     }
     if let Some(active) = &cfg.active_project {
@@ -781,9 +785,12 @@ fn required_str(p: &Value, key: &str) -> Result<String> {
 /// Resolve uma pasta de projeto existente para o caminho canônico em texto.
 fn canonical_project_dir(raw: &str) -> Result<String> {
     let path = crate::config::expand_home(raw);
-    let canon = path
-        .canonicalize()
-        .map_err(|e| anyhow!("pasta de projeto acessível não encontrada: {} ({e})", path.display()))?;
+    let canon = path.canonicalize().map_err(|e| {
+        anyhow!(
+            "pasta de projeto acessível não encontrada: {} ({e})",
+            path.display()
+        )
+    })?;
     if !canon.is_dir() {
         bail!("projeto precisa ser uma pasta: {}", canon.display());
     }
@@ -792,10 +799,7 @@ fn canonical_project_dir(raw: &str) -> Result<String> {
 
 fn set_projects(doc: &mut serde_yaml::Value, projects: &[ProjectCfg]) -> Result<()> {
     let root = root_map(doc)?;
-    root.insert(
-        ykey("projects"),
-        to_yaml(&serde_json::to_value(projects)?)?,
-    );
+    root.insert(ykey("projects"), to_yaml(&serde_json::to_value(projects)?)?);
     Ok(())
 }
 
@@ -812,7 +816,12 @@ pub fn projects_list(app: &App) -> Value {
 pub fn project_add(app: &App, p: &Value, actor: &str) -> Result<Value> {
     let raw_path = required_str(p, "path")?;
     let path = canonical_project_dir(&raw_path)?;
-    let name = match p.get("name").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+    let name = match p
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(n) => n.to_string(),
         None => Path::new(&path)
             .file_name()
@@ -827,7 +836,10 @@ pub fn project_add(app: &App, p: &Value, actor: &str) -> Result<Value> {
     if let Some(existing) = projects.iter_mut().find(|x| x.name == name) {
         existing.path = path.clone();
     } else {
-        projects.push(ProjectCfg { name: name.clone(), path: path.clone() });
+        projects.push(ProjectCfg {
+            name: name.clone(),
+            path: path.clone(),
+        });
     }
     let out = write_config(
         app,
@@ -863,7 +875,10 @@ pub fn project_use(app: &App, p: &Value, actor: &str) -> Result<Value> {
                 .map(|x| x.name.clone())
         })
         .ok_or_else(|| {
-            anyhow!("projeto não encontrado: '{arg}' (disponíveis: {})", project_names(&cfg))
+            anyhow!(
+                "projeto não encontrado: '{arg}' (disponíveis: {})",
+                project_names(&cfg)
+            )
         })?;
     let active = chosen.clone();
     let out = write_config(
@@ -889,12 +904,22 @@ pub fn project_show(app: &App, p: &Value) -> Result<Value> {
     let name = required_str(p, "name")
         .ok()
         .or_else(|| cfg.active_project.clone())
-        .ok_or_else(|| anyhow!("nenhum projeto ativo e nenhum nome informado (disponíveis: {})", project_names(&cfg)))?;
+        .ok_or_else(|| {
+            anyhow!(
+                "nenhum projeto ativo e nenhum nome informado (disponíveis: {})",
+                project_names(&cfg)
+            )
+        })?;
     let project = cfg
         .projects
         .iter()
         .find(|x| x.name == name)
-        .ok_or_else(|| anyhow!("projeto não encontrado: '{name}' (disponíveis: {})", project_names(&cfg)))?;
+        .ok_or_else(|| {
+            anyhow!(
+                "projeto não encontrado: '{name}' (disponíveis: {})",
+                project_names(&cfg)
+            )
+        })?;
     Ok(project_view(&cfg, project))
 }
 
@@ -902,7 +927,10 @@ pub fn project_remove(app: &App, p: &Value, actor: &str) -> Result<Value> {
     let cfg = app.cfg();
     let name = required_str(p, "name")?;
     if !cfg.projects.iter().any(|x| x.name == name) {
-        bail!("projeto não encontrado: '{name}' (disponíveis: {})", project_names(&cfg));
+        bail!(
+            "projeto não encontrado: '{name}' (disponíveis: {})",
+            project_names(&cfg)
+        );
     }
     let was_active = cfg.active_project.as_deref() == Some(name.as_str());
     let mut projects = cfg.projects.clone();

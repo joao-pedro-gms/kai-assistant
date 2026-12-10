@@ -32,6 +32,10 @@ impl Provider for MockProvider {
         "mock"
     }
 
+    fn is_local(&self) -> bool {
+        true
+    }
+
     fn chat(
         &self,
         req: &ChatRequest,
@@ -62,11 +66,7 @@ impl Provider for MockProvider {
             } else {
                 "(mock) ação executada; veja o resultado acima."
             };
-            for piece in text.as_bytes().chunks(48) {
-                on_event(StreamEvent::TextDelta(
-                    String::from_utf8_lossy(piece).to_string(),
-                ));
-            }
+            stream_text(text, on_event);
             return Ok(Completion {
                 blocks: vec![Block::text(text)],
                 usage: Usage {
@@ -94,11 +94,7 @@ impl Provider for MockProvider {
                 "um áudio"
             };
             let text = format!("(mock) Recebi {kind} junto do texto: {trimmed}");
-            for piece in text.as_bytes().chunks(48) {
-                on_event(StreamEvent::TextDelta(
-                    String::from_utf8_lossy(piece).to_string(),
-                ));
-            }
+            stream_text(&text, on_event);
             return Ok(Completion {
                 blocks: vec![Block::text(text.clone())],
                 usage: Usage {
@@ -211,10 +207,7 @@ impl Provider for MockProvider {
                  para exercitar o fluxo de aprovação."
             )
         };
-        for piece in text.as_bytes().chunks(48) {
-            let s = String::from_utf8_lossy(piece).to_string();
-            on_event(StreamEvent::TextDelta(s));
-        }
+        stream_text(&text, on_event);
         Ok(Completion {
             blocks: vec![Block::text(text.clone())],
             usage: Usage {
@@ -414,6 +407,16 @@ impl Provider for MockProvider {
     }
 }
 
+/// Split a reply into small stream events without ever cutting a character.
+fn stream_text(text: &str, on_event: &mut dyn FnMut(StreamEvent)) {
+    let mut remaining = text;
+    while !remaining.is_empty() {
+        let (piece, rest) = remaining.split_at(remaining.floor_char_boundary(48));
+        on_event(StreamEvent::TextDelta(piece.to_owned()));
+        remaining = rest;
+    }
+}
+
 fn catalogue() -> Vec<ModelInfo> {
     let mk = |id: &str, input: &[&str], output: &[&str], ctx: u64| ModelInfo {
         id: id.into(),
@@ -517,5 +520,24 @@ mod tests {
         assert_eq!(calls[0].1, "shell.exec");
         assert_eq!(calls[0].2["command"], "ls -la");
         assert_eq!(out.stop, StopReason::ToolCalls);
+    }
+
+    #[test]
+    fn streams_multibyte_text_at_char_boundaries() {
+        // UX13: no U+FFFD from slicing the 48-byte stream blocks.
+        let p = MockProvider::new("mock");
+        let prompt = "ação — aprovação, coração, 漢字, 👩‍💻 e mais texto para passar do bloco";
+        let mut streamed = String::new();
+        let out = p
+            .chat(&req(prompt), &mut |e| {
+                if let StreamEvent::TextDelta(t) = e {
+                    streamed.push_str(&t);
+                }
+            })
+            .unwrap();
+        assert!(!streamed.contains('\u{FFFD}'));
+        assert!(!out.text().contains('\u{FFFD}'));
+        assert_eq!(out.text(), streamed);
+        assert!(streamed.contains("aprovação"));
     }
 }

@@ -191,10 +191,7 @@ pub fn execute(tool: &str, args: &Value, cwd: &Path, cancel: &AtomicBool) -> Too
     match tool {
         "fs.read" => match confine(arg(args, "path"), cwd).and_then(|p| read_text(&p)) {
             Ok(mut s) => {
-                if s.len() > MAX_READ {
-                    s.truncate(MAX_READ);
-                    s.push_str("\n[... truncado ...]");
-                }
+                kai_protocol::clip_text(&mut s, MAX_READ);
                 ToolOutput::ok(s)
             }
             Err(e) => ToolOutput::err(format!("fs.read falhou: {e}")),
@@ -211,7 +208,9 @@ pub fn execute(tool: &str, args: &Value, cwd: &Path, cancel: &AtomicBool) -> Too
             arg(args, "path"),
             arg(args, "old"),
             arg(args, "new"),
-            args.get("replace_all").and_then(|v| v.as_bool()).unwrap_or(false),
+            args.get("replace_all")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
             cwd,
         ) {
             Ok(msg) => ToolOutput::ok(msg),
@@ -421,7 +420,9 @@ fn edit_text(raw: &str, old: &str, new: &str, replace_all: bool, cwd: &Path) -> 
         text.replacen(old, new, 1)
     };
     let n = write_text(raw, &edited, cwd)?;
-    Ok(format!("editado {raw} ({n} bytes, {count} substituição(ões))"))
+    Ok(format!(
+        "editado {raw} ({n} bytes, {count} substituição(ões))"
+    ))
 }
 
 const GLOB_MAX_RESULTS: usize = 500;
@@ -493,7 +494,9 @@ fn glob_paths(pattern: &str, raw_path: &str, cwd: &Path) -> Result<String> {
     hits.truncate(GLOB_MAX_RESULTS);
     let mut out = hits.join("\n");
     if truncated {
-        out.push_str(&format!("\n[... cortado em {GLOB_MAX_RESULTS} resultados ...]"));
+        out.push_str(&format!(
+            "\n[... cortado em {GLOB_MAX_RESULTS} resultados ...]"
+        ));
     }
     Ok(out)
 }
@@ -648,15 +651,9 @@ fn run_shell(command: &str, cwd: &Path, timeout: Duration, cancel: &AtomicBool) 
     let mut stderr = std::fs::read_to_string(&err_path).unwrap_or_default();
     let _ = std::fs::remove_file(&out_path);
     let _ = std::fs::remove_file(&err_path);
-    let mut truncated = false;
-    if stdout.len() > MAX_OUTPUT {
-        stdout.truncate(MAX_OUTPUT);
-        truncated = true;
-    }
-    if stderr.len() > MAX_OUTPUT {
-        stderr.truncate(MAX_OUTPUT);
-        truncated = true;
-    }
+    let truncated = stdout.len() > MAX_OUTPUT || stderr.len() > MAX_OUTPUT;
+    kai_protocol::clip_text(&mut stdout, MAX_OUTPUT);
+    kai_protocol::clip_text(&mut stderr, MAX_OUTPUT);
     let mut text = String::from("$ ");
     text.push_str(command);
     text.push('\n');
@@ -846,7 +843,10 @@ mod tests {
             &c,
         );
         assert!(!out.is_error, "{}", out.content);
-        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "um três um");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "um três um"
+        );
     }
 
     #[test]
@@ -860,14 +860,22 @@ mod tests {
             &dir,
             &c,
         );
-        assert!(zero.is_error && zero.content.contains("não encontrado"), "{}", zero.content);
+        assert!(
+            zero.is_error && zero.content.contains("não encontrado"),
+            "{}",
+            zero.content
+        );
         let many = execute(
             "fs.edit",
             &json!({"path":"a.txt","old":"um","new":"q"}),
             &dir,
             &c,
         );
-        assert!(many.is_error && many.content.contains("replace_all"), "{}", many.content);
+        assert!(
+            many.is_error && many.content.contains("replace_all"),
+            "{}",
+            many.content
+        );
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "um um");
         let all = execute(
             "fs.edit",
@@ -890,7 +898,11 @@ mod tests {
         let c = AtomicBool::new(false);
         let shallow = execute("fs.glob", &json!({"pattern":"src/*.rs"}), &dir, &c);
         assert!(!shallow.is_error, "{}", shallow.content);
-        assert!(shallow.content.contains("src/main.rs"), "{}", shallow.content);
+        assert!(
+            shallow.content.contains("src/main.rs"),
+            "{}",
+            shallow.content
+        );
         assert!(!shallow.content.contains("lib.rs"), "{}", shallow.content);
         let deep = execute("fs.glob", &json!({"pattern":"**/*.rs"}), &dir, &c);
         assert!(deep.content.contains("src/sub/lib.rs"), "{}", deep.content);

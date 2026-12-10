@@ -1,14 +1,22 @@
 //! Ações locais da interface que não passam pelo daemon: iniciar o daemon,
 //! escolher/salvar arquivos pelo diálogo do sistema e abrir um caminho.
 //! A GUI nunca grava configuração nem segredos por aqui.
+//!
+//! Falhas distinguem três casos, para a tela poder oferecer a saída certa:
+//! cancelamento pelo usuário, ferramenta ausente e ferramenta presente que
+//! falhou (a mensagem sempre traz o caminho e a alternativa manual).
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// Cancelamento não é erro operacional: as telas o tratam como neutro.
+pub const CANCELLED: &str = "cancelado";
 
 pub fn run(method: &str, params: &Value) -> Result<Value, String> {
     match method {
-        "local.start_daemon" => start_daemon(),
+        "local.start_daemon" => start_daemon(params["socket"].as_str().unwrap_or("")),
         "local.pick_file" => pick_file(
             params["start_dir"].as_str().unwrap_or(""),
             params["kinds"]
@@ -21,7 +29,7 @@ pub fn run(method: &str, params: &Value) -> Result<Value, String> {
     }
 }
 
-fn start_daemon() -> Result<Value, String> {
+fn start_daemon(socket: &str) -> Result<Value, String> {
     // 1) unidade systemd do usuário, se instalada
     let systemd = Command::new("systemctl")
         .args(["--user", "start", "kai-daemon.service"])
@@ -32,27 +40,52 @@ fn start_daemon() -> Result<Value, String> {
     if matches!(systemd, Ok(s) if s.success()) {
         return Ok(json!({"how": "systemd"}));
     }
-    // 2) binário ao lado da GUI, depois no PATH
+    // 2) binário ao lado da GUI, depois no PATH — repassando o socket da GUI,
+    // para que o processo iniciado escute exatamente onde a interface procura.
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let candidates = [
         me.parent().map(|p| p.join("kai-daemon")),
         Some(PathBuf::from("kai-daemon")),
     ];
+    let mut tried = Vec::new();
     for cand in candidates.into_iter().flatten() {
         if cand.is_absolute() && !cand.exists() {
             continue;
         }
-        if Command::new(&cand)
+        let mut cmd = Command::new(&cand);
+        if !socket.is_empty() {
+            cmd.args(["--socket", socket]);
+        }
+        match cmd
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .is_ok()
         {
-            return Ok(json!({"how": "processo"}));
+            Ok(_) => return Ok(json!({"how": "processo", "socket": socket})),
+            Err(e) => tried.push(format!("{}: {e}", cand.display())),
         }
     }
-    Err("binário kai-daemon não encontrado (nem unidade systemd kai-daemon.service)".into())
+    Err(missing_daemon_error(socket, &tried))
+}
+
+fn missing_daemon_error(socket: &str, tried: &[String]) -> String {
+    format!(
+        "binário kai-daemon não encontrado (nem unidade systemd kai-daemon.service). \
+         Socket esperado: {}. Tentativas: {}. Inicie manualmente com `kai-daemon{}` \
+         ou instale a unidade do usuário e tente de novo.",
+        if socket.is_empty() { "padrão" } else { socket },
+        if tried.is_empty() {
+            "nenhum caminho existente".to_string()
+        } else {
+            tried.join("; ")
+        },
+        if socket.is_empty() {
+            String::new()
+        } else {
+            format!(" --socket {socket}")
+        }
+    )
 }
 
 fn filter_for(kinds: &[&str]) -> (String, String) {
@@ -66,6 +99,11 @@ fn filter_for(kinds: &[&str]) -> (String, String) {
     }
     let globs: Vec<String> = exts.iter().map(|e| format!("*.{e}")).collect();
     (globs.join(" "), "Imagens e áudio".into())
+}
+
+/// Código de saída que os seletores usam para "o usuário fechou".
+fn is_cancel_code(code: Option<i32>) -> bool {
+    code == Some(1)
 }
 
 fn pick_file(start_dir: &str, kinds: Vec<&str>) -> Result<Value, String> {
@@ -100,40 +138,81 @@ fn pick_file(start_dir: &str, kinds: Vec<&str>) -> Result<Value, String> {
             a
         }),
     ];
+    let mut failed = Vec::new();
     for (bin, args) in attempts {
         let out = Command::new(&bin)
             .args(args.iter().filter(|a| !a.is_empty()))
             .stdin(Stdio::null())
-            .stderr(Stdio::null())
             .output();
         match out {
             Ok(o) if o.status.success() => {
                 let path = String::from_utf8_lossy(&o.stdout).trim().to_string();
                 if path.is_empty() {
-                    return Err("cancelado".into());
+                    return Err(CANCELLED.into());
                 }
                 return Ok(json!({"path": path}));
             }
-            // Diálogo existe e o usuário cancelou.
-            Ok(_) => return Err("cancelado".into()),
-            Err(_) => continue,
+            Ok(o) if is_cancel_code(o.status.code()) => return Err(CANCELLED.into()),
+            // A ferramenta existe e falhou: informe o motivo e a alternativa.
+            Ok(o) => {
+                let detail = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                failed.push(format!(
+                    "{bin} saiu com {} ({})",
+                    o.status,
+                    if detail.is_empty() {
+                        "sem detalhe"
+                    } else {
+                        &detail
+                    }
+                ));
+            }
+            Err(e) => failed.push(format!("{bin}: {e}")),
         }
     }
-    Err("nenhum seletor de arquivos encontrado (instale kdialog ou zenity)".into())
+    Err(format!(
+        "Não foi possível abrir o seletor de arquivos. Informe o caminho completo manualmente \
+         (por exemplo, {start}/arquivo.png) e tente de novo. Detalhes: {}",
+        if failed.is_empty() {
+            "nenhum seletor disponível (instale kdialog ou zenity)".to_string()
+        } else {
+            failed.join("; ")
+        }
+    ))
 }
 
 fn open_path(path: &str) -> Result<Value, String> {
     if path.is_empty() || !Path::new(path).exists() {
         return Err(format!("caminho inexistente: {path}"));
     }
-    Command::new("xdg-open")
+    let mut child = Command::new("xdg-open")
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map(|_| json!({"ok": true}))
-        .map_err(|e| format!("xdg-open falhou: {e}"))
+        .map_err(|e| format!("xdg-open indisponível ({e}). Abra manualmente: {path}"))?;
+    // O spawn só prova que o processo começou. Uma saída imediata com erro
+    // (sem aplicativo associado) precisa aparecer como falha, não como sucesso.
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(json!({"ok": true, "path": path})),
+            Ok(Some(status)) => {
+                return Err(format!(
+                    "xdg-open não conseguiu abrir o arquivo ({status}). \
+                     O caminho continua disponível para cópia ou abertura manual: {path}"
+                ))
+            }
+            Ok(None) if Instant::now() >= deadline => return Ok(json!({"ok": true, "path": path})),
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => {
+                return Err(format!(
+                    "xdg-open iniciado, mas o resultado é desconhecido ({e}). \
+                     Abra manualmente: {path}"
+                ))
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -147,12 +226,32 @@ mod tests {
 
     #[test]
     fn open_path_rejects_missing() {
-        assert!(open_path("/caminho/que/nao/existe").is_err());
+        let err = open_path("/caminho/que/nao/existe").unwrap_err();
+        assert!(err.contains("/caminho/que/nao/existe"), "{err}");
     }
 
     #[test]
     fn filters_cover_kinds() {
         let (g, _) = filter_for(&["image", "audio"]);
         assert!(g.contains("*.png") && g.contains("*.mp3"));
+    }
+
+    #[test]
+    fn cancel_is_only_the_dialog_cancel_code() {
+        assert!(is_cancel_code(Some(1)));
+        assert!(!is_cancel_code(Some(2)));
+        assert!(!is_cancel_code(None));
+        assert!(!is_cancel_code(Some(0)));
+    }
+
+    #[test]
+    fn missing_daemon_error_explains_socket_and_manual_alternative() {
+        let err = missing_daemon_error("/tmp/kai-teste.sock", &["x: não encontrado".into()]);
+        assert!(err.contains("/tmp/kai-teste.sock"), "{err}");
+        assert!(
+            err.contains("kai-daemon --socket /tmp/kai-teste.sock"),
+            "{err}"
+        );
+        assert!(err.contains("x: não encontrado"), "{err}");
     }
 }

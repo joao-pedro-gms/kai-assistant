@@ -32,14 +32,15 @@ fn search(ctx: &Ctx) {
     let ui = ctx.ui();
     let st = ui.global::<MemoryState>();
     let query = st.get_query().trim().to_string();
-    if query.is_empty() {
+    if query.is_empty() || st.get_loading() {
         return;
     }
     let limit = LIMITS
         .get(st.get_limit_index().max(0) as usize)
         .copied()
         .unwrap_or(10);
-    st.set_error("".into());
+    st.set_search_error("".into());
+    st.set_pending_query(query.as_str().into());
     st.set_loading(true);
     ctx.call(
         "memory:search",
@@ -51,16 +52,26 @@ fn search(ctx: &Ctx) {
 fn reindex(ctx: &Ctx) {
     let ui = ctx.ui();
     let st = ui.global::<MemoryState>();
-    st.set_error("".into());
+    if st.get_indexing() {
+        return;
+    }
+    st.set_index_error("".into());
     st.set_index_note("".into());
     st.set_indexing(true);
     ctx.call("memory:indexed", methods::MEMORY_INDEX, json!({}));
 }
 
 fn open_file(ctx: &Ctx, i: i32) {
-    let hits = ctx.ui().global::<MemoryState>().get_hits();
+    let ui = ctx.ui();
+    let st = ui.global::<MemoryState>();
+    if !st.get_opening_path().is_empty() {
+        return;
+    }
+    let hits = st.get_hits();
     if let Some(h) = (i >= 0).then(|| hits.row_data(i as usize)).flatten() {
         if !h.path.is_empty() {
+            st.set_open_error("".into());
+            st.set_opening_path(h.path.clone());
             ctx.call(
                 "memory:opened",
                 "local.open_path",
@@ -111,6 +122,7 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
     match (action, result) {
         ("search", Ok(v)) => {
             st.set_loading(false);
+            st.set_result_query(st.get_pending_query());
             st.set_searched(true);
             let rows: Vec<MemoryHit> = v
                 .as_array()
@@ -134,17 +146,24 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
                 format!("Memória reindexada: {chunks} trechos de {files} arquivos.").into(),
             );
         }
-        ("opened", Ok(_)) => {}
-        (_, Err(e)) => {
+        ("opened", Ok(_)) => st.set_opening_path("".into()),
+        ("search", Err(e)) => {
             st.set_loading(false);
+            st.set_search_error(
+                format!("Não foi possível buscar “{}”: {e}", st.get_pending_query()).into(),
+            );
+            ctx.play(Sfx::Error);
+        }
+        ("indexed", Err(e)) => {
             st.set_indexing(false);
-            let what = match action {
-                "search" => "buscar na memória",
-                "indexed" => "reindexar a memória",
-                "opened" => "abrir o arquivo",
-                _ => "concluir",
-            };
-            st.set_error(format!("Não foi possível {what}: {e}").into());
+            st.set_index_error(format!("Não foi possível reindexar a memória: {e}").into());
+            ctx.play(Sfx::Error);
+        }
+        ("opened", Err(e)) => {
+            st.set_open_error(
+                format!("Não foi possível abrir {}: {e}", st.get_opening_path()).into(),
+            );
+            st.set_opening_path("".into());
             ctx.play(Sfx::Error);
         }
         _ => {}

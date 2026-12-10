@@ -110,7 +110,7 @@ fn search_error_is_shown() {
     assert!(h
         .ui
         .global::<MemoryState>()
-        .get_error()
+        .get_search_error()
         .contains("corrompido"));
     assert!(h.played().contains(&kai_gui::sound::Sfx::Error));
 }
@@ -140,8 +140,58 @@ fn reindex_error_is_shown() {
     assert!(h
         .ui
         .global::<MemoryState>()
-        .get_error()
+        .get_index_error()
         .contains("sem permissão"));
+}
+
+#[test]
+fn one_operation_failure_preserves_the_other_operation_state() {
+    let h = H::new();
+    h.fake.respond_with(|c| match c.method.as_str() {
+        "memory.search" => Err("índice indisponível".into()),
+        "memory.index" => Ok(json!({"chunks": 4, "files": 2})),
+        _ => daemon(c),
+    });
+    h.connect();
+    h.ctx.navigate("memory");
+    h.settle();
+    let st = h.ui.global::<MemoryState>();
+    st.set_query("backup antigo".into());
+    st.invoke_search();
+    st.invoke_reindex();
+    h.settle();
+    assert!(!st.get_loading());
+    assert!(!st.get_indexing());
+    assert_eq!(st.get_result_query(), "");
+    assert_eq!(st.get_pending_query(), "backup antigo");
+    assert!(st.get_search_error().contains("backup antigo"));
+    assert!(st.get_index_note().contains("4"));
+    assert_eq!(st.get_index_error(), "");
+    assert!(!st.get_searched());
+}
+
+#[test]
+fn opening_a_result_shows_its_own_progress_and_error() {
+    let h = H::new();
+    h.fake.respond_with(|c| match c.method.as_str() {
+        "local.open_path" => Err("sem aplicativo padrão".into()),
+        _ => daemon(c),
+    });
+    h.connect();
+    h.ctx.navigate("memory");
+    h.settle();
+    type_into(&h.ui, "Buscar na memória", "backup");
+    press(&h.ui, "Buscar");
+    h.settle();
+    press(&h.ui, "Abrir arquivo do resultado 2");
+    h.settle();
+    let st = h.ui.global::<MemoryState>();
+    assert_eq!(st.get_search_error(), "");
+    assert_eq!(st.get_index_error(), "");
+    assert!(st.get_open_error().contains("/m/projeto.md"));
+    assert!(st.get_open_error().contains("sem aplicativo padrão"));
+    assert_eq!(st.get_opening_path(), "");
+    assert!(!st.get_loading());
 }
 
 #[test]

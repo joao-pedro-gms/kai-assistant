@@ -1,9 +1,12 @@
 // Tela: Daemon e diagnóstico. Estado (daemon.status), diagnóstico
 // (daemon.doctor), recarregar configuração (daemon.reload) e desligar
-// (daemon.shutdown, com confirmação em dois passos). Desconectado, oferece
-// iniciar o daemon.
+// (daemon.shutdown, com confirmação em dois passos). Desconectado, explica o
+// socket esperado, oferece a partida e a alternativa manual.
+//
+// Fases: cada comando tem o próprio indicador; "pedido enviado" e "socket
+// pronto" são estados distintos, e o diagnóstico longo é selecionável/copiável.
 
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView, TextEdit } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { Icons } from "../icons.slint";
 import { AppState } from "../globals.slint";
@@ -23,13 +26,17 @@ export global DaemonState {
     in property <bool> loading;
     in property <bool> doctor-loading;
     in property <bool> reloading;
+    // Texto da operação pendente, para nunca parecer sucesso antecipado.
+    in property <string> pending-phase;
     // Resultado do último daemon.reload.
     in property <string> reload-note;
     in property <[string]> reload-warnings;
     in property <[string]> restart-required;
     // Segundo passo do desligamento.
     in property <bool> confirm-shutdown;
+    in property <bool> shutdown-requested;
     in property <string> error;
+    in property <string> unreachable-note;
 
     callback refresh();
     callback run-doctor();
@@ -42,17 +49,43 @@ export global DaemonState {
 
 component MonoBox inherits Rectangle {
     in property <string> text;
+    in property <string> label;
+    height: root.text == "" ? 0px : 176px;
     border-radius: Theme.radius-s;
     background: Theme.dark ? #00000055 : #0000000c;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: root.label;
     VerticalLayout {
         padding: Theme.sp-3;
-        Mono { text: root.text; }
+        spacing: Theme.sp-2;
+        Caption { text: "Selecione o texto abaixo para copiar (Ctrl+C), ou use Selecionar tudo."; }
+        ScrollView {
+            vertical-stretch: 1;
+            code := TextEdit {
+                text: root.text;
+                read-only: true;
+                wrap: word-wrap;
+                width: parent.width;
+                min-height: 72px;
+                accessible-label: root.label;
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            Btn {
+                text: "Selecionar tudo";
+                kind: "ghost";
+                compact: true;
+                clicked => { code.select-all(); code.focus(); }
+            }
+        }
     }
 }
 
 export component DaemonScreen inherits Rectangle {
     ScrollView {
         VerticalLayout {
+            alignment: start;
             padding: Theme.sp-4;
             spacing: Theme.sp-3;
             ScreenHeader {
@@ -67,23 +100,62 @@ export component DaemonScreen inherits Rectangle {
                 }
             }
             Banner { text: DaemonState.error; }
+            if DaemonState.unreachable-note != "": Banner {
+                text: DaemonState.unreachable-note;
+                level: "warning";
+            }
+            if DaemonState.pending-phase != "": Caption { text: DaemonState.pending-phase; }
+            // Aviso persistente da tela: o erro fica, a próxima ação é explícita.
+            if DaemonState.error != "": HorizontalLayout {
+                alignment: start;
+                Btn {
+                    text: "Verificar instalação";
+                    kind: "ghost";
+                    compact: true;
+                    clicked => { DaemonState.run-doctor(); }
+                }
+                Btn {
+                    text: "Tentar atualizar";
+                    kind: "ghost";
+                    compact: true;
+                    clicked => { DaemonState.refresh(); }
+                }
+            }
 
             if !AppState.connected: Card {
+                accessible-role: AccessibleRole.groupbox;
+                accessible-label: "Conexão com o daemon";
+                vertical-stretch: 0;
                 EmptyState {
                     icon: Icons.daemon;
+                    vertical-stretch: 0;
+                    alignment: center;
                     title: "Daemon desconectado";
-                    hint: AppState.conn-note;
+                    hint: DaemonState.unreachable-note != "" ? DaemonState.unreachable-note
+                        : AppState.conn-note != "" ? AppState.conn-note
+                        : "A interface não encontrou o socket do daemon.";
+                }
+                if AppState.socket-path != "": KV { key: "Socket esperado"; value: AppState.socket-path; mono: true; }
+                if AppState.daemon-starting: Banner {
+                    level: "info";
+                    text: AppState.conn-status;
                 }
                 HorizontalLayout {
                     alignment: center;
+                    spacing: Theme.sp-2;
                     Btn {
-                        text: "Iniciar o daemon";
+                        text: AppState.daemon-starting ? "Iniciando…" : "Iniciar o daemon";
                         kind: "primary";
                         icon: Icons.power;
                         has-icon: true;
-                        tooltip: "Inicia pela unidade systemd do usuário ou pelo binário kai-daemon";
+                        enabled: !AppState.daemon-starting;
+                        tooltip: "Inicia pela unidade systemd do usuário ou pelo binário kai-daemon, no mesmo socket da interface";
                         clicked => { DaemonState.start(); }
                     }
+                }
+                if AppState.socket-path != "": MonoBox {
+                    label: "Comando para iniciar o daemon no mesmo socket";
+                    text: "kai-daemon --socket " + AppState.socket-path;
                 }
             }
 
@@ -91,7 +163,7 @@ export component DaemonScreen inherits Rectangle {
                 accessible-role: AccessibleRole.groupbox;
                 accessible-label: "Estado do daemon";
                 SectionTitle { text: "Estado"; }
-                if DaemonState.loading: Caption { text: "Carregando…"; }
+                if DaemonState.loading: Caption { text: "Carregando estado do daemon…"; }
                 for kv in DaemonState.status: KV { key: kv.key; value: kv.value; }
             }
 
@@ -102,7 +174,7 @@ export component DaemonScreen inherits Rectangle {
                     spacing: Theme.sp-2;
                     SectionTitle { text: "Diagnóstico"; horizontal-stretch: 1; vertical-alignment: center; }
                     Btn {
-                        text: "Executar diagnóstico";
+                        text: DaemonState.doctor-loading ? "Verificando…" : "Executar diagnóstico";
                         icon: Icons.check;
                         has-icon: true;
                         compact: true;
@@ -110,7 +182,7 @@ export component DaemonScreen inherits Rectangle {
                         clicked => { DaemonState.run-doctor(); }
                     }
                 }
-                if DaemonState.doctor-loading: Caption { text: "Verificando…"; }
+                if DaemonState.doctor-loading: Caption { text: "Verificando instalação, socket, permissões e provedores…"; }
                 for w in DaemonState.warnings: Banner { text: w; level: "warning"; }
                 for kv in DaemonState.doctor: KV { key: kv.key; value: kv.value; }
                 if DaemonState.doctor-json != "": HorizontalLayout {
@@ -123,9 +195,8 @@ export component DaemonScreen inherits Rectangle {
                     }
                 }
                 if DaemonState.show-json && DaemonState.doctor-json != "": MonoBox {
+                    label: "JSON do diagnóstico";
                     text: DaemonState.doctor-json;
-                    accessible-role: AccessibleRole.text;
-                    accessible-label: "JSON do diagnóstico";
                 }
             }
 
@@ -137,13 +208,14 @@ export component DaemonScreen inherits Rectangle {
                 HorizontalLayout {
                     alignment: start;
                     Btn {
-                        text: "Recarregar configuração";
+                        text: DaemonState.reloading ? "Recarregando…" : "Recarregar configuração";
                         icon: Icons.refresh;
                         has-icon: true;
                         enabled: !DaemonState.reloading;
                         clicked => { DaemonState.reload(); }
                     }
                 }
+                if DaemonState.reloading: Caption { text: "Recarregando; a confirmação só aparece depois da resposta do daemon."; }
                 Banner { text: DaemonState.reload-note; level: "success"; }
                 for w in DaemonState.reload-warnings: Banner { text: w; level: "warning"; }
                 if DaemonState.restart-required.length > 0: Banner {
@@ -157,7 +229,11 @@ export component DaemonScreen inherits Rectangle {
                 accessible-role: AccessibleRole.groupbox;
                 accessible-label: "Desligar";
                 SectionTitle { text: "Desligar"; }
-                Caption { text: "Encerra o processo do daemon. Execuções em andamento são interrompidas."; }
+                Caption { text: "Encerra o processo do daemon. Execuções em andamento são interrompidas; a interface fica desconectada até ele voltar."; }
+                if DaemonState.shutdown-requested && !DaemonState.confirm-shutdown: Banner {
+                    level: "info";
+                    text: "Desligamento solicitado. O estado só muda quando a conexão cair; use Iniciar o daemon para voltar.";
+                }
                 if !DaemonState.confirm-shutdown: HorizontalLayout {
                     alignment: start;
                     Btn {
@@ -165,12 +241,13 @@ export component DaemonScreen inherits Rectangle {
                         kind: "danger";
                         icon: Icons.power;
                         has-icon: true;
+                        enabled: !DaemonState.shutdown-requested;
                         clicked => { DaemonState.ask-shutdown(); }
                     }
                 }
                 if DaemonState.confirm-shutdown: VerticalLayout {
                     spacing: Theme.sp-2;
-                    Banner { level: "warning"; text: "Tem certeza? O daemon será encerrado agora."; }
+                    Banner { level: "warning"; text: "Tem certeza? O daemon será encerrado agora e as execuções em andamento serão interrompidas."; }
                     HorizontalLayout {
                         spacing: Theme.sp-2;
                         alignment: start;

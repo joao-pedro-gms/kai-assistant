@@ -13,10 +13,12 @@
 
 use crate::estimate_tokens;
 use serde_json::{json, Value};
-use std::io::Write;
+use std::io::{self, Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::{net::UnixStream, process::CommandExt};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompressOutcome {
@@ -419,6 +421,28 @@ if isinstance(c, list):
 json.dump({"text": c, "tokens_before": r.tokens_before, "tokens_after": r.tokens_after}, sys.stdout)
 "#;
 
+const INPUT_LIMIT: usize = 8 * 1024 * 1024;
+const STDOUT_LIMIT: usize = 8 * 1024 * 1024;
+const STDERR_LIMIT: usize = 64 * 1024;
+
+// Bound the encoded request as well as the original text (JSON can expand it).
+#[derive(Default)]
+struct ExternalInput(Vec<u8>);
+
+impl Write for ExternalInput {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > INPUT_LIMIT - self.0.len() {
+            return Err(io::Error::other("limite de stdin (8 MiB) excedido"));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 impl ExternalHeadroom {
     pub fn new(python: PathBuf, model: String) -> Self {
         Self { python, model }
@@ -445,44 +469,42 @@ impl ExternalHeadroom {
 
     /// Is `headroom` importable by this interpreter? (Offline, short timeout.)
     pub fn available(python: &std::path::Path) -> bool {
-        let out = Command::new(python)
-            .args([
+        run_external(
+            Command::new(python).args([
                 "-c",
                 "import headroom; print(getattr(headroom, '__version__', 'ok'))",
-            ])
-            .env("HEADROOM_OFFLINE", "1")
-            .stdin(Stdio::null())
-            .output();
-        match out {
-            Ok(o) => o.status.success(),
-            Err(_) => false,
-        }
+            ]),
+            &[],
+            Duration::from_secs(3),
+        )
+        .is_ok_and(|out| out.status.success())
     }
 
     pub fn compress_text(&self, text: &str) -> Result<CompressOutcome, String> {
-        let payload = json!({"text": text, "model": self.model}).to_string();
-        let mut child = Command::new(&self.python)
-            .args(["-c", EXTERNAL_SCRIPT])
-            .env("HEADROOM_OFFLINE", "1")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("spawn python falhou: {e}"))?;
-        {
-            let mut stdin = child.stdin.take().ok_or("stdin indisponível")?;
-            stdin
-                .write_all(payload.as_bytes())
-                .map_err(|e| e.to_string())?;
-            drop(stdin);
+        #[derive(serde::Serialize)]
+        struct Request<'a> {
+            text: &'a str,
+            model: &'a str,
         }
-        let output = wait_with_timeout(child, Duration::from_secs(30))?;
+        let mut payload = ExternalInput::default();
+        serde_json::to_writer(
+            &mut payload,
+            &Request {
+                text,
+                model: &self.model,
+            },
+        )
+        .map_err(|e| format!("headroom externo: {e}"))?;
+        let output = run_external(
+            Command::new(&self.python).args(["-c", EXTERNAL_SCRIPT]),
+            &payload.0,
+            Duration::from_secs(30),
+        )?;
         if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr)
-                .chars()
-                .take(500)
-                .collect::<String>();
-            return Err(format!("headroom externo falhou: {err}"));
+            return Err(external_error(
+                &format!("falhou ({})", output.status),
+                &output.stderr,
+            ));
         }
         let v: Value = serde_json::from_slice(&output.stdout)
             .map_err(|e| format!("resposta inválida do headroom: {e}"))?;
@@ -569,40 +591,174 @@ impl ExternalHeadroom {
     }
 }
 
-fn wait_with_timeout(
-    mut child: std::process::Child,
-    timeout: Duration,
-) -> Result<std::process::Output, String> {
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        match child.try_wait().map_err(|e| e.to_string())? {
-            Some(_) => {
-                let mut out = Vec::new();
-                if let Some(mut so) = child.stdout.take() {
-                    let _ = so.read_to_end(&mut out);
-                }
-                let mut err = Vec::new();
-                if let Some(mut se) = child.stderr.take() {
-                    let _ = se.read_to_end(&mut err);
-                }
-                return Ok(std::process::Output {
-                    status: child.wait().map_err(|e| e.to_string())?,
-                    stdout: out,
-                    stderr: err,
-                });
-            }
-            None => {
-                if std::time::Instant::now() > deadline {
-                    let _ = child.kill();
-                    return Err("headroom externo estourou o timeout de 30s".into());
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
+fn external_error(message: &str, stderr: &[u8]) -> String {
+    let diagnostic: String = String::from_utf8_lossy(stderr)
+        .trim()
+        .chars()
+        .take(500)
+        .collect();
+    if diagnostic.is_empty() {
+        format!("headroom externo {message}")
+    } else {
+        format!("headroom externo {message}: {diagnostic}")
+    }
+}
+
+fn run_external(cmd: &mut Command, input: &[u8], timeout: Duration) -> Result<Output, String> {
+    // Only the parent's ends are nonblocking. The Python JSON protocol still
+    // uses ordinary blocking stdio, while every parent read/write has the same deadline.
+    fn channel() -> Result<(UnixStream, Stdio), String> {
+        let (parent, child) = UnixStream::pair().map_err(|e| format!("canal do headroom: {e}"))?;
+        parent
+            .set_nonblocking(true)
+            .map_err(|e| format!("canal do headroom: {e}"))?;
+        Ok((parent, Stdio::from(OwnedFd::from(child))))
+    }
+
+    let (stdin, child_stdin) = if input.is_empty() {
+        (None, Stdio::null())
+    } else {
+        let (stdin, child_stdin) = channel()?;
+        (Some(stdin), child_stdin)
+    };
+    let (stdout, child_stdout) = channel()?;
+    let (stderr, child_stderr) = channel()?;
+    let deadline = Instant::now() + timeout;
+    let child = cmd
+        .env("HEADROOM_OFFLINE", "1")
+        .stdin(child_stdin)
+        .stdout(child_stdout)
+        .stderr(child_stderr)
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("spawn python falhou: {e}"));
+    // Command keeps its own copies of child-side descriptors. Close those
+    // copies before waiting for EOF.
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = child?;
+    let mut stderr_bytes = Vec::new();
+    match exchange(
+        &mut child,
+        stdin,
+        stdout,
+        stderr,
+        input,
+        &mut stderr_bytes,
+        deadline,
+    ) {
+        Ok((status, _, false)) if status.success() => Err(external_error(
+            "fechou stdin antes de receber a entrada",
+            &stderr_bytes,
+        )),
+        Ok((status, stdout, _)) => Ok(Output {
+            status,
+            stdout,
+            stderr: stderr_bytes,
+        }),
+        Err(error) => {
+            stop_external(&mut child);
+            Err(external_error(&error.to_string(), &stderr_bytes))
         }
     }
 }
 
-use std::io::Read as _;
+fn read_pipe(pipe: &mut Option<UnixStream>, buffer: &mut [u8]) -> io::Result<usize> {
+    let Some(stream) = pipe else {
+        return Ok(0);
+    };
+    match stream.read(buffer) {
+        Ok(0) => {
+            *pipe = None;
+            Ok(0)
+        }
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ) =>
+        {
+            Ok(0)
+        }
+        result => result,
+    }
+}
+
+fn exchange(
+    child: &mut Child,
+    mut stdin: Option<UnixStream>,
+    stdout: UnixStream,
+    stderr: UnixStream,
+    mut input: &[u8],
+    stderr_bytes: &mut Vec<u8>,
+    deadline: Instant,
+) -> io::Result<(std::process::ExitStatus, Vec<u8>, bool)> {
+    let (mut stdout, mut stderr) = (Some(stdout), Some(stderr));
+    let mut stdout_bytes = Vec::new();
+    let mut buffer = [0; 8192];
+    loop {
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "estourou o timeout",
+            ));
+        }
+        let stderr_read = read_pipe(&mut stderr, &mut buffer)?;
+        let keep = stderr_read.min(STDERR_LIMIT - stderr_bytes.len());
+        stderr_bytes.extend_from_slice(&buffer[..keep]);
+        let stdout_read = read_pipe(&mut stdout, &mut buffer)?;
+        if stdout_read > STDOUT_LIMIT - stdout_bytes.len() {
+            return Err(io::Error::other("excedeu o limite de stdout (8 MiB)"));
+        }
+        stdout_bytes.extend_from_slice(&buffer[..stdout_read]);
+
+        let mut written = 0;
+        if let Some(stream) = &mut stdin {
+            match stream.write(&input[..input.len().min(buffer.len())]) {
+                Ok(n) => {
+                    written = n;
+                    input = &input[n..];
+                    if input.is_empty() {
+                        stdin = None; // EOF for json.load(sys.stdin).
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => stdin = None,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(e) => return Err(e),
+            }
+        }
+
+        // Delay reaping until EOF, so a descendant retaining a descriptor can't
+        // hang the exchange or leave the process group without a reserved PID.
+        if stdout.is_none() && stderr.is_none() {
+            if let Some(status) = child.try_wait()? {
+                return Ok((status, stdout_bytes, input.is_empty()));
+            }
+        }
+        if (stderr_read | stdout_read | written) == 0 {
+            std::thread::sleep(
+                Duration::from_millis(5).min(deadline.saturating_duration_since(Instant::now())),
+            );
+        }
+    }
+}
+
+fn stop_external(child: &mut Child) {
+    extern "C" {
+        fn kill(pid: std::ffi::c_int, signal: std::ffi::c_int) -> std::ffi::c_int;
+    }
+    const SIGKILL: std::ffi::c_int = 9;
+    // SAFETY: process_group(0) makes the still-unreaped child the leader;
+    // a negative PID signals only that dedicated group.
+    unsafe { kill(-(child.id() as std::ffi::c_int), SIGKILL) };
+    let _ = child.kill();
+    let _ = child.wait();
+}
 
 #[cfg(test)]
 mod tests {
@@ -720,5 +876,73 @@ mod tests {
         assert_eq!(out.tokens_after, 25);
         assert!(out.text.contains("FATAL"));
         assert!(out.changed);
+    }
+
+    #[test]
+    fn external_streams_large_io_without_waiting_for_exit() {
+        let input = vec![b'x'; 1024 * 1024];
+        let output = run_external(
+            Command::new("python3").args([
+                "-I",
+                "-c",
+                r#"
+import json, sys
+sys.stderr.write("a" * (1024 * 1024))
+json.dump({"text": "b" * (1024 * 1024)}, sys.stdout)
+sys.stdout.flush()
+assert len(sys.stdin.buffer.read()) == 1024 * 1024
+"#,
+            ]),
+            &input,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stderr.len(), STDERR_LIMIT);
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(value["text"].as_str().unwrap().len(), 1024 * 1024);
+    }
+
+    #[test]
+    fn external_timeout_preserves_stderr_and_reaps_even_with_blocked_stdin() {
+        let input = vec![b'x'; 1024 * 1024];
+        let start = Instant::now();
+        let error = run_external(
+            Command::new("python3").args([
+                "-I",
+                "-c",
+                "import os, sys, time; print(os.getpid(), file=sys.stderr, flush=True); time.sleep(30)",
+            ]),
+            &input,
+            Duration::from_secs(1),
+        )
+        .unwrap_err();
+        assert!(start.elapsed() < Duration::from_secs(5));
+        let pid: u32 = error
+            .strip_prefix("headroom externo estourou o timeout: ")
+            .unwrap_or_else(|| panic!("diagnóstico ausente: {error}"))
+            .parse()
+            .unwrap();
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+    }
+
+    #[test]
+    fn external_rejects_encoded_input_and_stdout_above_their_limits() {
+        let client = ExternalHeadroom::new(PathBuf::from("/nonexistent/python"), "test".into());
+        let escaped_input = "\0".repeat(INPUT_LIMIT / 2);
+        let error = client.compress_text(&escaped_input).unwrap_err();
+        assert!(error.contains("limite de stdin"), "{error}");
+
+        let error = run_external(
+            Command::new("python3").args([
+                "-I",
+                "-c",
+                "import sys; sys.stdout.write('x' * (9 * 1024 * 1024))",
+            ]),
+            &[],
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(error.contains("limite de stdout"), "{error}");
     }
 }

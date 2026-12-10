@@ -38,10 +38,13 @@ fn open() -> (H, Over) {
                 {"name": "mcp:git:status", "description": "Status do git", "schema": {}}
             ])),
             "config.get" => Ok(json!({"providers": [], "routing": routing()})),
+            "daemon.status" => Ok(json!({"capabilities": {"local_only": true}})),
+            "routing.explain" if c.params["preflight"] == true => Ok(json!({
+                "preflight": true, "classifier": null
+            })),
             "routing.explain" => Ok(json!({
                 "route": "rules", "source": "rules", "confidence": 0.75,
-                "chain": [{"provider": "openai", "model": "gpt-x"},
-                          {"provider": "local", "model": "llama"}],
+                "chain": [{"provider": "local", "model": "llama"}],
                 "detail": {"why": "regra padrão"}
             })),
             "config.section_set" => {
@@ -53,6 +56,8 @@ fn open() -> (H, Over) {
     // Janela alta: os testes só alcançam o que está dentro da área visível.
     h.ui.window()
         .set_size(slint::LogicalSize::new(1300.0, 1600.0));
+    // Sem assistente no connect: a tela é o alvo do teste, não o onboarding.
+    h.ctx.prefs.borrow_mut().onboarding_done = true;
     h.connect();
     h.ctx.navigate("tools");
     h.settle();
@@ -131,7 +136,7 @@ fn explain_sends_prompt_and_flags_and_shows_route() {
     assert_eq!(s.get_route(), "rules");
     assert_eq!(s.get_source(), "rules");
     assert_eq!(s.get_confidence(), "75%");
-    assert_eq!(s.get_chain(), "openai/gpt-x → local/llama");
+    assert_eq!(s.get_chain(), "local/llama");
     assert!(s.get_detail().contains("regra padrão"));
 }
 
@@ -194,7 +199,74 @@ fn invalid_chain_line_is_refused_locally() {
     press(&h.ui, "Salvar roteamento");
     h.settle();
     assert!(h.fake.last("config.section_set").is_none());
-    assert!(st(&h).get_routing_error().contains("só-um-nome"));
+    assert!(st(&h)
+        .get_routing_error()
+        .contains("Cadeia padrão: Linha inválida (1)"));
+}
+
+#[test]
+fn classifier_is_disclosed_before_any_prompt_and_confirmation_sends_once() {
+    let (h, over) = open();
+    *over.borrow_mut() = Box::new(|c| {
+        (c.method == "routing.explain" && c.params["preflight"] == true).then(|| {
+            Ok(json!({
+                "preflight": true, "classifier": {"provider": "mock", "model": "classifier"}
+            }))
+        })
+    });
+    let s = st(&h);
+    s.set_prompt("texto de teste".into());
+    h.fake.clear();
+    s.invoke_explain();
+    s.invoke_explain();
+    h.settle();
+    assert_eq!(h.fake.methods(), vec!["routing.explain"]);
+    assert!(h
+        .fake
+        .last("routing.explain")
+        .unwrap()
+        .params
+        .get("prompt")
+        .is_none());
+    assert_eq!(s.get_classifier(), "mock/classifier");
+    press(&h.ui, "Consultar classificador");
+    s.invoke_confirm_explain();
+    h.settle();
+    assert_eq!(h.fake.methods(), vec!["routing.explain", "routing.explain"]);
+    let call = h.fake.last("routing.explain").unwrap();
+    assert_eq!(call.params["prompt"], "texto de teste");
+    assert_eq!(
+        call.params["expected_classifier"],
+        json!({"provider": "mock", "model": "classifier"})
+    );
+}
+
+#[test]
+fn legacy_daemon_does_not_receive_prompt() {
+    let (h, over) = open();
+    *over.borrow_mut() = Box::new(|c| match c.method.as_str() {
+        "daemon.status" | "routing.explain" => Some(Ok(json!({"source": "rules"}))),
+        _ => None,
+    });
+    let s = st(&h);
+    s.set_prompt("texto de teste".into());
+    s.set_local_only(true);
+    h.fake.clear();
+    s.invoke_explain();
+    h.settle();
+    assert_eq!(h.fake.methods(), vec!["daemon.status"]);
+    assert!(s.get_explain_error().contains("não foi enviado"));
+    s.set_local_only(false);
+    s.invoke_explain();
+    h.settle();
+    assert!(h
+        .fake
+        .last("routing.explain")
+        .unwrap()
+        .params
+        .get("prompt")
+        .is_none());
+    assert!(!s.get_explained());
 }
 
 #[test]

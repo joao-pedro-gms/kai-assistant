@@ -26,6 +26,9 @@ export global MediaState {
     // 4 escuta, 5 embeddings, 6 decisões, 7 modelos, 8 reordenação.
     in-out property <int> op: 0;
     in property <[MediaResult]> results;
+    in property <string> picking;
+    in property <string> pick-error;
+    in property <string> open-error;
 
     // Campos comuns
     in-out property <string> provider;
@@ -71,6 +74,8 @@ component OpBtn inherits Btn {
     in property <int> op;
     kind: MediaState.op == root.op ? "selected" : "secondary";
     compact: true;
+    accessible-item-selectable: true;
+    accessible-item-selected: MediaState.op == root.op;
     horizontal-stretch: 1;
     clicked => { MediaState.op = root.op; }
 }
@@ -97,6 +102,7 @@ component FileRow inherits HorizontalLayout {
             text: kind == "image" ? "Escolher imagem" : "Escolher áudio";
             icon: Icons.attach;
             has-icon: true;
+            enabled: MediaState.picking == "";
             clicked => { MediaState.pick(root.kind); }
         }
     }
@@ -250,6 +256,10 @@ export component MediaScreen inherits Rectangle {
                     Field { label: "Quantos manter"; placeholder: "5"; text <=> MediaState.rerank-top; }
                 }
 
+                Caption { text: "O pedido é enviado ao provedor configurado (ou ao indicado acima) somente ao executar; ele não sai deste computador antes disso."; }
+                Banner { text: MediaState.picking != "" ? "Abrindo o seletor de arquivo de " + MediaState.picking + "…" : ""; level: "info"; }
+                Banner { text: MediaState.pick-error; }
+                Banner { text: MediaState.open-error; }
                 HorizontalLayout {
                     spacing: Theme.sp-2;
                     alignment: end;
@@ -267,6 +277,10 @@ export component MediaScreen inherits Rectangle {
             }
 
             Banner { text: r.error; }
+            if r.busy && (r.text != "" || r.has-image || r.file != ""): Banner {
+                text: "Aguardando a nova execução; o resultado abaixo é o da execução anterior.";
+                level: "info";
+            }
 
             if r.text != "" || r.has-image || r.file != "": Card {
                 accessible-role: AccessibleRole.groupbox;

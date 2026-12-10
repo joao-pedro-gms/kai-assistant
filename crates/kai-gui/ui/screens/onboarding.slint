@@ -33,8 +33,15 @@ export global OnboardingState {
     in property <bool> test-ok: false;
     in property <string> test-detail;
     in property <string> reply;
+    // Conversa de demonstração: destino e mensagem aparecem antes do envio.
+    in property <string> demo-title;
+    in property <string> demo-prompt;
+    in property <bool> can-cancel: false;
 
     callback refresh();
+    callback cancel-first();
+    // Notificação pós-fecho para o shell restaurar o foco (true = concluído).
+    callback closed(bool);
     callback next();
     callback back();
     callback skip();
@@ -90,14 +97,21 @@ component PresetBtn inherits Rectangle {
     height: 54px;
     border-radius: Theme.radius-m;
     background: selected ? Theme.accent.with-alpha(0.16) : touch.has-hover ? Theme.glass-hover : Theme.glass;
-    border-width: selected ? 2px : 1px;
-    border-color: selected ? Theme.accent : Theme.glass-edge-2;
+    border-width: selected || keys.has-focus ? 2px : 1px;
+    border-color: selected || keys.has-focus ? Theme.accent : Theme.glass-edge-2;
     accessible-role: AccessibleRole.button;
     accessible-label: "Escolher provedor " + preset.id;
+    accessible-description: preset.base-url;
     accessible-checkable: true;
     accessible-checked: selected;
     accessible-action-default => { root.picked(); }
     animate background { duration: Theme.fast; }
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n") { root.picked(); return accept; }
+            return reject;
+        }
+    }
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.picked(); }
@@ -123,7 +137,20 @@ export component OnboardingScreen inherits Glass {
     radius: Theme.radius-xl;
     accessible-role: AccessibleRole.groupbox;
     accessible-label: "Assistente de primeira execução";
+    // O shell chama focus-entry() ao abrir; Escape sai pela mesma via de Pular.
+    forward-focus: skip;
 
+    public function focus-entry() { skip.focus(); }
+
+    // Escape sai pela mesma via de Pular; o shell não precisa interceptar.
+    main-scope := FocusScope {
+        capture-key-pressed(e) => {
+            if (e.text == "\u{1b}") {
+                OnboardingState.skip();
+                return accept;
+            }
+            return reject;
+        }
     VerticalLayout {
         padding: Theme.sp-5;
         spacing: Theme.sp-3;
@@ -142,10 +169,12 @@ export component OnboardingScreen inherits Glass {
                 horizontal-stretch: 1;
                 vertical-alignment: center;
             }
-            Btn {
+            skip := Btn {
                 text: "Pular";
                 accessible-label: "Pular o assistente";
-                tooltip: "Fechar o assistente; dá para refazer nas Configurações";
+                tooltip: OnboardingState.busy
+                    ? "Fechar agora: a operação em andamento não continua nesta janela"
+                    : "Fechar o assistente; dá para refazer nas Configurações";
                 kind: "ghost";
                 compact: true;
                 clicked => { OnboardingState.skip(); }
@@ -283,16 +312,35 @@ export component OnboardingScreen inherits Glass {
 
                 if OnboardingState.step == 4: VerticalLayout {
                     spacing: Theme.sp-3;
-                    Subtitle { text: "Por fim, uma primeira conversa de verdade. A mensagem aparece também na Conversa."; }
+                    Subtitle { text: "Por fim, uma primeira conversa de verdade. Ela usa uma conversa de demonstração própria e fica salva em Sessões."; }
+                    KV { key: "Conversa"; value: OnboardingState.demo-title; }
+                    KV { key: "Mensagem"; value: OnboardingState.demo-prompt; }
+                    Caption {
+                        text: OnboardingState.busy
+                            ? "Se a conexão cair, o resultado é conferido ao reconectar; não reenviamos sozinhos."
+                            : "O envio cria a conversa, envia a mensagem e espera a resposta.";
+                    }
                     HorizontalLayout {
                         alignment: start;
+                        spacing: Theme.sp-2;
                         Btn {
                             text: "Enviar mensagem de teste";
                             icon: Icons.send;
                             has-icon: true;
                             kind: "primary";
-                            enabled: !OnboardingState.busy;
+                            enabled: !OnboardingState.busy && AppState.connected;
+                            tooltip: AppState.connected ? "Criar a demonstração e enviar" : "Sem conexão: inicie o daemon no passo 1";
                             clicked => { OnboardingState.send-first(); }
+                        }
+                        if OnboardingState.busy: Btn {
+                            text: "Cancelar";
+                            icon: Icons.stop;
+                            has-icon: true;
+                            kind: "danger";
+                            compact: true;
+                            enabled: OnboardingState.can-cancel;
+                            tooltip: OnboardingState.can-cancel ? "Pedir o cancelamento desta demonstração" : "Cancelamento já solicitado";
+                            clicked => { OnboardingState.cancel-first(); }
                         }
                     }
                 }
@@ -302,6 +350,9 @@ export component OnboardingScreen inherits Glass {
                     Banner { text: "Tudo pronto: o kAI respondeu."; level: "success"; }
                     Caption { text: "Resposta"; }
                     Body { text: OnboardingState.reply; }
+                    Caption {
+                        text: "O provedor e a rota foram salvos. A conversa de demonstração continua em Sessões; Pular mantém o que já foi concluído.";
+                    }
                 }
             }
         }
@@ -332,5 +383,6 @@ export component OnboardingScreen inherits Glass {
                 clicked => { OnboardingState.finish(); }
             }
         }
+    }
     }
 }
