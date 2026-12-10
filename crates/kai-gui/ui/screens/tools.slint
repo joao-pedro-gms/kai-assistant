@@ -293,6 +293,7 @@ component ChainsCard inherits Card {
 }
 
 component CategoriesCard inherits Card {
+    in property <bool> narrow: false;
     accessible-role: AccessibleRole.groupbox;
     accessible-label: "Categorias próprias";
     SectionTitle { text: "2 · Categorias próprias"; }
@@ -417,7 +418,25 @@ component CategoriesCard inherits Card {
         placeholder: "ex.: anthropic/claude-sonnet-4.5";
         text <=> ToolsState.chain-model-manual;
     }
-    HorizontalLayout {
+    if !root.narrow: HorizontalLayout {
+        spacing: Theme.sp-2;
+        alignment: start;
+        Btn {
+            text: "Buscar modelos do provedor";
+            icon: Icons.refresh;
+            has-icon: true;
+            compact: true;
+            clicked => { ToolsState.fetch-chain-models(); }
+        }
+        Btn {
+            text: "Adicionar modelo à cadeia";
+            icon: Icons.check;
+            has-icon: true;
+            kind: "primary";
+            clicked => { ToolsState.add-chain-entry(); }
+        }
+    }
+    if root.narrow: VerticalLayout {
         spacing: Theme.sp-2;
         Btn {
             text: "Buscar modelos do provedor";
@@ -567,7 +586,7 @@ export component ToolsScreen inherits Rectangle {
                     padding-right: Theme.sp-3;
                     spacing: Theme.sp-3;
                     ChainsCard { }
-                    CategoriesCard { }
+                    CategoriesCard { narrow: !wide; }
                     JudgeCard { }
                     ExplainCard { }
                     Rectangle { vertical-stretch: 1; }
@@ -580,7 +599,7 @@ export component ToolsScreen inherits Rectangle {
                 padding-right: Theme.sp-3;
                 spacing: Theme.sp-3;
                 ChainsCard { }
-                CategoriesCard { }
+                CategoriesCard { narrow: !wide; }
                 JudgeCard { }
                 ExplainCard { }
                 ToolsList { }
