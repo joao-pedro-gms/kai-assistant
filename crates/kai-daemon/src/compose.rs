@@ -112,12 +112,21 @@ fn expand_skill_command(rest: &str, _original: &str, ctx: &ComposeCtx<'_>) -> St
             skill_names(ctx.skills)
         );
     }
+    // O corpo da skill conta para o mesmo teto total do turno.
+    let mut budget = MAX_TOTAL_BYTES;
     match find_skill(ctx.skills, name) {
         Some(s) => {
-            let mut out = skill_block(s);
+            let block = skill_block(s);
+            let mut out = if block.len() > budget {
+                budget = 0;
+                format!("[corte /skill {name}: teto de expansão do turno (64 KiB) atingido]")
+            } else {
+                budget -= block.len();
+                block
+            };
             if !remainder.is_empty() {
                 out.push('\n');
-                out.push_str(&expand_refs(remainder, ctx));
+                out.push_str(&expand_refs_budget(remainder, ctx, &mut budget));
             }
             out.trim_start().to_string()
         }
@@ -126,9 +135,10 @@ fn expand_skill_command(rest: &str, _original: &str, ctx: &ComposeCtx<'_>) -> St
                 "[erro /skill {name}: skill desconhecida. Disponíveis: {}]",
                 skill_names(ctx.skills)
             );
+            budget = budget.saturating_sub(out.len());
             if !remainder.is_empty() {
                 out.push('\n');
-                out.push_str(&expand_refs(remainder, ctx));
+                out.push_str(&expand_refs_budget(remainder, ctx, &mut budget));
             }
             out
         }
@@ -136,9 +146,21 @@ fn expand_skill_command(rest: &str, _original: &str, ctx: &ComposeCtx<'_>) -> St
 }
 
 fn expand_refs(prompt: &str, ctx: &ComposeCtx<'_>) -> String {
+    let mut budget = MAX_TOTAL_BYTES;
+    expand_refs_budget(prompt, ctx, &mut budget)
+}
+
+/// Núcleo que seria referência (espelha o despacho de `render_ref`), usado
+/// para não ler arquivo quando o orçamento já zerou.
+fn is_ref_core(core: &str) -> bool {
+    core.starts_with("skill:")
+        || core.starts_with("project:")
+        || core.contains('/')
+}
+
+fn expand_refs_budget(prompt: &str, ctx: &ComposeCtx<'_>, budget: &mut usize) -> String {
     let chars: Vec<char> = prompt.chars().collect();
     let mut out = String::with_capacity(prompt.len());
-    let mut budget = MAX_TOTAL_BYTES;
     let mut prev_ws = true;
     let mut i = 0;
     while i < chars.len() {
@@ -162,16 +184,21 @@ fn expand_refs(prompt: &str, ctx: &ComposeCtx<'_>) -> String {
                 .map(|(idx, ch)| idx + ch.len_utf8())
                 .unwrap_or(0);
             let (core, suffix) = token.split_at(core_len);
-            let rendered = render_ref(core, ctx);
+            // Orçamento zerado: marcador de corte sem tocar no disco.
+            let rendered = if *budget == 0 && is_ref_core(core) {
+                Some(format!("[corte @{core}: teto de expansão do turno (64 KiB) atingido]"))
+            } else {
+                render_ref(core, ctx)
+            };
             match rendered {
                 Some(block) => {
-                    if block.len() > budget {
+                    if block.len() > *budget {
                         out.push_str(&format!(
                             "[corte @{core}: teto de expansão do turno (64 KiB) atingido]"
                         ));
-                        budget = 0;
+                        *budget = 0;
                     } else {
-                        budget -= block.len();
+                        *budget -= block.len();
                         out.push_str(&block);
                     }
                     out.push_str(suffix);
@@ -249,21 +276,29 @@ fn rel_display(path: &Path, workspace: &Path) -> String {
 fn dir_block(dir: &Path, label: &str) -> String {
     let mut names: Vec<String> = Vec::new();
     let mut truncated = false;
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        let mut entries: Vec<_> = rd.flatten().collect();
-        entries.sort_by_key(|e| e.file_name());
-        for e in entries {
-            if names.len() >= MAX_DIR_ENTRIES {
-                truncated = true;
-                break;
+    let read_err = match std::fs::read_dir(dir) {
+        Err(e) => Some(e),
+        Ok(rd) => {
+            let mut entries: Vec<_> = rd.flatten().collect();
+            entries.sort_by_key(|e| e.file_name());
+            for e in entries {
+                if names.len() >= MAX_DIR_ENTRIES {
+                    truncated = true;
+                    break;
+                }
+                let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                names.push(format!(
+                    "{}{}",
+                    e.file_name().to_string_lossy(),
+                    if is_dir { "/" } else { "" }
+                ));
             }
-            let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
-            names.push(format!(
-                "{}{}",
-                e.file_name().to_string_lossy(),
-                if is_dir { "/" } else { "" }
-            ));
+            None
         }
+    };
+    if let Some(e) = read_err {
+        let body = format!("(erro ao listar: {e})");
+        return format!("\n<<<@pasta {label} (listagem de 1 nível)>>>\n{body}\n<<<@/pasta>>>\n");
     }
     let mut body = names.join("\n");
     if truncated {
@@ -276,9 +311,9 @@ fn dir_block(dir: &Path, label: &str) -> String {
 }
 
 /// Lê um arquivo de texto com teto de 16 KiB: cabeça+cauda com marcador de
-/// corte. Arquivos curtos exigem UTF-8 estrito (binário vira erro explícito);
-/// nos cortes longos as fatias usam leitura tolerante para não falhar na
-/// fronteira do caractere.
+/// corte. Arquivos curtos exigem UTF-8 estrito. Nos cortes longos, binário
+/// (NUL na cabeça ou na cauda) também vira erro explícito; a leitura
+/// tolerante (`lossy`) fica só para a fronteira do caractere no corte.
 fn read_head_tail(path: &Path) -> Result<String, String> {
     let len = std::fs::metadata(path)
         .map(|m| m.len() as usize)
@@ -294,6 +329,9 @@ fn read_head_tail(path: &Path) -> Result<String, String> {
     f.seek(SeekFrom::End(-(half as i64))).map_err(|e| e.to_string())?;
     let mut tail = vec![0u8; half];
     f.read_exact(&mut tail).map_err(|e| e.to_string())?;
+    if head.contains(&0) || tail.contains(&0) {
+        return Err("arquivo não é UTF-8 (binário detectado)".to_string());
+    }
     Ok(format!(
         "{}\n[... corte: arquivo com {len} bytes; exibido o início e o fim ...]\n{}",
         String::from_utf8_lossy(&head),
@@ -430,5 +468,45 @@ mod tests {
         let out = run(&ws, &[], &[], "@notas/big.txt");
         assert!(out.contains("[... corte:"), "{out}");
         assert!(out.len() < 20_000, "{}", out.len());
+    }
+
+    #[test]
+    fn slash_skill_body_counts_toward_total_cap() {
+        let ws = fixture();
+        let mut big = skill();
+        big.name = "big".to_string();
+        big.instructions = "x".repeat(70_000);
+        let out = run(&ws, &[big], &[], "/skill big resto @nao/existe.txt");
+        assert!(out.contains("[corte /skill big"), "{out}");
+        assert!(!out.contains("não existe"), "ref apos corte nao deve ser lida: {out}");
+        assert!(out.len() < 5_000, "{}", out.len());
+    }
+
+    #[test]
+    fn refs_after_budget_zero_stop_reading() {
+        let ws = fixture();
+        std::fs::write(ws.join("notas/big.txt"), "x".repeat(20_000)).unwrap();
+        let prompt = "@notas/big.txt ".repeat(5) + "@nao/existe.txt";
+        let out = run(&ws, &[], &[], &prompt);
+        assert!(out.contains("[corte @nao/existe.txt"), "{out}");
+        assert!(!out.contains("[erro @nao/existe.txt"), "{out}");
+    }
+
+    #[test]
+    fn dir_listing_error_is_distinct_from_empty_dir() {
+        let ws = fixture();
+        let projects = vec![("sumiu".to_string(), ws.join("naoexiste"))];
+        let out = run(&ws, &[], &projects, "explore @project:sumiu");
+        assert!(out.contains("erro ao listar"), "{out}");
+        assert!(!out.contains("diretório vazio"), "{out}");
+    }
+
+    #[test]
+    fn long_binary_file_is_explicit_error() {
+        let ws = fixture();
+        std::fs::write(ws.join("notas/bin.dat"), vec![0u8; 20_000]).unwrap();
+        let out = run(&ws, &[], &[], "@notas/bin.dat");
+        assert!(out.contains("não é UTF-8"), "{out}");
+        assert!(!out.contains("<<<@arquivo"), "{out}");
     }
 }
