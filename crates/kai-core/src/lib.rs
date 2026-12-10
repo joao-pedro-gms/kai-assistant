@@ -23,6 +23,13 @@ pub struct AgentConfig {
     pub budget_tokens: u64,
     pub max_repeats: usize,
     pub keep_after_compaction: usize,
+    /// Modo de limites dinâmicos (ver `Limits`): desligado, `max_steps` e
+    /// `budget_tokens` são tetos rígidos (comportamento histórico).
+    pub dynamic_limits: bool,
+    /// Tetos absolutos de segurança no modo dinâmico. Valores menores que
+    /// os soft limits são ignorados (nunca encolhem o limite efetivo).
+    pub hard_max_steps: usize,
+    pub hard_budget_tokens: u64,
 }
 
 impl Default for AgentConfig {
@@ -34,9 +41,16 @@ impl Default for AgentConfig {
             budget_tokens: 200_000,
             max_repeats: 3,
             keep_after_compaction: 4,
+            dynamic_limits: false,
+            hard_max_steps: 64,
+            hard_budget_tokens: 1_000_000,
         }
     }
 }
+
+/// Incremento de cada extensão no modo dinâmico: +8 passos e +50% do
+/// orçamento corrente (sempre cortado nos tetos absolutos).
+pub const STEP_EXTENSION: usize = 8;
 
 #[derive(Debug, Clone)]
 pub enum AgentEvent {
@@ -80,6 +94,14 @@ pub enum AgentEvent {
         chain: String,
     },
     Notice(String),
+    /// Um soft limit foi estendido pelo juiz de progresso (modo dinâmico).
+    LimitsExtended {
+        reason: String,
+        step: usize,
+        spent: u64,
+        steps_limit: usize,
+        budget_limit: u64,
+    },
     Usage {
         input: u64,
         output: u64,
@@ -134,6 +156,106 @@ pub struct TurnOutcome {
 impl TurnOutcome {
     pub fn ok(&self) -> bool {
         self.error.is_none() && !self.cancelled
+    }
+}
+
+/// Resultado observável de uma ação executada, para o juiz de progresso.
+/// Sem I/O: só o que o loop já viu (ferramenta, chave de repetição, erro,
+/// saída não-vazia).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionOutcome {
+    pub tool: String,
+    /// `nome:args` — mesma chave do detector de laço (`max_repeats`).
+    pub repeat_key: String,
+    pub is_error: bool,
+    pub output_nonempty: bool,
+}
+
+/// Visão que o juiz recebe ao atingir um soft limit. Ponto de extensão
+/// futuro: um juiz baseado em modelo pode implementar `ProgressJudge`
+/// lendo esta mesma visão (nenhum campo novo seria necessário).
+#[derive(Debug, Clone)]
+pub struct ProgressView<'a> {
+    pub step: usize,
+    pub spent: u64,
+    pub steps_limit: usize,
+    pub budget_limit: u64,
+    pub hard_max_steps: usize,
+    pub hard_budget_tokens: u64,
+    pub recent: &'a [ActionOutcome],
+    /// A completion corrente produziu texto ou tool calls (evidência de
+    /// progresso antes da primeira ação executada, ex. estouro de
+    /// orçamento já na primeira chamada).
+    pub pending_content: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExtendDecision {
+    Extend { reason: String },
+    Stop { reason: String },
+}
+
+/// Juiz de progresso: decide, ao atingir um soft limit, se vale estender.
+/// Implementações devem ser puras e testáveis com fakes.
+pub trait ProgressJudge {
+    fn evaluate(&self, view: &ProgressView<'_>) -> ExtendDecision;
+}
+
+/// Heurística determinística padrão (sem modelo):
+/// - estende se a janela recente tem mais sucessos não-vazios que erros;
+/// - para com erros repetidos, repetição imediata da mesma chamada ou
+///   janela sem sucesso algum;
+/// - sem nenhuma ação executada, só estende com conteúdo pendente.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct HeuristicProgressJudge;
+
+impl ProgressJudge for HeuristicProgressJudge {
+    fn evaluate(&self, view: &ProgressView<'_>) -> ExtendDecision {
+        let window: &[ActionOutcome] = {
+            let n = view.recent.len().min(4);
+            &view.recent[view.recent.len() - n..]
+        };
+        if window.is_empty() {
+            return if view.pending_content {
+                ExtendDecision::Extend {
+                    reason: "completion com conteúdo antes da primeira ação".into(),
+                }
+            } else {
+                ExtendDecision::Stop {
+                    reason: "nenhuma ação executada e completion vazia".into(),
+                }
+            };
+        }
+        // Mesma chamada (ferramenta+args) duas vezes seguidas no fim: laço.
+        if window.len() >= 2 {
+            let tail = &window[window.len() - 2..];
+            if tail[0].repeat_key == tail[1].repeat_key {
+                return ExtendDecision::Stop {
+                    reason: format!("chamada repetida {} em sequência", tail[1].tool),
+                };
+            }
+        }
+        let good = window.iter().filter(|a| !a.is_error && a.output_nonempty).count();
+        let bad = window.iter().filter(|a| a.is_error).count();
+        if bad >= 2 && bad >= good {
+            return ExtendDecision::Stop {
+                reason: "erros repetidos sem progresso".into(),
+            };
+        }
+        if good == 0 {
+            return ExtendDecision::Stop {
+                reason: "sem sucesso com saída não-vazia na janela recente".into(),
+            };
+        }
+        if good > bad {
+            ExtendDecision::Extend {
+                reason: format!("{good} sucesso(s) não-vazio(s) vs {bad} erro(s) recentes"),
+            }
+        } else {
+            ExtendDecision::Stop {
+                reason: "progresso empatado com erros".into(),
+            }
+        }
     }
 }
 
@@ -227,7 +349,17 @@ pub fn run_turn(
     });
     let targets = routed.chain;
 
-    for step in 0..cfg.max_steps {
+    // Limites efetivos correntes. No modo fixo nunca mudam (comportamento
+    // histórico); no dinâmico o juiz pode estendê-los até os tetos absolutos.
+    let mut limit_steps = cfg.max_steps;
+    let mut budget_limit = cfg.budget_tokens;
+    let hard_steps = cfg.hard_max_steps.max(cfg.max_steps);
+    let hard_budget = cfg.hard_budget_tokens.max(cfg.budget_tokens);
+    let judge = HeuristicProgressJudge;
+    let mut recent: Vec<ActionOutcome> = Vec::new();
+    let mut step = 0usize;
+
+    while step < limit_steps {
         if host.cancelled() {
             outcome.cancelled = true;
             outcome.error = Some("run cancelada".into());
@@ -336,17 +468,33 @@ pub fn run_turn(
             }
         };
 
-        if spent > cfg.budget_tokens {
-            outcome.error = Some(format!(
-                "orçamento de tokens excedido ({spent}/{})",
-                cfg.budget_tokens
-            ));
-            host.emit(AgentEvent::Error(outcome.error.clone().unwrap_or_default()));
-            return outcome;
-        }
-
         let calls = completion.tool_calls();
         let text = completion.text();
+        if spent > budget_limit {
+            let pending = !calls.is_empty() || !text.is_empty();
+            let extended = cfg.dynamic_limits
+                && maybe_extend(
+                    &judge,
+                    step + 1,
+                    spent,
+                    &mut limit_steps,
+                    &mut budget_limit,
+                    hard_steps,
+                    hard_budget,
+                    false,
+                    true,
+                    &recent,
+                    pending,
+                    host,
+                );
+            if !extended {
+                outcome.error = Some(format!(
+                    "orçamento de tokens excedido ({spent}/{budget_limit})"
+                ));
+                host.emit(AgentEvent::Error(outcome.error.clone().unwrap_or_default()));
+                return outcome;
+            }
+        }
         let assistant = Message::assistant(completion.blocks.clone());
         messages.push(assistant.clone());
         outcome.messages.push(assistant);
@@ -366,7 +514,7 @@ pub fn run_turn(
         let mut results: Vec<Block> = Vec::new();
         for (call_id, name, args) in calls {
             let repeat_key = format!("{name}:{}", args);
-            let count = seen.entry(repeat_key).or_insert(0);
+            let count = seen.entry(repeat_key.clone()).or_insert(0);
             *count += 1;
             if *count > cfg.max_repeats {
                 let msg = format!(
@@ -386,6 +534,12 @@ pub fn run_turn(
                         tool: name.clone(),
                         output: out.content.clone(),
                         is_error: true,
+                    });
+                    recent.push(ActionOutcome {
+                        tool: name.clone(),
+                        repeat_key: repeat_key.clone(),
+                        is_error: true,
+                        output_nonempty: !out.content.trim().is_empty(),
                     });
                     results.push(Block::tool_result(
                         name.clone(),
@@ -443,6 +597,12 @@ pub fn run_turn(
                     output: out.content.clone(),
                     is_error: true,
                 });
+                recent.push(ActionOutcome {
+                    tool: name.clone(),
+                    repeat_key: repeat_key.clone(),
+                    is_error: true,
+                    output_nonempty: !out.content.trim().is_empty(),
+                });
                 results.push(Block::tool_result(
                     name.clone(),
                     call_id.clone(),
@@ -457,6 +617,12 @@ pub fn run_turn(
                 tool: name.clone(),
                 output: out.content.clone(),
                 is_error: out.is_error,
+            });
+            recent.push(ActionOutcome {
+                tool: name.clone(),
+                repeat_key: repeat_key.clone(),
+                is_error: out.is_error,
+                output_nonempty: !out.content.trim().is_empty(),
             });
             results.push(Block::tool_result(
                 name.clone(),
@@ -474,11 +640,93 @@ pub fn run_turn(
             output: outcome.usage.output + completion.usage.output,
         };
         outcome.steps = step + 1;
+        step += 1;
+        if cfg.dynamic_limits && step >= limit_steps {
+            maybe_extend(
+                &judge,
+                step,
+                spent,
+                &mut limit_steps,
+                &mut budget_limit,
+                hard_steps,
+                hard_budget,
+                true,
+                false,
+                &recent,
+                false,
+                host,
+            );
+        }
     }
 
-    outcome.error = Some(format!("limite de {} passos atingido", cfg.max_steps));
+    outcome.error = Some(format!("limite de {limit_steps} passos atingido"));
     host.emit(AgentEvent::Error(outcome.error.clone().unwrap_or_default()));
     outcome
+}
+
+/// Ao atingir um soft limit, pergunta ao juiz se estende **esse** limite:
+/// +`STEP_EXTENSION` passos ou +50% de orçamento, sempre cortado no teto
+/// absoluto correspondente, com um `LimitsExtended` para UI/auditoria.
+/// Retorna se o limite efetivamente cresceu.
+#[allow(clippy::too_many_arguments)]
+fn maybe_extend(
+    judge: &dyn ProgressJudge,
+    step: usize,
+    spent: u64,
+    limit_steps: &mut usize,
+    budget_limit: &mut u64,
+    hard_steps: usize,
+    hard_budget: u64,
+    extend_steps: bool,
+    extend_budget: bool,
+    recent: &[ActionOutcome],
+    pending_content: bool,
+    host: &mut dyn TurnHost,
+) -> bool {
+    if extend_steps && *limit_steps >= hard_steps {
+        return false;
+    }
+    if extend_budget && *budget_limit >= hard_budget {
+        return false;
+    }
+    let view = ProgressView {
+        step,
+        spent,
+        steps_limit: *limit_steps,
+        budget_limit: *budget_limit,
+        hard_max_steps: hard_steps,
+        hard_budget_tokens: hard_budget,
+        recent,
+        pending_content,
+    };
+    let reason = match judge.evaluate(&view) {
+        ExtendDecision::Extend { reason } => reason,
+        ExtendDecision::Stop { .. } => return false,
+    };
+    let new_steps = if extend_steps {
+        (*limit_steps + STEP_EXTENSION).min(hard_steps)
+    } else {
+        *limit_steps
+    };
+    let new_budget = if extend_budget {
+        let bump = (*budget_limit / 2).max(1);
+        (*budget_limit + bump).min(hard_budget)
+    } else {
+        *budget_limit
+    };
+    if new_steps == *limit_steps && new_budget == *budget_limit {
+        return false;
+    }
+    *limit_steps = new_steps;
+    *budget_limit = new_budget;
+    host.emit(AgentEvent::LimitsExtended {
+        reason,
+        step,
+        spent,
+        steps_limit: new_steps,
+        budget_limit: new_budget,
+    });
+    true
 }
 
 fn request_tokens(messages: &[Message], tools: &[ToolSpec]) -> u64 {
@@ -871,6 +1119,243 @@ mod tests {
         };
         let out = run_turn(&AgentConfig::default(), &reg, input("loop"), &mut host);
         assert!(out.error.unwrap().contains("laço"));
+    }
+
+    fn tool_completion(path: &str) -> Completion {
+        Completion {
+            blocks: vec![Block::tool_call(
+                "fs.read",
+                "c1",
+                json!({"path": path}),
+            )],
+            usage: Usage {
+                input: 1,
+                output: 1,
+            },
+            stop: StopReason::ToolCalls,
+        }
+    }
+
+    fn reg_scripted(comps: Vec<Completion>) -> Registry {
+        let p = Arc::new(Scripted {
+            name: "s".into(),
+            responses: Mutex::new(comps),
+        });
+        let mut reg = registry(vec![p]);
+        reg.router.default_chain = vec![RouteTarget {
+            provider: "s".into(),
+            model: "m".into(),
+        }];
+        reg
+    }
+
+    fn dyn_cfg(max_steps: usize) -> AgentConfig {
+        AgentConfig {
+            max_steps,
+            dynamic_limits: true,
+            hard_max_steps: 64,
+            hard_budget_tokens: 1_000_000,
+            ..AgentConfig::default()
+        }
+    }
+
+    #[test]
+    fn dynamic_extends_past_soft_step_limit_with_progress() {
+        let mut comps: Vec<Completion> =
+            (0..3).map(|i| tool_completion(&format!("p{i}.txt"))).collect();
+        comps.push(Completion {
+            blocks: vec![Block::text("pronto")],
+            usage: Usage { input: 1, output: 1 },
+            stop: StopReason::Stop,
+        });
+        let reg = reg_scripted(comps);
+        let executed = Arc::new(AtomicUsize::new(0));
+        let mut host = Host {
+            allow: true,
+            executed: executed.clone(),
+            ..Default::default()
+        };
+        let out = run_turn(&dyn_cfg(2), &reg, input("trabalhe"), &mut host);
+        assert!(out.ok(), "{out:?}");
+        assert_eq!(out.text, "pronto");
+        assert_eq!(out.steps, 4);
+        assert_eq!(executed.load(Ordering::SeqCst), 3);
+        assert!(
+            host.events.iter().any(|e| e.contains("LimitsExtended")),
+            "{:?}",
+            host.events
+        );
+    }
+
+    #[test]
+    fn dynamic_stops_at_soft_limit_without_progress() {
+        let comps: Vec<Completion> =
+            (0..6).map(|i| tool_completion(&format!("p{i}.txt"))).collect();
+        let reg = reg_scripted(comps);
+        let executed = Arc::new(AtomicUsize::new(0));
+        let mut host = Host {
+            allow: true,
+            executed: executed.clone(),
+            output: Some(ToolOutput::err("falha repetida")),
+            ..Default::default()
+        };
+        let out = run_turn(&dyn_cfg(2), &reg, input("trabalhe"), &mut host);
+        assert!(out.error.as_ref().unwrap().contains("limite de 2 passos"), "{out:?}");
+        assert_eq!(executed.load(Ordering::SeqCst), 2);
+        assert!(
+            !host.events.iter().any(|e| e.contains("LimitsExtended")),
+            "{:?}",
+            host.events
+        );
+    }
+
+    #[test]
+    fn dynamic_hard_cap_is_respected() {
+        let comps: Vec<Completion> =
+            (0..10).map(|i| tool_completion(&format!("p{i}.txt"))).collect();
+        let reg = reg_scripted(comps);
+        let executed = Arc::new(AtomicUsize::new(0));
+        let mut host = Host {
+            allow: true,
+            executed: executed.clone(),
+            ..Default::default()
+        };
+        let cfg = AgentConfig {
+            hard_max_steps: 3,
+            ..dyn_cfg(2)
+        };
+        let out = run_turn(&cfg, &reg, input("trabalhe"), &mut host);
+        assert!(out.error.as_ref().unwrap().contains("limite de 3 passos"), "{out:?}");
+        assert_eq!(executed.load(Ordering::SeqCst), 3);
+        let extensions: Vec<&String> = host
+            .events
+            .iter()
+            .filter(|e| e.contains("LimitsExtended"))
+            .collect();
+        assert_eq!(extensions.len(), 1, "{:?}", host.events);
+        assert!(extensions[0].contains("steps_limit: 3"), "{extensions:?}");
+    }
+
+    #[test]
+    fn fixed_mode_ignores_hard_caps_entirely() {
+        let comps: Vec<Completion> =
+            (0..6).map(|i| tool_completion(&format!("p{i}.txt"))).collect();
+        let reg = reg_scripted(comps);
+        let executed = Arc::new(AtomicUsize::new(0));
+        let mut host = Host {
+            allow: true,
+            executed: executed.clone(),
+            ..Default::default()
+        };
+        let cfg = AgentConfig {
+            max_steps: 2,
+            ..AgentConfig::default()
+        };
+        let out = run_turn(&cfg, &reg, input("trabalhe"), &mut host);
+        assert!(out.error.as_ref().unwrap().contains("limite de 2 passos"), "{out:?}");
+        assert_eq!(executed.load(Ordering::SeqCst), 2);
+        assert!(
+            !host.events.iter().any(|e| e.contains("LimitsExtended")),
+            "{:?}",
+            host.events
+        );
+    }
+
+    #[test]
+    fn dynamic_extends_budget_with_progress() {
+        let pricey = |blocks: Vec<Block>, stop: StopReason| Completion {
+            blocks,
+            usage: Usage {
+                input: 60,
+                output: 60,
+            },
+            stop,
+        };
+        let comps = vec![
+            pricey(
+                vec![Block::tool_call("fs.read", "c1", json!({"path":"a.txt"}))],
+                StopReason::ToolCalls,
+            ),
+            pricey(
+                vec![Block::tool_call("fs.read", "c1", json!({"path":"b.txt"}))],
+                StopReason::ToolCalls,
+            ),
+            pricey(vec![Block::text("fim")], StopReason::Stop),
+        ];
+        let reg = reg_scripted(comps);
+        let mut host = Host {
+            allow: true,
+            ..Default::default()
+        };
+        let cfg = AgentConfig {
+            budget_tokens: 100,
+            hard_budget_tokens: 1_000,
+            dynamic_limits: true,
+            ..AgentConfig::default()
+        };
+        let out = run_turn(&cfg, &reg, input("trabalhe"), &mut host);
+        assert!(out.ok(), "{out:?}");
+        assert_eq!(out.text, "fim");
+        assert!(
+            host.events.iter().any(|e| e.contains("LimitsExtended")),
+            "{:?}",
+            host.events
+        );
+    }
+
+    fn outcome(key: &str, is_error: bool, nonempty: bool) -> ActionOutcome {
+        ActionOutcome {
+            tool: "fs.read".into(),
+            repeat_key: key.into(),
+            is_error,
+            output_nonempty: nonempty,
+        }
+    }
+
+    fn view<'a>(recent: &'a [ActionOutcome], pending: bool) -> ProgressView<'a> {
+        ProgressView {
+            step: 2,
+            spent: 0,
+            steps_limit: 2,
+            budget_limit: 100,
+            hard_max_steps: 64,
+            hard_budget_tokens: 1_000_000,
+            recent,
+            pending_content: pending,
+        }
+    }
+
+    #[test]
+    fn heuristic_judge_decisions() {
+        let j = HeuristicProgressJudge;
+        let ok2 = vec![outcome("a", false, true), outcome("b", false, true)];
+        assert!(matches!(
+            j.evaluate(&view(&ok2, false)),
+            ExtendDecision::Extend { .. }
+        ));
+        let errs = vec![outcome("a", true, true), outcome("b", true, true)];
+        assert!(matches!(
+            j.evaluate(&view(&errs, false)),
+            ExtendDecision::Stop { .. }
+        ));
+        let dup = vec![outcome("a", false, true), outcome("a", false, true)];
+        assert!(matches!(
+            j.evaluate(&view(&dup, false)),
+            ExtendDecision::Stop { .. }
+        ));
+        let empty_err = vec![outcome("a", false, false)];
+        assert!(matches!(
+            j.evaluate(&view(&empty_err, false)),
+            ExtendDecision::Stop { .. }
+        ));
+        assert!(matches!(
+            j.evaluate(&view(&[], true)),
+            ExtendDecision::Extend { .. }
+        ));
+        assert!(matches!(
+            j.evaluate(&view(&[], false)),
+            ExtendDecision::Stop { .. }
+        ));
     }
 
     #[test]
