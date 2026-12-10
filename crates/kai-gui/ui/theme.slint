@@ -26,7 +26,7 @@ export global Theme {
     out property <length> sp-6: 32px;
 
     // ---- tipografia ----
-    out property <length> fs-caption: 11.5px;
+    out property <length> fs-caption: 12px;
     out property <length> fs-body: 14px;
     out property <length> fs-title: 17px;
     out property <length> fs-headline: 24px;
@@ -37,6 +37,9 @@ export global Theme {
     // ---- cores base (grafite neutro + um único destaque; AA nos dois temas) ----
     out property <color> accent: dark ? #7aa7ff : #2559d6;
     out property <color> on-accent: dark ? #0b1530 : #ffffff;
+    // Dois tons adjacentes: um permanece distinguível mesmo sobre o acento.
+    out property <color> focus-outer: dark ? #ffffff : #10141c;
+    out property <color> focus-inner: dark ? #10141c : #ffffff;
     out property <color> success: dark ? #5fd39a : #12704a;
     out property <color> warning: dark ? #ffc46b : #825200;
     out property <color> danger: dark ? #ff7a85 : #b42334;

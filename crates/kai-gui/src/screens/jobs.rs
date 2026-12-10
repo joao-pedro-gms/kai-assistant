@@ -2,6 +2,10 @@
 //! O daemon grava todo job com o perfil "job" e ignora outro perfil, então a
 //! tela não oferece escolha de perfil. Não há reativar, executar agora nem
 //! remover no protocolo.
+//!
+//! `job.list` devolve `JobInfo` e, em daemons novos, `last_attempt_at`,
+//! `last_attempt_status` e `last_attempt_error`. A leitura tolera a ausência
+//! desses campos e mantém "último início" separado de "última tentativa".
 
 use super::Reply;
 use crate::fmt;
@@ -19,6 +23,7 @@ thread_local! {
     static SESSION_IDS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     // Job id → sessão, para "abrir sessão do job".
     static JOB_SESSIONS: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    static SUBMITTED: RefCell<Option<(SharedString, SharedString)>> = const { RefCell::new(None) };
 }
 
 const UNITS: [i64; 3] = [1, 60, 3600];
@@ -26,6 +31,7 @@ const UNITS: [i64; 3] = [1, 60, 3600];
 pub fn wire(ctx: &Rc<Ctx>) {
     SESSION_IDS.with(|s| s.borrow_mut().clear());
     JOB_SESSIONS.with(|m| m.borrow_mut().clear());
+    SUBMITTED.with(|s| s.borrow_mut().take());
     let ui = ctx.ui();
     let st = ui.global::<JobsState>();
     let w = ctx.weak();
@@ -56,9 +62,11 @@ pub fn interval_secs(text: &str, unit_index: i32) -> Result<i64, String> {
     let n: i64 = text
         .trim()
         .parse()
-        .map_err(|_| "O intervalo precisa ser um número inteiro.".to_string())?;
+        .map_err(|_| "Use um número inteiro. O intervalo mínimo é de 5 segundos.".to_string())?;
     let mult = UNITS.get(unit_index.max(0) as usize).copied().unwrap_or(1);
-    let secs = n.saturating_mul(mult);
+    let secs = n
+        .checked_mul(mult)
+        .ok_or("O intervalo é grande demais. Use um valor menor.")?;
     if secs < 5 {
         return Err("O intervalo mínimo é de 5 segundos.".into());
     }
@@ -68,8 +76,16 @@ pub fn interval_secs(text: &str, unit_index: i32) -> Result<i64, String> {
 fn create(ctx: &Ctx) {
     let ui = ctx.ui();
     let st = ui.global::<JobsState>();
-    let name = st.get_name().trim().to_string();
-    let prompt = st.get_prompt().trim().to_string();
+    if st.get_creating() {
+        return;
+    }
+    st.set_error("".into());
+    st.set_interval_error("".into());
+    st.set_create_notice("".into());
+    let raw_name = st.get_name();
+    let raw_prompt = st.get_prompt();
+    let name = raw_name.trim();
+    let prompt = raw_prompt.trim();
     if name.is_empty() {
         st.set_error("Dê um nome ao job.".into());
         return;
@@ -81,7 +97,7 @@ fn create(ctx: &Ctx) {
     let secs = match interval_secs(&st.get_interval_text(), st.get_unit_index()) {
         Ok(s) => s,
         Err(e) => {
-            st.set_error(e.into());
+            st.set_interval_error(e.into());
             return;
         }
     };
@@ -92,7 +108,8 @@ fn create(ctx: &Ctx) {
             params["session_id"] = json!(id);
         }
     }
-    st.set_error("".into());
+    SUBMITTED.with(|s| *s.borrow_mut() = Some((raw_name, raw_prompt)));
+    st.set_creating(true);
     ctx.call("jobs:added", methods::JOB_ADD, params);
 }
 
@@ -125,14 +142,33 @@ fn job_row(j: &JobInfo, now: i64) -> JobRow {
     let next = if !j.enabled {
         "não executa mais".to_string()
     } else if j.next_run_at <= now {
-        "próxima em instantes".to_string()
+        "Próxima tentativa: agendada para agora".to_string()
     } else {
-        format!("próxima em {}", fmt::duration((j.next_run_at - now) as u64))
+        format!(
+            "Próxima tentativa em {}",
+            fmt::duration((j.next_run_at - now) as u64)
+        )
     };
     let last = if j.last_run.is_empty() {
-        "nunca executou".to_string()
+        "Nenhum início registrado".to_string()
     } else {
-        format!("última {}", fmt::day_time(&j.last_run))
+        format!("Último início informado: {}", fmt::day_time(&j.last_run))
+    };
+    let attempt_status = match j.last_attempt_status.as_str() {
+        "attempting" => "tentando iniciar",
+        "started" => "iniciada",
+        "failed" => "falha ao iniciar",
+        _ => "",
+    };
+    let attempt = if attempt_status.is_empty() {
+        String::new()
+    } else if j.last_attempt_at.is_empty() {
+        format!("Última tentativa: {attempt_status}")
+    } else {
+        format!(
+            "Última tentativa: {} · {attempt_status}",
+            fmt::day_time(&j.last_attempt_at)
+        )
     };
     JobRow {
         id: j.id.clone().into(),
@@ -143,6 +179,8 @@ fn job_row(j: &JobInfo, now: i64) -> JobRow {
         enabled: j.enabled,
         next: next.into(),
         last: last.into(),
+        attempt: attempt.into(),
+        attempt_error: j.last_attempt_error.as_str().into(),
     }
 }
 
@@ -183,9 +221,17 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
             st.set_session_index(idx);
         }
         ("added", Ok(v)) => {
-            st.set_name("".into());
-            st.set_prompt("".into());
+            st.set_creating(false);
+            if let Some((name, prompt)) = SUBMITTED.with(|s| s.borrow_mut().take()) {
+                if st.get_name() == name {
+                    st.set_name("".into());
+                }
+                if st.get_prompt() == prompt {
+                    st.set_prompt("".into());
+                }
+            }
             let name = v["name"].as_str().unwrap_or("job").to_string();
+            st.set_create_notice(format!("Job “{name}” criado.").into());
             ctx.toast("success", format!("Job “{name}” criado."));
             refresh(ctx);
         }
@@ -199,7 +245,13 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
             refresh(ctx);
         }
         (_, Err(e)) => {
-            st.set_loading(false);
+            if action == "list" {
+                st.set_loading(false);
+            }
+            if action == "added" {
+                st.set_creating(false);
+                SUBMITTED.with(|s| s.borrow_mut().take());
+            }
             let what = match action {
                 "list" => "listar os jobs",
                 "sessions" => "listar as sessões",

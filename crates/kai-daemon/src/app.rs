@@ -102,7 +102,10 @@ pub struct App {
 impl App {
     pub fn new(cfg: Config, socket: PathBuf, db: PathBuf) -> Result<Arc<Self>> {
         let mut warnings = Vec::new();
-        let store = Store::open(&db).with_context(|| format!("open {}", db.display()))?;
+        let mut store = Store::open(&db).with_context(|| format!("open {}", db.display()))?;
+        // Before anything can start a run: nothing survives the process, so
+        // persist the interruption instead of leaving an orphan "running".
+        store.recover_interrupted()?;
         let mcp = kai_mcp::McpManager::start(&mcp_configs(&cfg));
         warnings.extend(mcp.warnings.clone());
         let ponytail = PonytailLevel::parse(cfg.token_opt.ponytail.as_deref().unwrap_or("full"));
@@ -267,15 +270,21 @@ impl App {
     }
 
     pub fn emit(&self, session: &str, kind: &str, payload: Value) -> i64 {
-        let seq = {
+        let env = {
             let mut st = self.store.lock().unwrap();
-            st.append_event(session, kind, &payload).unwrap_or(0)
+            st.record_event(session, kind, payload).unwrap_or_else(|_| {
+                EventEnvelope::new(0, session, kind, Value::Null, kai_store::now())
+            })
         };
-        let env = EventEnvelope::new(seq, session, kind, payload, kai_store::now());
-        if let Ok(v) = serde_json::to_value(&env) {
+        self.publish(&env);
+        env.seq
+    }
+
+    /// Broadcast an event the store already recorded (atomic with its state change).
+    pub fn publish(&self, env: &EventEnvelope) {
+        if let Ok(v) = serde_json::to_value(env) {
             self.broadcast(Frame::notification("event", v));
         }
-        seq
     }
 
     pub fn broadcast(&self, frame: Frame) {

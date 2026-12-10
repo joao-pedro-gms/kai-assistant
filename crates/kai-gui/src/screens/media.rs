@@ -201,14 +201,11 @@ fn run(ctx: &Ctx, op: i32) {
         Err(e) => fail(ctx, op, e),
         Ok(p) => {
             // Limpa o resultado anterior desta operação e marca ocupado.
-            set_result(
-                ctx,
-                op,
-                MediaResult {
-                    busy: true,
-                    ..Default::default()
-                },
-            );
+            // Mantém o resultado anterior legível enquanto a nova execução aguarda.
+            let mut previous = result_at(ctx, op);
+            previous.busy = true;
+            previous.error = "".into();
+            set_result(ctx, op, previous);
             ctx.call(&format!("media:run:{}", OPS[op].0), OPS[op].1, p);
         }
     }
@@ -216,6 +213,13 @@ fn run(ctx: &Ctx, op: i32) {
 
 fn pick(ctx: &Ctx, kind: &str) {
     let kind = if kind == "image" { "image" } else { "audio" };
+    let ui = ctx.ui();
+    let st = ui.global::<MediaState>();
+    if !st.get_picking().is_empty() {
+        return;
+    }
+    st.set_picking(kind.into());
+    st.set_pick_error("".into());
     ctx.call(
         &format!("media:pick:{kind}"),
         "local.pick_file",
@@ -279,24 +283,43 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
                 Err(e) => fail(ctx, op, format!("A operação falhou: {e}")),
             }
         }
-        "pick" => match result {
-            Ok(v) => {
-                let path = v["path"].as_str().unwrap_or("");
-                let ui = ctx.ui();
-                let st = ui.global::<MediaState>();
-                if arg == "image" {
-                    st.set_image_path(path.into());
-                } else {
-                    st.set_audio_path(path.into());
+        "pick" => {
+            let ui = ctx.ui();
+            let st = ui.global::<MediaState>();
+            st.set_picking("".into());
+            match result {
+                Ok(v) => {
+                    let path = v["path"].as_str().unwrap_or("");
+                    if arg == "image" {
+                        st.set_image_path(path.into());
+                    } else {
+                        st.set_audio_path(path.into());
+                    }
+                }
+                // Cancelar o diálogo não é erro.
+                Err(e) if e == "cancelado" => st.set_pick_error("".into()),
+                Err(e) => {
+                    ctx.toast("error", format!("Não foi possível escolher o arquivo: {e}"));
+                    st.set_pick_error(format!("Não foi possível escolher o arquivo: {e}").into());
+                    ctx.play(Sfx::Error);
                 }
             }
-            // Cancelar o diálogo não é erro.
-            Err(e) if e == "cancelado" => {}
-            Err(e) => ctx.toast("error", format!("Não foi possível escolher o arquivo: {e}")),
-        },
+        }
         "open" => {
-            if let Err(e) = result {
-                ctx.toast("error", format!("Não foi possível abrir: {e}"));
+            let ui = ctx.ui();
+            let st = ui.global::<MediaState>();
+            match result {
+                Ok(_) => st.set_open_error("".into()),
+                Err(e) => {
+                    let file = st
+                        .get_results()
+                        .row_data(st.get_op().max(0) as usize)
+                        .map(|r| r.file.to_string())
+                        .unwrap_or_default();
+                    ctx.toast("error", format!("Não foi possível abrir: {e}"));
+                    st.set_open_error(format!("Não foi possível abrir {file}: {e}").into());
+                    ctx.play(Sfx::Error);
+                }
             }
         }
         _ => {}

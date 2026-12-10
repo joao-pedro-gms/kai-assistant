@@ -255,9 +255,7 @@ impl StdioServer {
                 }
             }
         }
-        if text.len() > 64 * 1024 {
-            text.truncate(64 * 1024);
-        }
+        kai_protocol::clip_text(&mut text, 64 * 1024);
         Ok((text, is_error))
     }
 }

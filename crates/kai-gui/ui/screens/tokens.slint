@@ -24,6 +24,7 @@ export struct RecentRow {
 
 export global TokensState {
     in property <bool> loading;
+    in property <bool> stats-ready;
     in property <string> error;
 
     // Estado efetivo (tokens.stats).
@@ -41,6 +42,7 @@ export global TokensState {
 
     // Recuperar original.
     in-out property <string> retrieve-id;
+    in property <bool> retrieving;
     in property <bool> retrieved;
     in property <string> r-meta;
     in property <string> r-original;
@@ -48,6 +50,7 @@ export global TokensState {
 
     // Instalações.
     in property <bool> installing;
+    in property <string> install-target;
     in property <string> install-note;
     in property <string> install-error;
 
@@ -87,6 +90,8 @@ component Segmented inherits VerticalLayout {
             accessible-label: root.label + ": " + o;
             compact: true;
             kind: root.value == o ? "selected" : "ghost";
+            accessible-item-selectable: true;
+            accessible-item-selected: root.value == o;
             clicked => { root.value = o; }
         }
     }
@@ -119,24 +124,26 @@ component StatsCard inherits Card {
     accessible-role: AccessibleRole.groupbox;
     accessible-label: "Economia de tokens";
     SectionTitle { text: "Economia"; }
+    if TokensState.loading && !TokensState.stats-ready: Banner { text: "Carregando métricas de tokens…"; level: "info"; }
+    if TokensState.stats-ready && TokensState.events == "0": Caption { text: "Nenhuma compressão medida ainda; os zeros abaixo são medições, não dados pendentes."; }
     if !narrow: HorizontalLayout {
         spacing: Theme.sp-2;
-        Metric { label: "Economizados"; value: TokensState.total-saved; }
-        Metric { label: "Antes"; value: TokensState.total-before; }
-        Metric { label: "Depois"; value: TokensState.total-after; }
-        Metric { label: "Eventos"; value: TokensState.events; }
+        Metric { label: "Economizados"; value: TokensState.stats-ready ? TokensState.total-saved : TokensState.loading ? "…" : "indisponível"; }
+        Metric { label: "Antes"; value: TokensState.stats-ready ? TokensState.total-before : TokensState.loading ? "…" : "indisponível"; }
+        Metric { label: "Depois"; value: TokensState.stats-ready ? TokensState.total-after : TokensState.loading ? "…" : "indisponível"; }
+        Metric { label: "Eventos"; value: TokensState.stats-ready ? TokensState.events : TokensState.loading ? "…" : "indisponível"; }
     }
     if narrow: VerticalLayout {
         spacing: Theme.sp-2;
         HorizontalLayout {
             spacing: Theme.sp-2;
-            Metric { label: "Economizados"; value: TokensState.total-saved; }
-            Metric { label: "Antes"; value: TokensState.total-before; }
+            Metric { label: "Economizados"; value: TokensState.stats-ready ? TokensState.total-saved : TokensState.loading ? "…" : "indisponível"; }
+            Metric { label: "Antes"; value: TokensState.stats-ready ? TokensState.total-before : TokensState.loading ? "…" : "indisponível"; }
         }
         HorizontalLayout {
             spacing: Theme.sp-2;
-            Metric { label: "Depois"; value: TokensState.total-after; }
-            Metric { label: "Eventos"; value: TokensState.events; }
+            Metric { label: "Depois"; value: TokensState.stats-ready ? TokensState.total-after : TokensState.loading ? "…" : "indisponível"; }
+            Metric { label: "Eventos"; value: TokensState.stats-ready ? TokensState.events : TokensState.loading ? "…" : "indisponível"; }
         }
     }
     KV { key: "Originais guardados"; value: TokensState.ccr-stored; }
@@ -187,10 +194,12 @@ component RetrieveCard inherits Card {
                 icon: Icons.search;
                 has-icon: true;
                 compact: true;
+                enabled: !TokensState.retrieving;
                 clicked => { TokensState.retrieve(); }
             }
         }
     }
+    Banner { text: TokensState.retrieving ? "Recuperando original…" : ""; level: "info"; }
     Banner { text: TokensState.retrieve-error; }
     if TokensState.retrieved: VerticalLayout {
         spacing: Theme.sp-2;
@@ -261,20 +270,22 @@ component InstallCard inherits Card {
     accessible-role: AccessibleRole.groupbox;
     accessible-label: "Instalações";
     SectionTitle { text: "Instalar"; }
+    Caption { text: "Nada é instalado antes de você clicar. O destino está no campo Python ou no padrão do daemon."; }
+    Banner { text: TokensState.installing ? "Instalando " + TokensState.install-target + "… (pode demorar)" : ""; level: "info"; }
     if !narrow: HorizontalLayout {
         spacing: Theme.sp-2;
         alignment: start;
         Btn {
             text: TokensState.installing ? "Instalando…" : "Instalar headroom externo";
             accessible-label: "Instalar headroom externo";
-            tooltip: "Cria um venv Python com o headroom (pode demorar)";
+            tooltip: "Instala o headroom externo no venv Python informado (ou no padrão do daemon); pode demorar";
             enabled: !TokensState.installing;
             compact: true;
             clicked => { TokensState.install-headroom(); }
         }
         Btn {
             text: "Instalar skill ponytail";
-            tooltip: "Grava ponytail.md na pasta de skills e reindexa a memória";
+            tooltip: "Grava ponytail.md na pasta de skills do daemon e reindexa a memória";
             enabled: !TokensState.installing;
             compact: true;
             clicked => { TokensState.install-ponytail(); }
@@ -287,7 +298,7 @@ component InstallCard inherits Card {
             Btn {
                 text: TokensState.installing ? "Instalando…" : "Instalar headroom externo";
                 accessible-label: "Instalar headroom externo";
-                tooltip: "Cria um venv Python com o headroom (pode demorar)";
+                tooltip: "Instala o headroom externo no venv Python informado (ou no padrão do daemon); pode demorar";
                 enabled: !TokensState.installing;
                 compact: true;
                 clicked => { TokensState.install-headroom(); }
@@ -297,7 +308,7 @@ component InstallCard inherits Card {
             alignment: start;
             Btn {
                 text: "Instalar skill ponytail";
-                tooltip: "Grava ponytail.md na pasta de skills e reindexa a memória";
+                tooltip: "Grava ponytail.md na pasta de skills do daemon e reindexa a memória";
                 enabled: !TokensState.installing;
                 compact: true;
                 clicked => { TokensState.install-ponytail(); }

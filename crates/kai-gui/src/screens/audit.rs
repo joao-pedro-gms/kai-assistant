@@ -24,6 +24,7 @@ struct Data {
     filtered: Vec<usize>,
     page: usize,
     selected: Option<usize>,
+    loaded_limit: u64,
 }
 
 thread_local! {
@@ -85,6 +86,7 @@ fn refresh(ctx: &Ctx) {
     };
     st.set_error("".into());
     st.set_loading(true);
+    DATA.with(|d| d.borrow_mut().loaded_limit = limit);
     ctx.call("audit:list", methods::AUDIT_LIST, json!({"limit": limit}));
 }
 
@@ -121,7 +123,7 @@ fn apply(ctx: &Ctx) {
     let st = ui.global::<AuditState>();
     let query = st.get_query().trim().to_lowercase();
     let kind = Some(st.get_kind().to_string()).filter(|k| !k.is_empty() && k != ALL_KINDS);
-    let (rows, total, shown, page, pages) = DATA.with(|d| {
+    let (rows, total, shown, page, pages, limit) = DATA.with(|d| {
         let mut d = d.borrow_mut();
         let filtered: Vec<usize> = d
             .all
@@ -159,16 +161,23 @@ fn apply(ctx: &Ctx) {
                 }
             })
             .collect();
-        (rows, d.all.len(), d.filtered.len(), d.page, pages)
+        (
+            rows,
+            d.all.len(),
+            d.filtered.len(),
+            d.page,
+            pages,
+            d.loaded_limit,
+        )
     });
     st.set_rows(ModelRc::new(VecModel::from(rows)));
     st.set_page(page as i32);
     st.set_pages(pages as i32);
     st.set_summary(
         if shown == total {
-            format!("{total} registro(s)")
+            format!("{total} registro(s) carregados (limite {limit})")
         } else {
-            format!("{shown} de {total} registro(s)")
+            format!("{shown} de {total} registro(s) carregados (limite {limit})")
         }
         .into(),
     );
@@ -250,7 +259,18 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
         }
         (_, Err(e)) => {
             st.set_loading(false);
-            st.set_error(format!("Não foi possível ler a auditoria: {e}").into());
+            DATA.with(|d| {
+                let mut d = d.borrow_mut();
+                d.all.clear();
+                d.filtered.clear();
+                d.selected = None;
+            });
+            st.set_rows(ModelRc::new(VecModel::from(Vec::<AuditRow>::new())));
+            st.set_selected(-1);
+            st.set_detail("".into());
+            st.set_detail_title("".into());
+            st.set_summary("Não carregado".into());
+            st.set_error(format!("Não foi possível ler a auditoria: {e}. A lista exibida foi esvaziada para não confundir leitura antiga com falha atual; tente atualizar.").into());
             ctx.play(Sfx::Error);
         }
         _ => {}

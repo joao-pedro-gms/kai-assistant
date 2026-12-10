@@ -34,6 +34,8 @@ export struct Msg {
     segs: [Seg],
     streaming: bool,
     locked: bool,
+    // Por que o widget não aceita resposta (vazio quando aceita).
+    lock-note: string,
 }
 
 export struct Attachment {
@@ -49,12 +51,31 @@ export global ChatState {
     in property <int> session-index: -1;
     in property <bool> busy;
     in property <string> route-label;
+    in property <string> model-label;
+    in property <string> run-status;
+    in property <bool> can-cancel: true;
+    in property <bool> loading;
+    in property <bool> creating;
+    // Envio em andamento (criando, enviando ou aguardando confirmação).
+    in property <bool> blocked;
+    in property <string> pending-note;
     in property <string> usage-label;
     in property <string> controller-note;
     in property <[Attachment]> attachments;
     in property <string> error;
     in-out property <string> draft;
     in property <int> scroll-token; // muda a cada mensagem nova → rola para o fim
+    // Posição do leitor: a interface informa se está no fim e onde parou.
+    in-out property <length> scroll-y;
+    in-out property <bool> following: true;
+    in property <length> restored-y;
+    in property <bool> restored-following: true;
+    // Muda ao trocar de conversa: a interface restaura a posição guardada.
+    in property <int> context-token;
+    // Devolve o foco ao widget de escolha rejeitado.
+    in property <int> focus-message: -1;
+    in property <int> focus-segment: -1;
+    in property <int> focus-token;
 
     callback send(string);
     callback cancel();
@@ -65,6 +86,8 @@ export global ChatState {
     callback remove-attachment(int);
     callback choose(int, int, int); // mensagem, segmento, opção
     callback open-approvals();
+    callback focus-choice(int, int, int); // devolve o foco à escolha rejeitada
+    callback review-uncertain();
 }
 
 component Bubble inherits Rectangle {
@@ -128,14 +151,19 @@ component Bubble inherits Rectangle {
                                 Mono { text: seg.text; }
                             }
                         }
-                        if seg.kind == "chart": Image {
-                            source: seg.chart;
-                            width: min(root.avail - 2 * Theme.sp-4, 560px);
-                            height: self.width * seg.chart-ratio;
-                            image-fit: contain;
-                            accessible-role: AccessibleRole.image;
-                            accessible-label: seg.title != "" ? "Gráfico: " + seg.title : "Gráfico";
-                            accessible-description: seg.text;
+                        if seg.kind == "chart": VerticalLayout {
+                            spacing: 4px;
+                            Image {
+                                source: seg.chart;
+                                width: min(root.avail - 2 * Theme.sp-4, 560px);
+                                height: self.width * seg.chart-ratio;
+                                image-fit: contain;
+                                accessible-role: AccessibleRole.image;
+                                accessible-label: seg.title != "" ? "Gráfico: " + seg.title : "Gráfico";
+                                accessible-description: seg.text;
+                            }
+                            // O resumo em texto é a leitura equivalente ao gráfico.
+                            if seg.text != "": Caption { text: seg.text; color: Theme.text-2; }
                         }
                         if seg.kind == "metric": HorizontalLayout {
                             spacing: Theme.sp-3;
@@ -193,20 +221,72 @@ component Bubble inherits Rectangle {
                         }
                         if seg.kind == "choices" || seg.kind == "buttons": VerticalLayout {
                             spacing: 6px;
+                            choice-scope := FocusScope {
+                                property <int> focus-watch: ChatState.focus-token;
+                                changed focus-watch => {
+                                    if (ChatState.focus-message == root.index && ChatState.focus-segment == si) {
+                                        self.focus();
+                                    }
+                                }
+                            }
+                            property <bool> stack-actions: root.avail < 460px;
                             if seg.text != "": Body { text: seg.text; }
-                            HorizontalLayout {
+                            // Largo: uma linha. Estreito (380 px): uma ação por linha,
+                            // com rótulo que quebra em vez de vazar do botão.
+                            if !stack-actions: HorizontalLayout {
                                 spacing: 8px;
                                 alignment: start;
                                 for opt[oi] in seg.options: Btn {
                                     text: opt;
-                                    kind: seg.kind == "buttons" ? "primary" : "secondary";
+                                    // O contrato não marca ação padrão: só o botão único
+                                    // aparece como primário.
+                                    kind: seg.kind == "buttons" && seg.options.length == 1 ? "primary" : "secondary";
                                     enabled: !msg.locked;
                                     compact: true;
-                                    tooltip: msg.locked ? "Já respondido" : "Responder: " + opt;
+                                    tooltip: msg.locked ? msg.lock-note : "Responder: " + opt;
                                     clicked => { ChatState.choose(root.index, si, oi); }
                                 }
                             }
-                            if msg.locked: Caption { text: "Respondido — widgets do modelo travam após a resposta."; }
+                            if stack-actions: VerticalLayout {
+                                spacing: 6px;
+                                for opt[oi] in seg.options: Rectangle {
+                                    height: max(38px, label.preferred-height + 20px);
+                                    border-radius: Theme.radius-m;
+                                    background: msg.locked ? Theme.glass-hover : Theme.glass;
+                                    border-width: opt-keys.has-focus ? 2px : 1px;
+                                    border-color: opt-keys.has-focus ? Theme.accent : Theme.glass-edge-2;
+                                    accessible-role: AccessibleRole.button;
+                                    accessible-label: opt;
+                                    accessible-enabled: !msg.locked;
+                                    accessible-action-default => {
+                                        if (!msg.locked) { ChatState.choose(root.index, si, oi); }
+                                    }
+                                    opt-keys := FocusScope {
+                                        key-pressed(e) => {
+                                            if (!msg.locked && (e.text == " " || e.text == "\n")) {
+                                                ChatState.choose(root.index, si, oi);
+                                                return accept;
+                                            }
+                                            return reject;
+                                        }
+                                    }
+                                    label := Text {
+                                        text: opt;
+                                        color: msg.locked ? Theme.text-3 : Theme.text;
+                                        font-size: Theme.fs-body;
+                                        wrap: word-wrap;
+                                        x: 12px;
+                                        y: 10px;
+                                        width: parent.width - 24px;
+                                    }
+                                    TouchArea {
+                                        enabled: !msg.locked;
+                                        mouse-cursor: pointer;
+                                        clicked => { ChatState.choose(root.index, si, oi); }
+                                    }
+                                }
+                            }
+                            if msg.locked && msg.lock-note != "": Caption { text: msg.lock-note; }
                         }
                     }
                     if msg.role == "approval": HorizontalLayout {
@@ -227,6 +307,9 @@ component Bubble inherits Rectangle {
 
 export component ChatScreen inherits Rectangle {
     property <bool> narrow: root.width < 600px;
+
+    // Foco inicial da tela: o compositor (o campo de mensagem).
+    public function focus-entry() { keys.focus(); }
     VerticalLayout {
         spacing: Theme.sp-2;
 
@@ -247,7 +330,12 @@ export component ChatScreen inherits Rectangle {
             }
             if ChatState.session-titles.length == 0: Caption { text: "Nenhuma sessão salva"; wrap: no-wrap; }
             Rectangle { horizontal-stretch: 1; }
+            if ChatState.model-label != "": Badge { text: ChatState.model-label; tone: Theme.text-2; }
             if ChatState.route-label != "": Badge { text: ChatState.route-label; tone: Theme.text-2; }
+            if ChatState.run-status != "": Badge {
+                text: ChatState.run-status;
+                tone: ChatState.busy ? Theme.warning : Theme.text-2;
+            }
             if ChatState.usage-label != "": Badge { text: ChatState.usage-label; tone: Theme.text-2; }
             if ChatState.controller-note != "": Btn {
                 text: "Assumir controle";
@@ -295,7 +383,7 @@ export component ChatScreen inherits Rectangle {
                 }
             }
             // Só existe com conteúdo: um layout vazio estica e esmaga as mensagens.
-            if ChatState.controller-note != "" || ChatState.route-label != "" || ChatState.usage-label != "": HorizontalLayout {
+            if ChatState.controller-note != "" || ChatState.route-label != "" || ChatState.run-status != "" || ChatState.usage-label != "": HorizontalLayout {
                 spacing: Theme.sp-2;
                 alignment: start;
                 cross-axis-alignment: center;
@@ -309,6 +397,10 @@ export component ChatScreen inherits Rectangle {
                     clicked => { ChatState.take-control(); }
                 }
                 if ChatState.route-label != "": Badge { text: ChatState.route-label; tone: Theme.text-2; }
+                if ChatState.run-status != "": Badge {
+                    text: ChatState.run-status;
+                    tone: ChatState.busy ? Theme.warning : Theme.text-2;
+                }
                 if ChatState.usage-label != "": Badge { text: ChatState.usage-label; tone: Theme.text-2; }
             }
         }
@@ -317,7 +409,7 @@ export component ChatScreen inherits Rectangle {
         // Mensagens
         Rectangle {
             vertical-stretch: 1;
-            if ChatState.messages.length == 0: EmptyState {
+            if ChatState.messages.length == 0 && !ChatState.loading: EmptyState {
                 icon: Icons.chat;
                 title: ChatState.session-id == "" ? "Comece uma conversa" : "Nada por aqui ainda";
                 hint: "Peça uma tarefa. Ações sensíveis passam pela sua política e podem pedir aprovação.";
@@ -325,24 +417,77 @@ export component ChatScreen inherits Rectangle {
             scroll := ScrollView {
                 visible: ChatState.messages.length > 0;
                 property <int> token: ChatState.scroll-token;
-                changed token => {
-                    // Rola para o fim quando chega conteúdo novo.
-                    self.content-y = min(0px, self.visible-height - self.content-height);
+                // Segue o streaming só enquanto o leitor está no fim.
+                property <bool> follow: true;
+                changed content-y => {
+                    self.follow = self.content-y <= min(0px, self.visible-height - self.content-height) + 32px;
+                    ChatState.scroll-y = -self.content-y;
+                    ChatState.following = self.follow;
                 }
                 changed content-height => {
-                    self.content-y = min(0px, self.visible-height - self.content-height);
+                    if (self.follow) {
+                        self.content-y = min(0px, self.visible-height - self.content-height);
+                    }
+                }
+                changed token => {
+                    if (self.follow) {
+                        self.content-y = min(0px, self.visible-height - self.content-height);
+                    }
+                }
+                property <int> context-watch: ChatState.context-token;
+                changed context-watch => {
+                    self.content-y = ChatState.restored-following
+                        ? min(0px, self.visible-height - self.content-height)
+                        : max(min(0px, self.visible-height - self.content-height), -ChatState.restored-y);
                 }
                 VerticalLayout {
                     alignment: start;
                     padding: Theme.sp-3;
                     padding-bottom: Theme.sp-5;
                     spacing: Theme.sp-4;
-                    for m[i] in ChatState.messages: Bubble { msg: m; index: i; avail: scroll.visible-width - 2 * Theme.sp-3; }
+                    for m[i] in ChatState.messages: Bubble {
+                        msg: m;
+                        index: i;
+                        avail: scroll.visible-width - 2 * Theme.sp-3;
+                    }
+                }
+            }
+            // Sair do fim não interrompe a leitura; este botão volta ao streaming.
+            if !scroll.follow && ChatState.messages.length > 0: Btn {
+                x: parent.width - self.width - Theme.sp-4;
+                y: parent.height - self.height - Theme.sp-4;
+                text: "Ir à última mensagem";
+                icon: Icons.chevron;
+                has-icon: true;
+                compact: true;
+                tooltip: "Voltar ao fim da conversa e acompanhar a resposta";
+                accessible-label: "Ir à última mensagem";
+                clicked => {
+                    scroll.content-y = min(0px, scroll.visible-height - scroll.content-height);
+                    // O botão some ao voltar ao fim: o foco continua no compositor.
+                    input.focus();
                 }
             }
         }
 
         Banner { text: ChatState.error; level: "error"; }
+        if ChatState.pending-note != "": HorizontalLayout {
+            padding-left: Theme.sp-3;
+            padding-right: Theme.sp-2;
+            spacing: Theme.sp-2;
+            Caption {
+                text: ChatState.pending-note;
+                color: ChatState.busy ? Theme.text-2 : Theme.warning;
+                horizontal-stretch: 1;
+                wrap: word-wrap;
+            }
+            if !ChatState.busy && ChatState.pending-note != "" : Btn {
+                text: "Já verifiquei";
+                compact: true;
+                tooltip: "Remover o aviso depois de conferir a conversa";
+                clicked => { ChatState.review-uncertain(); }
+            }
+        }
 
         // Compositor
         Glass {
@@ -391,7 +536,7 @@ export component ChatScreen inherits Rectangle {
                         // Enter envia; Shift+Enter quebra a linha.
                         capture-key-pressed(e) => {
                             if (e.text == "\n" && !e.modifiers.shift) {
-                                if (!ChatState.busy && input.text != "") {
+                                if (!ChatState.busy && !ChatState.loading && !ChatState.creating && input.text != "") {
                                     ChatState.send(input.text);
                                 }
                                 return accept;
@@ -400,26 +545,45 @@ export component ChatScreen inherits Rectangle {
                         }
                         input := TextEdit {
                             text <=> ChatState.draft;
-                            placeholder-text: ChatState.busy ? "Aguardando a resposta…" : "Mensagem para o kAI (Enter envia, Shift+Enter quebra linha)";
+                            // O placeholder nativo herda a paleta do std-widgets, que não
+                            // acompanha Theme.dark em tempo de execução: desenhamos o
+                            // nosso com a cor do tema (contraste >= 4,5:1 nos dois).
+                            placeholder-text: "";
                             wrap: word-wrap;
                             width: parent.width;
                             height: parent.height;
                             accessible-label: "Mensagem";
+                            accessible-description: "Enter envia; Shift+Enter quebra linha";
+                        }
+                        if ChatState.draft == "": Text {
+                            text: ChatState.busy
+                                ? "Aguardando a resposta…"
+                                : "Mensagem para o kAI (Enter envia, Shift+Enter quebra linha)";
+                            color: Theme.text-3;
+                            font-size: Theme.fs-body;
+                            wrap: word-wrap;
+                            x: 12px;
+                            y: 10px;
+                            width: parent.width - 24px;
+                            accessible-role: AccessibleRole.none;
                         }
                     }
                     if !ChatState.busy: Btn {
                         icon: Icons.send;
                         has-icon: true;
                         kind: "primary";
-                        tooltip: "Enviar mensagem";
-                        enabled: ChatState.draft != "";
+                        enabled: ChatState.draft != "" && !ChatState.loading && !ChatState.creating && !ChatState.blocked;
+                        accessible-label: "Enviar mensagem";
+                        tooltip: ChatState.creating ? "A conversa está sendo criada" : "Enviar mensagem (Enter)";
                         clicked => { ChatState.send(ChatState.draft); }
                     }
                     if ChatState.busy: Btn {
                         icon: Icons.stop;
                         has-icon: true;
                         kind: "danger";
-                        tooltip: "Cancelar execução";
+                        enabled: ChatState.can-cancel;
+                        accessible-label: "Cancelar execução";
+                        tooltip: ChatState.can-cancel ? "Pedir o cancelamento desta execução" : "Cancelamento já solicitado";
                         clicked => { ChatState.cancel(); }
                     }
                 }

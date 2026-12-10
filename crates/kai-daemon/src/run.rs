@@ -12,23 +12,29 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub fn spawn_run(
-    app: Arc<App>,
-    session_id: String,
-    prompt: String,
-    profile: Profile,
-    provenance: String,
-    attachments: Vec<Block>,
-) -> Result<String> {
-    {
-        let st = app.store.lock().unwrap();
-        if let Some(run) = st.running_run(&session_id)? {
-            return Err(anyhow!("sessão ocupada: run {run} em andamento"));
-        }
-    }
+/// Everything a run needs, resolved by the caller so the identity of the turn
+/// (request id, local-only intent, job attempt) is persisted atomically with it.
+pub struct RunRequest {
+    pub session_id: String,
+    pub prompt: String,
+    pub profile: Profile,
+    pub provenance: String,
+    pub attachments: Vec<Block>,
+    pub local_only: bool,
+    pub request_id: Option<String>,
+    pub job_id: Option<String>,
+    pub controller: Option<String>,
+}
+
+pub struct RunAccepted {
+    pub run_id: String,
+    pub request_id: Option<String>,
+}
+
+pub fn spawn_run(app: Arc<App>, req: RunRequest) -> Result<RunAccepted> {
     let stored_prompt = {
-        let mut text = prompt.clone();
-        for a in &attachments {
+        let mut text = req.prompt.clone();
+        for a in &req.attachments {
             match a {
                 Block::Image { url: Some(u), .. } => {
                     text.push_str(&format!("\n[anexo imagem: {u}]"))
@@ -40,154 +46,167 @@ pub fn spawn_run(
         }
         text
     };
-    let run_id = {
-        let mut st = app.store.lock().unwrap();
-        let run_id = st.create_run(&session_id, "")?;
-        st.append_turn(&session_id, "user", &stored_prompt)?;
-        run_id
-    };
-    app.emit(
-        &session_id,
-        "run.started",
-        json!({"run_id": run_id, "profile": format!("{profile:?}"), "prompt": prompt}),
-    );
+    let profile_name = format!("{:?}", req.profile).to_lowercase();
     let cancel = Arc::new(AtomicBool::new(false));
-    app.runs
-        .lock()
-        .unwrap()
-        .insert(run_id.clone(), cancel.clone());
+    let (run_id, turn, request_id, started) = {
+        // One store lock covers the reservation and the in-memory cancel token,
+        // so a concurrent cancel or a second send never sees a half-started run.
+        let mut st = app.store.lock().unwrap();
+        let (run_id, turn, started) = st.begin_run(kai_store::RunStart {
+            session: &req.session_id,
+            prompt: &req.prompt,
+            stored_prompt: &stored_prompt,
+            profile: &profile_name,
+            controller: req.controller.as_deref(),
+            request_id: req.request_id.as_deref(),
+            job_id: req.job_id.as_deref(),
+        })?;
+        app.runs
+            .lock()
+            .unwrap()
+            .insert(run_id.clone(), cancel.clone());
+        (run_id, turn, req.request_id.clone(), started)
+    };
+    app.publish(&started);
+    let accepted = RunAccepted {
+        run_id: run_id.clone(),
+        request_id,
+    };
     let app2 = app.clone();
-    let rid = run_id.clone();
     std::thread::spawn(move || {
-        execute_run(
-            app2,
-            rid,
-            session_id,
-            prompt,
-            profile,
-            provenance,
-            cancel,
-            attachments,
-        );
+        execute_run(app2, run_id, turn, req, cancel);
     });
-    Ok(run_id)
+    Ok(accepted)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn execute_run(
-    app: Arc<App>,
-    run_id: String,
-    session_id: String,
-    prompt: String,
-    profile: Profile,
-    provenance: String,
-    cancel: Arc<AtomicBool>,
-    attachments: Vec<Block>,
-) {
+fn execute_run(app: Arc<App>, run_id: String, turn: i64, req: RunRequest, cancel: Arc<AtomicBool>) {
     // A Run inteira usa esta visão da configuração, mesmo que haja reload no meio.
     let live = app.live();
-    let session = match app.store.lock().unwrap().get_session(&session_id) {
-        Ok(Some(s)) => s,
-        _ => {
-            app.runs.lock().unwrap().remove(&run_id);
-            return;
-        }
-    };
-    let turns = app
+    let session_id = req.session_id.clone();
+    if !matches!(
+        app.store.lock().unwrap().get_session(&session_id),
+        Ok(Some(_))
+    ) {
+        finish_orphan(&app, &run_id, &session_id, "sessão removida antes da run");
+        app.runs.lock().unwrap().remove(&run_id);
+        return;
+    }
+    let (summary, window) = app
         .store
         .lock()
         .unwrap()
-        .turns(&session_id)
+        .model_history(&session_id, turn)
         .unwrap_or_default();
     let mut history: Vec<Message> = Vec::new();
-    for (idx, t) in turns.iter().enumerate() {
-        if idx + 1 == turns.len() && t.role == "user" && t.content.starts_with(prompt.trim()) {
-            continue; // the core appends the current prompt itself
-        }
-        match t.role.as_str() {
-            "user" => history.push(Message::user(t.content.clone())),
-            "assistant" => history.push(Message::assistant(vec![Block::text(t.content.clone())])),
+    for (_, role, content) in window {
+        match role.as_str() {
+            "user" => history.push(Message::user(content)),
+            "assistant" => history.push(Message::assistant(vec![Block::text(content)])),
             _ => {}
         }
     }
     let tools = app.tools();
-    let policy = app.policy_context(profile, Some(&session_id));
-    let needs_vision = attachments.iter().any(|b| b.is_image());
-    let needs_audio = attachments.iter().any(|b| b.is_audio());
+    let policy = app.policy_context(req.profile, Some(&session_id));
+    let needs_vision = req.attachments.iter().any(|b| b.is_image());
+    let needs_audio = req.attachments.iter().any(|b| b.is_audio());
     let input = TurnInput {
-        system: app.system_prompt(profile),
+        system: app.system_prompt(req.profile),
         history,
-        summary: session.summary.clone(),
-        prompt: prompt.clone(),
-        attachments,
+        summary,
+        prompt: req.prompt.clone(),
+        attachments: req.attachments.clone(),
         tools,
         meta: RunMeta {
             task_type: None,
-            local_only: false,
+            local_only: req.local_only,
             needs_tools: true,
             needs_vision,
             needs_audio_input: needs_audio,
             needs_image_output: false,
         },
         policy,
+        turn_rank: turn,
     };
     let mut host = RunHost {
         app: app.clone(),
         live: live.clone(),
         run_id: run_id.clone(),
         session_id: session_id.clone(),
-        profile,
-        provenance,
+        profile: req.profile,
+        provenance: req.provenance,
         current_action: None,
         cancel: cancel.clone(),
         allow_spawn: true,
+        local_only: req.local_only,
+        fatal: None,
     };
     let outcome = run_turn(&live.agent_cfg, &live.registry, input, &mut host);
+    let fatal = host.fatal.take();
 
     {
         let mut st = app.store.lock().unwrap();
-        if !outcome.text.trim().is_empty() {
-            let _ = st.append_turn(&session_id, "assistant", &outcome.text);
-        }
-        if let Some(summary) = &outcome.summary {
-            let _ = st.set_summary(&session_id, summary);
-        }
-        let status = if outcome.cancelled {
-            "cancelled"
-        } else if outcome.error.is_some() {
-            "failed"
+        let (status, error) = if outcome.cancelled {
+            ("cancelled", String::new())
+        } else if let Some(err) = fatal.as_ref().or(outcome.error.as_ref()) {
+            ("failed", err.clone())
         } else {
-            "completed"
+            ("completed", String::new())
         };
-        let _ = st.finish_run(
-            &run_id,
+        let (kind, payload) = match status {
+            "cancelled" => (
+                "run.cancelled",
+                json!({"run_id": &run_id, "status": "cancelled", "request_id": req.request_id.clone()}),
+            ),
+            "failed" => (
+                "run.error",
+                json!({"run_id": &run_id, "status": "failed", "error": error.clone(), "request_id": req.request_id.clone()}),
+            ),
+            _ => (
+                "run.finished",
+                json!({
+                    "run_id": &run_id,
+                    "status": "completed",
+                    "text": outcome.text.clone(),
+                    "steps": outcome.steps,
+                    "tokens_in": outcome.usage.input,
+                    "tokens_out": outcome.usage.output,
+                    "request_id": req.request_id.clone(),
+                }),
+            ),
+        };
+        let summary = outcome.summary.as_deref().zip(outcome.summary_cutoff);
+        match st.complete_run(kai_store::RunEnd {
+            session: &session_id,
+            run_id: &run_id,
             status,
-            outcome.error.as_deref().unwrap_or(""),
-            outcome.usage.input as i64,
-            outcome.usage.output as i64,
-        );
-    }
-    if let Some(err) = &outcome.error {
-        app.emit(
-            &session_id,
-            "run.error",
-            json!({"run_id": run_id, "error": err}),
-        );
-    } else {
-        app.emit(
-            &session_id,
-            "run.finished",
-            json!({
-                "run_id": run_id,
-                "status": "completed",
-                "text": outcome.text,
-                "steps": outcome.steps,
-                "tokens_in": outcome.usage.input,
-                "tokens_out": outcome.usage.output,
-            }),
-        );
+            error: &error,
+            text: &outcome.text,
+            tokens: (outcome.usage.input as i64, outcome.usage.output as i64),
+            summary,
+            kind,
+            payload,
+        }) {
+            Ok(event) => app.publish(&event),
+            Err(e) => eprintln!("[kai] falha ao encerrar a run {run_id}: {e}"),
+        }
     }
     app.runs.lock().unwrap().remove(&run_id);
+}
+
+fn finish_orphan(app: &Arc<App>, run_id: &str, session: &str, reason: &str) {
+    let mut st = app.store.lock().unwrap();
+    let error = json!({"run_id": run_id, "status": "failed", "error": reason});
+    let _ = st.complete_run(kai_store::RunEnd {
+        session,
+        run_id,
+        status: "failed",
+        error: reason,
+        text: "",
+        tokens: (0, 0),
+        summary: None,
+        kind: "run.error",
+        payload: error,
+    });
 }
 
 pub struct RunHost {
@@ -203,6 +222,11 @@ pub struct RunHost {
     /// `false` dentro de um subagente: profundidade 1 estrutural — o filho
     /// nem recebe a spec de `agent.spawn` (ver `exec_agent_spawn`).
     pub allow_spawn: bool,
+    /// A local-only run keeps every child local: privacy travels with the turn.
+    pub local_only: bool,
+    /// Set when something that must be durable could not be persisted; the run
+    /// then stops instead of acting without a traceable record.
+    pub fatal: Option<String>,
 }
 
 impl RunHost {
@@ -221,7 +245,11 @@ impl RunHost {
     }
 
     fn exec_skills_load(&self, args: &Value) -> ToolOutput {
-        let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let name = args
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
         let skills = self.app.skills.lock().unwrap().clone();
         if name.is_empty() {
             return ToolOutput::err("skills.load: parâmetro 'name' obrigatório");
@@ -232,7 +260,11 @@ impl RunHost {
                 let names = if skills.is_empty() {
                     "(nenhuma skill cadastrada)".to_string()
                 } else {
-                    skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")
+                    skills
+                        .iter()
+                        .map(|s| s.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 };
                 ToolOutput::err(format!(
                     "skills.load: skill desconhecida '{name}'. Disponíveis: {names}"
@@ -277,7 +309,9 @@ impl RunHost {
                 "job",
             ) {
                 Ok(s) => s.id,
-                Err(e) => return ToolOutput::err(format!("agent.spawn: sessão do subagente falhou: {e}")),
+                Err(e) => {
+                    return ToolOutput::err(format!("agent.spawn: sessão do subagente falhou: {e}"))
+                }
             }
         };
         // O spawn no pai fica auditado mesmo se o filho falhar (a ação do
@@ -325,13 +359,14 @@ impl RunHost {
             tools: child_tools,
             meta: RunMeta {
                 task_type: None,
-                local_only: false,
+                local_only: self.local_only,
                 needs_tools: true,
                 needs_vision: false,
                 needs_audio_input: false,
                 needs_image_output: false,
             },
             policy: self.app.policy_context(Profile::Job, Some(&child_sid)),
+            turn_rank: 0,
         };
         let mut child_host = RunHost {
             app: self.app.clone(),
@@ -343,24 +378,26 @@ impl RunHost {
             current_action: None,
             cancel: self.cancel.clone(),
             allow_spawn: false,
+            local_only: self.local_only,
+            fatal: None,
         };
         let outcome = run_turn(&child_cfg, &self.live.registry, input, &mut child_host);
+        let child_status = if outcome.cancelled {
+            "cancelled"
+        } else if outcome.error.is_some() {
+            "failed"
+        } else {
+            "completed"
+        };
 
         {
             let mut st = self.app.store.lock().unwrap();
             if !outcome.text.trim().is_empty() {
                 let _ = st.append_turn(&child_sid, "assistant", &outcome.text);
             }
-            let status = if outcome.cancelled {
-                "cancelled"
-            } else if outcome.error.is_some() {
-                "failed"
-            } else {
-                "completed"
-            };
             let _ = st.finish_run(
                 &child_run_id,
-                status,
+                child_status,
                 outcome.error.as_deref().unwrap_or(""),
                 outcome.usage.input as i64,
                 outcome.usage.output as i64,
@@ -368,7 +405,7 @@ impl RunHost {
         }
         self.event(
             "agent.spawn_finished",
-            json!({"run_id": self.run_id, "child_session": child_sid, "child_run": child_run_id, "steps": outcome.steps, "status": if outcome.error.is_some() { "failed" } else { "completed" }}),
+            json!({"run_id": self.run_id, "child_session": child_sid, "child_run": child_run_id, "steps": outcome.steps, "status": child_status}),
         );
 
         let text: String = outcome.text.chars().take(4000).collect();
@@ -379,7 +416,11 @@ impl RunHost {
         match &outcome.error {
             Some(e) => ToolOutput::err(format!(
                 "subagente falhou ({e}){meta}\n{}",
-                if text.is_empty() { "(sem texto final)".to_string() } else { text }
+                if text.is_empty() {
+                    "(sem texto final)".to_string()
+                } else {
+                    text
+                }
             )),
             None if text.trim().is_empty() => {
                 ToolOutput::ok(format!("(subagente sem texto final){meta}"))
@@ -484,7 +525,7 @@ impl TurnHost for RunHost {
                 reason,
                 args,
             } => {
-                let action_id = {
+                let created = {
                     let mut st = self.app.store.lock().unwrap();
                     st.create_action(
                         &self.run_id,
@@ -496,7 +537,17 @@ impl TurnHost for RunHost {
                         &reason,
                         &self.provenance,
                     )
-                    .ok()
+                };
+                let action_id = match created {
+                    Ok(id) => Some(id),
+                    Err(e) => {
+                        // No auditable action, no execution (ARCHITECTURE).
+                        self.fatal = Some(format!(
+                            "auditoria indisponível: ação '{}' não pôde ser persistida: {e}",
+                            tool
+                        ));
+                        None
+                    }
                 };
                 self.current_action = action_id.clone();
                 self.event(
@@ -529,10 +580,7 @@ impl TurnHost for RunHost {
                 is_error,
             } => {
                 let mut clipped = output;
-                if clipped.len() > 8000 {
-                    clipped.truncate(8000);
-                    clipped.push_str("\n[... truncado ...]");
-                }
+                kai_protocol::clip_text(&mut clipped, 8000);
                 self.event(
                     "tool.result",
                     json!({"run_id": self.run_id, "tool": tool, "output": clipped, "is_error": is_error}),
@@ -577,6 +625,12 @@ impl TurnHost for RunHost {
     }
 
     fn approve(&mut self, action: &ProposedAction, reason: &str) -> Approval {
+        if let Some(err) = self.fatal.as_ref() {
+            return Approval {
+                allowed: false,
+                reason: format!("{err}; nada foi executado"),
+            };
+        }
         let action_id = self.current_action.clone().unwrap_or_default();
         let approval = {
             let mut st = self.app.store.lock().unwrap();
@@ -735,6 +789,9 @@ impl TurnHost for RunHost {
     }
 
     fn execute(&mut self, action: &ProposedAction) -> ToolOutput {
+        if let Some(err) = self.fatal.as_ref() {
+            return ToolOutput::err(format!("{err}; nada foi executado"));
+        }
         // CCR retrieval is served from the local store, never compressed.
         if action.tool == "headroom.retrieve" {
             let id = action.args.get("id").and_then(|v| v.as_str()).unwrap_or("");
@@ -821,9 +878,7 @@ impl TurnHost for RunHost {
 
         if let Some(id) = self.current_action.take() {
             let mut clipped = out.content.clone();
-            if clipped.len() > 4000 {
-                clipped.truncate(4000);
-            }
+            kai_protocol::clip_text(&mut clipped, 4000);
             let mut st = self.app.store.lock().unwrap();
             let _ = st.finish_action(&id, if out.is_error { "error" } else { "ok" }, &clipped);
         }

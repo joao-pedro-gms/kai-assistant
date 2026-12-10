@@ -344,18 +344,39 @@ fn interactive_system_prompt_teaches_widgets_but_jobs_do_not() {
     for prompt in [&interactive, &job] {
         assert!(prompt.contains("revisao"), "índice da skill ausente");
         assert!(prompt.contains("(índice)"), "cabeçalho do índice ausente");
-        assert!(prompt.contains("skills.load"), "instrução de carga sob demanda ausente");
+        assert!(
+            prompt.contains("skills.load"),
+            "instrução de carga sob demanda ausente"
+        );
         assert!(
             !prompt.contains("CORPO_SECRETO_DA_SKILL_123"),
             "corpo da skill vazou para o system prompt"
         );
         // Invariantes que o corte de verbosidade não pode perder.
-        assert!(prompt.contains("nunca finja ter executado"), "invariante: só via ferramentas");
-        assert!(prompt.contains("chaveiro"), "invariante: nunca pedir segredo em texto");
-        assert!(prompt.contains("idioma do usuário"), "invariante: idioma do usuário");
-        assert!(prompt.contains("caminhos reais"), "invariante: citar caminhos reais");
-        assert!(prompt.contains("Sem permissão para expandir privilégios"), "invariante: sem sudo/root");
-        assert!(prompt.contains("Workspace: "), "linha dinâmica do workspace");
+        assert!(
+            prompt.contains("nunca finja ter executado"),
+            "invariante: só via ferramentas"
+        );
+        assert!(
+            prompt.contains("chaveiro"),
+            "invariante: nunca pedir segredo em texto"
+        );
+        assert!(
+            prompt.contains("idioma do usuário"),
+            "invariante: idioma do usuário"
+        );
+        assert!(
+            prompt.contains("caminhos reais"),
+            "invariante: citar caminhos reais"
+        );
+        assert!(
+            prompt.contains("Sem permissão para expandir privilégios"),
+            "invariante: sem sudo/root"
+        );
+        assert!(
+            prompt.contains("Workspace: "),
+            "linha dinâmica do workspace"
+        );
     }
 }
 
@@ -367,14 +388,21 @@ fn at_file_expansion_reaches_the_model() {
     let s = h.session();
     h.send(&s.id, "resuma @notas/a.txt");
     let events = h.drive(&s.id, None);
-    let text = events.last().unwrap().payload["text"].as_str().unwrap_or("");
-    assert!(text.contains("MARCA_DO_ARQUIVO_7"), "modelo não viu o arquivo: {text}");
+    let text = events.last().unwrap().payload["text"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        text.contains("MARCA_DO_ARQUIVO_7"),
+        "modelo não viu o arquivo: {text}"
+    );
     assert!(text.contains("<<<@arquivo notas/a.txt"), "{text}");
     // E-mail não vira referência.
     let s2 = h.session();
     h.send(&s2.id, "escreva para a@exemplo.com");
     let events2 = h.drive(&s2.id, None);
-    let text2 = events2.last().unwrap().payload["text"].as_str().unwrap_or("");
+    let text2 = events2.last().unwrap().payload["text"]
+        .as_str()
+        .unwrap_or("");
     assert!(text2.contains("a@exemplo.com"), "{text2}");
     assert!(!text2.contains("<<<@arquivo"), "{text2}");
 }
@@ -386,14 +414,18 @@ fn slash_and_at_skill_inject_body_unknown_is_explicit() {
     let s = h.session();
     h.send(&s.id, "/skill revisao revise isto");
     let events = h.drive(&s.id, None);
-    let text = events.last().unwrap().payload["text"].as_str().unwrap_or("");
+    let text = events.last().unwrap().payload["text"]
+        .as_str()
+        .unwrap_or("");
     assert!(text.contains("CORPO_DA_SKILL_ABC"), "{text}");
     assert!(text.contains("revise isto"), "{text}");
 
     let s2 = h.session();
     h.send(&s2.id, "use @skill:inexistente nisto");
     let events2 = h.drive(&s2.id, None);
-    let text2 = events2.last().unwrap().payload["text"].as_str().unwrap_or("");
+    let text2 = events2.last().unwrap().payload["text"]
+        .as_str()
+        .unwrap_or("");
     assert!(text2.contains("skill desconhecida"), "{text2}");
     assert!(text2.contains("revisao"), "{text2}");
 }
@@ -405,26 +437,40 @@ fn skills_load_tool_returns_the_body() {
     let s = h.session();
     h.send(&s.id, "SKILLLOAD: revisao");
     let events = h.drive(&s.id, None);
-    let result = events.iter().find(|e| e.kind == "tool.result").expect("tool.result");
+    let result = events
+        .iter()
+        .find(|e| e.kind == "tool.result")
+        .expect("tool.result");
     assert_eq!(result.payload["tool"], "skills.load");
     assert!(
-        result.payload["output"].as_str().unwrap_or("").contains("CORPO_VIA_FERRAMENTA_9"),
+        result.payload["output"]
+            .as_str()
+            .unwrap_or("")
+            .contains("CORPO_VIA_FERRAMENTA_9"),
         "{result:?}"
     );
     // Desconhecida: erro claro listando nomes, sem derrubar a run.
     let s2 = h.session();
     h.send(&s2.id, "SKILLLOAD: zzz");
     let events2 = h.drive(&s2.id, None);
-    let result2 = events2.iter().find(|e| e.kind == "tool.result").expect("tool.result");
+    let result2 = events2
+        .iter()
+        .find(|e| e.kind == "tool.result")
+        .expect("tool.result");
     let out2 = result2.payload["output"].as_str().unwrap_or("");
-    assert!(out2.contains("desconhecida") && out2.contains("revisao"), "{out2}");
+    assert!(
+        out2.contains("desconhecida") && out2.contains("revisao"),
+        "{out2}"
+    );
     assert_eq!(result2.payload["is_error"], true);
 }
 
 fn subagent_sessions(h: &Harness) -> Vec<SessionInfo> {
     let v = h.call(methods::SESSION_LIST, json!({}));
     let all: Vec<SessionInfo> = serde_json::from_value(v).unwrap_or_default();
-    all.into_iter().filter(|s| s.title.starts_with("subagente:")).collect()
+    all.into_iter()
+        .filter(|s| s.title.starts_with("subagente:"))
+        .collect()
 }
 
 fn last_assistant_text(h: &Harness, sid: &str) -> String {
@@ -446,16 +492,25 @@ fn agent_spawn_delegates_and_returns_only_final_text() {
     let s = h.session();
     h.send(&s.id, "SPAWN: resuma o projeto em uma frase");
     let events = h.drive(&s.id, Some(true));
-    let result = events.iter().find(|e| e.kind == "tool.result").expect("tool.result");
+    let result = events
+        .iter()
+        .find(|e| e.kind == "tool.result")
+        .expect("tool.result");
     assert_eq!(result.payload["tool"], "agent.spawn");
     let out = result.payload["output"].as_str().unwrap_or("");
-    assert!(out.contains("Recebi: resuma o projeto"), "pai incorporou o texto do filho: {out}");
+    assert!(
+        out.contains("Recebi: resuma o projeto"),
+        "pai incorporou o texto do filho: {out}"
+    );
     assert!(out.contains("[subagente sessão="), "{out}");
 
     let children = subagent_sessions(&h);
     assert_eq!(children.len(), 1, "uma sessão de subagente registrada");
     let child_text = last_assistant_text(&h, &children[0].id);
-    assert!(child_text.contains("Recebi: resuma o projeto"), "{child_text}");
+    assert!(
+        child_text.contains("Recebi: resuma o projeto"),
+        "{child_text}"
+    );
     // O spawn no pai foi auditado.
     let audit = h.call(methods::AUDIT_LIST, json!({"limit": 50}));
     let audit_text = serde_json::to_string(&audit).unwrap();
@@ -521,13 +576,14 @@ fn project_add_use_switches_workspace_and_persists() {
     let s = h.session();
     h.send(&s.id, "veja @project:demo");
     let events = h.drive(&s.id, None);
-    let text = events.last().unwrap().payload["text"].as_str().unwrap_or("");
+    let text = events.last().unwrap().payload["text"]
+        .as_str()
+        .unwrap_or("");
     assert!(text.contains("notas/"), "{text}");
-    assert!(
-        h._app
-            .system_prompt(kai_core::Profile::Interactive)
-            .contains(&format!("Workspace: {}", expected_ws.display()))
-    );
+    assert!(h
+        ._app
+        .system_prompt(kai_core::Profile::Interactive)
+        .contains(&format!("Workspace: {}", expected_ws.display())));
 
     let removed = h.call(methods::PROJECT_REMOVE, json!({"name": "demo"}));
     assert_eq!(removed["removed"], "demo");

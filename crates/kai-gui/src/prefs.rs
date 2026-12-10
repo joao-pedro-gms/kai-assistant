@@ -77,17 +77,18 @@ impl Prefs {
         self.theme != "light"
     }
 
-    pub fn save(&self) {
-        let Some(path) = &self.path else { return };
+    pub fn save(&self) -> Result<(), String> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        let at_path = |error: std::io::Error| format!("{}: {error}", path.display());
         if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            std::fs::create_dir_all(dir).map_err(at_path)?;
         }
-        if let Ok(text) = serde_json::to_string_pretty(self) {
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, text).is_ok() {
-                let _ = std::fs::rename(&tmp, path);
-            }
-        }
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, text).map_err(at_path)?;
+        std::fs::rename(&tmp, path).map_err(at_path)
     }
 }
 
@@ -103,11 +104,32 @@ mod tests {
         p.theme = "light".into();
         p.volume = 3.0;
         p.sanitize();
-        p.save();
+        p.save().unwrap();
         let back = Prefs::load(path);
         assert_eq!(back.theme, "light");
         assert_eq!(back.volume, 1.0);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_reports_failure_and_can_retry_with_current_values() {
+        let dir = std::env::temp_dir().join(format!("kai-prefs-retry-{}", std::process::id()));
+        let path = dir.join("gui.json");
+        std::fs::create_dir_all(&path).unwrap();
+        let mut prefs = Prefs {
+            path: Some(path.clone()),
+            reduce_motion: true,
+            ..Prefs::default()
+        };
+        prefs.theme = "light".into();
+        assert!(prefs.save().unwrap_err().contains("gui.json"));
+        std::fs::remove_dir(&path).unwrap();
+        prefs.save().unwrap();
+        let saved: Prefs = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(saved.reduce_motion);
+        assert_eq!(saved.theme, "light");
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

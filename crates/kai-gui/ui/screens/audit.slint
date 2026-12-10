@@ -45,21 +45,42 @@ component AuditItem inherits Rectangle {
     in property <AuditRow> item;
     in property <bool> selected;
     accessible-role: AccessibleRole.button;
-    accessible-label: "Abrir registro " + (item.index + 1) + ": " + item.kind;
+    accessible-label: (selected ? "Selecionado. " : "") + "Abrir registro " + (item.index + 1) + ", tipo " + item.kind + ", " + item.ts + ": " + item.summary;
+    accessible-item-selectable: true;
+    accessible-item-selected: selected;
     accessible-action-default => { AuditState.select(item.index); }
+    forward-focus: key-focus;
     border-radius: Theme.radius-m;
     background: selected ? Theme.accent.with-alpha(0.14) : touch.has-hover ? Theme.glass-hover : transparent;
     border-width: selected ? 1px : 0px;
     border-color: Theme.accent.with-alpha(0.4);
+    key-focus := FocusScope {
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n") {
+                AuditState.select(item.index);
+                return accept;
+            }
+            return reject;
+        }
+    }
+    // Foco de teclado: anel externo, distinto da borda de seleção.
+    Rectangle {
+        visible: key-focus.has-focus;
+        border-radius: Theme.radius-m;
+        border-width: 2px;
+        border-color: Theme.text;
+        background: transparent;
+    }
     touch := TouchArea {
         mouse-cursor: pointer;
-        clicked => { AuditState.select(item.index); }
+        clicked => { key-focus.focus(); AuditState.select(item.index); }
     }
     VerticalLayout {
         padding: Theme.sp-2;
         spacing: 2px;
         HorizontalLayout {
             spacing: Theme.sp-2;
+            if selected: Caption { text: "Selecionado"; color: Theme.accent; font-weight: 600; vertical-alignment: center; }
             Badge { text: item.kind; tone: item.kind == "deny" || item.kind == "denied" ? Theme.danger : Theme.accent; }
             Caption { text: item.ts + " · " + item.actor + (item.action != "" ? " · " + item.action : ""); vertical-alignment: center; horizontal-stretch: 1; }
         }
@@ -86,6 +107,7 @@ export component AuditScreen inherits Rectangle {
                 }
             }
             Banner { text: AuditState.error; }
+            Banner { text: AuditState.loading ? "Buscando registros…" : ""; level: "info"; }
 
             Card {
                 if !narrow: HorizontalLayout {
@@ -186,31 +208,46 @@ export component AuditScreen inherits Rectangle {
             if AuditState.selected >= 0: Card {
                 accessible-role: AccessibleRole.groupbox;
                 accessible-label: "Detalhe do registro";
-                HorizontalLayout {
-                    spacing: Theme.sp-2;
-                    SectionTitle { text: AuditState.detail-title; horizontal-stretch: 1; vertical-alignment: center; }
-                    Btn {
-                        text: "Fechar detalhe";
-                        compact: true;
-                        kind: "ghost";
-                        clicked => { AuditState.select(-1); }
+                detail-focus := FocusScope {
+                    height: detail-body.preferred-height;
+                    forward-focus: close-detail;
+                    key-pressed(e) => {
+                        if (e.text == "\u{1b}") {
+                            AuditState.select(-1);
+                            return accept;
+                        }
+                        return reject;
                     }
-                }
-                Rectangle {
-                    border-radius: Theme.radius-s;
-                    background: Theme.dark ? #00000055 : #0000000c;
-                    VerticalLayout {
-                        padding: Theme.sp-3;
-                        Mono {
-                            text: AuditState.detail;
-                            accessible-role: AccessibleRole.text;
-                            accessible-label: "Detalhe em JSON";
+                    detail-body := VerticalLayout {
+                        spacing: Theme.sp-3;
+                        HorizontalLayout {
+                            spacing: Theme.sp-2;
+                            SectionTitle { text: AuditState.detail-title; horizontal-stretch: 1; vertical-alignment: center; }
+                            close-detail := Btn {
+                                text: "Fechar detalhe (Esc)";
+                                tooltip: "Fechar o detalhe e voltar à lista";
+                                compact: true;
+                                kind: "ghost";
+                                clicked => { AuditState.select(-1); }
+                            }
+                        }
+                        Rectangle {
+                            border-radius: Theme.radius-s;
+                            background: Theme.dark ? #00000055 : #0000000c;
+                            VerticalLayout {
+                                padding: Theme.sp-3;
+                                Mono {
+                                    text: AuditState.detail;
+                                    accessible-role: AccessibleRole.text;
+                                    accessible-label: "Detalhe em JSON";
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            if AuditState.rows.length == 0 && !AuditState.loading: EmptyState {
+            if AuditState.rows.length == 0 && !AuditState.loading && AuditState.error == "": EmptyState {
                 icon: Icons.audit;
                 title: "Nenhum registro";
                 hint: AuditState.query != "" || AuditState.kind != "Todos os tipos" ? "Nada corresponde ao filtro." : "Quando o daemon decidir ou alterar algo, o registro aparece aqui.";

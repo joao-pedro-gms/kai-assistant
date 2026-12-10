@@ -27,6 +27,8 @@ export global ToolsState {
     in-out property <bool> local-only;
     in property <bool> explaining;
     in property <bool> explained;
+    in property <string> classifier;
+    in property <string> result-mode;
     in property <string> route;
     in property <string> source;
     in property <string> confidence;
@@ -40,9 +42,12 @@ export global ToolsState {
     in property <string> routing-note;
     in property <string> routing-error;
     in property <string> routing-notice;
+    in property <bool> saving-routing;
 
     callback refresh();
     callback explain();
+    callback confirm-explain();
+    callback invalidate-preview();
     callback save-routing();
     callback revert-routing();
 }
@@ -52,7 +57,8 @@ component ToolsList inherits Card {
     accessible-label: "Ferramentas disponíveis";
     SectionTitle { text: "Ferramentas (" + ToolsState.tools.length + ")"; }
     Caption { text: "A classe é o tipo de ação; quem decide se ela roda é a política (Configurações e Aprovações)."; }
-    if ToolsState.tools.length == 0 && !ToolsState.loading: EmptyState {
+    Banner { text: ToolsState.loading ? "Buscando ferramentas…" : ""; level: "info"; }
+    if ToolsState.tools.length == 0 && !ToolsState.loading && ToolsState.error == "": EmptyState {
         icon: Icons.tools;
         title: "Nenhuma ferramenta";
         hint: "Conecte ao daemon para ver as ferramentas.";
@@ -84,16 +90,32 @@ component ExplainCard inherits Card {
         placeholder: "ex.: resuma este PDF";
         text <=> ToolsState.prompt;
         accepted => { ToolsState.explain(); }
+        edited(t) => { ToolsState.invalidate-preview(); }
     }
     Field {
         label: "Tipo de tarefa";
         placeholder: "opcional (ex.: code)";
         text <=> ToolsState.task-type;
+        edited(t) => { ToolsState.invalidate-preview(); }
     }
     ToggleRow {
         label: "Somente local";
-        hint: "Restringe a provedores locais (cadeia local_only).";
+        hint: "Usa apenas destinos locais. A simulação verifica se o daemon oferece essa garantia antes de enviar o prompt.";
         checked <=> ToolsState.local-only;
+        toggled(v) => { ToolsState.invalidate-preview(); }
+    }
+    Caption { text: "Explicar rota verifica o destino sem enviar o prompt. Se houver um classificador, você verá o provedor e poderá decidir se deseja consultá-lo. A simulação não executa a cadeia de resposta."; }
+    if ToolsState.classifier != "": VerticalLayout {
+        spacing: Theme.sp-2;
+        Banner {
+            text: "Ao confirmar, o classificador " + ToolsState.classifier + " receberá um trecho do prompt. Se a consulta falhar, o daemon usa a rota por regras.";
+            level: "warning";
+        }
+        Btn {
+            text: "Consultar classificador";
+            tooltip: "Enviar trecho do prompt para " + ToolsState.classifier;
+            clicked => { ToolsState.confirm-explain(); }
+        }
     }
     HorizontalLayout {
         alignment: end;
@@ -103,18 +125,20 @@ component ExplainCard inherits Card {
             icon: Icons.route;
             has-icon: true;
             kind: "primary";
-            enabled: !ToolsState.explaining;
+            enabled: !ToolsState.explaining && ToolsState.classifier == "";
             clicked => { ToolsState.explain(); }
         }
     }
+    Banner { text: ToolsState.explaining ? "Calculando rota…" : ""; level: "info"; }
     Banner { text: ToolsState.explain-error; }
     if ToolsState.explained: VerticalLayout {
         spacing: Theme.sp-2;
+        Caption { text: ToolsState.result-mode; }
         KV { key: "Rota"; value: ToolsState.route; }
         KV { key: "Fonte"; value: ToolsState.source; }
         KV { key: "Confiança"; value: ToolsState.confidence; }
         KV { key: "Cadeia"; value: ToolsState.chain; mono: true; }
-        if ToolsState.detail != "": KV { key: "Detalhe"; value: ToolsState.detail; mono: true; }
+        if ToolsState.detail != "": KV { key: "Motivo / detalhe"; value: ToolsState.detail; }
     }
 }
 
@@ -146,6 +170,7 @@ component RoutingCard inherits Card {
             accessible-label: "Desfazer alterações do roteamento";
             tooltip: "Desfazer alterações do roteamento";
             kind: "ghost";
+            enabled: !ToolsState.saving-routing;
             clicked => { ToolsState.revert-routing(); }
         }
         Btn {
@@ -153,6 +178,7 @@ component RoutingCard inherits Card {
             icon: Icons.check;
             has-icon: true;
             kind: "primary";
+            enabled: !ToolsState.saving-routing;
             clicked => { ToolsState.save-routing(); }
         }
     }

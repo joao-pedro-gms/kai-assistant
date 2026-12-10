@@ -159,10 +159,12 @@ fn full_flow_reaches_a_real_reply_and_finishes() {
 
     press(&h.ui, "Enviar mensagem de teste");
     h.settle();
-    assert!(h.fake.last("session.send").is_some());
+    let send = h.fake.last("session.send").expect("session.send");
+    let demo = send.params["session_id"].as_str().unwrap().to_string();
+    assert_eq!(demo, "s2", "a demonstração usa a sessão que ela criou");
     assert_eq!(ob(&h).get_step(), 4);
     h.event(
-        "s1",
+        &demo,
         "run.finished",
         json!({"run_id": "r1", "text": "Funcionando!"}),
     );
@@ -273,7 +275,15 @@ fn run_error_keeps_the_reply_step() {
     press(&h.ui, "Continuar");
     press(&h.ui, "Enviar mensagem de teste");
     h.settle();
-    h.event("s1", "run.error", json!({"error": "sem crédito"}));
+    let demo = h.fake.last("session.send").unwrap().params["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    h.event(
+        &demo,
+        "run.error",
+        json!({"run_id": "r1", "error": "sem crédito"}),
+    );
     assert_eq!(ob(&h).get_step(), 4);
     assert!(ob(&h).get_error().contains("sem crédito"));
 }
@@ -396,4 +406,135 @@ fn keep_key_clears_any_typed_secret_from_state() {
     h.settle();
     assert_eq!(ob(&h).get_step(), 3);
     no_secret_leak(&h);
+}
+
+// ------------------------------------------------------------- UX08 / IM08 --
+
+/// Fluxo até o passo da primeira resposta, sem passar pelo envio.
+fn at_reply_step(h: &H) {
+    press(&h.ui, "Continuar");
+    h.settle();
+    press(&h.ui, "Escolher provedor mock");
+    press(&h.ui, "Continuar");
+    h.settle();
+    press(&h.ui, "Testar conexão");
+    h.settle();
+    press(&h.ui, "Continuar");
+    assert_eq!(ob(h).get_step(), 4);
+}
+
+#[test]
+fn demo_shows_its_destination_and_uses_a_dedicated_session() {
+    let h = opened();
+    at_reply_step(&h);
+    assert_eq!(ob(&h).get_demo_title(), "Demonstração do onboarding");
+    assert!(ob(&h).get_demo_prompt().contains("funcionando"));
+    h.fake.clear();
+    press(&h.ui, "Enviar mensagem de teste");
+    h.settle();
+    let create = h.fake.last("session.create").expect("session.create");
+    assert_eq!(create.params["title"], "Demonstração do onboarding");
+    let send = h.fake.last("session.send").expect("session.send");
+    assert_eq!(
+        send.params["session_id"], "s2",
+        "não pode usar a conversa corrente (s1)"
+    );
+    assert_ne!(send.params["session_id"], "s1");
+}
+
+#[test]
+fn event_of_another_run_does_not_finish_the_demo() {
+    let h = opened();
+    at_reply_step(&h);
+    press(&h.ui, "Enviar mensagem de teste");
+    h.settle();
+    h.event(
+        "s2",
+        "run.finished",
+        json!({"run_id": "outra", "text": "x"}),
+    );
+    assert_eq!(ob(&h).get_step(), 4, "run de outro id é ignorada");
+    h.event("s2", "run.finished", json!({"run_id": "r1", "text": "ok"}));
+    assert_eq!(ob(&h).get_step(), 5);
+    assert_eq!(ob(&h).get_reply(), "ok");
+}
+
+#[test]
+fn closing_during_create_leaves_no_pending_send() {
+    let h = opened();
+    at_reply_step(&h);
+    h.fake.clear();
+    press(&h.ui, "Enviar mensagem de teste");
+    // Fecha antes de o daemon responder à criação.
+    press(&h.ui, "Pular o assistente");
+    h.settle();
+    assert!(!h.ui.global::<AppState>().get_onboarding_open());
+    assert!(
+        h.fake.last("session.send").is_none(),
+        "retorno tardio de create não pode disparar envio"
+    );
+}
+
+#[test]
+fn cancel_asks_the_current_run_and_closure_offers_retry() {
+    let h = opened();
+    at_reply_step(&h);
+    press(&h.ui, "Enviar mensagem de teste");
+    h.settle();
+    assert!(ob(&h).get_can_cancel());
+    press(&h.ui, "Cancelar");
+    h.settle();
+    let cancel = h.fake.last("session.cancel").expect("session.cancel");
+    assert_eq!(cancel.params["run_id"], "r1");
+    assert!(!ob(&h).get_can_cancel());
+    h.event(
+        "s2",
+        "run.cancelled",
+        json!({"run_id": "r1", "status": "cancelled"}),
+    );
+    assert_eq!(ob(&h).get_step(), 4);
+    assert!(ob(&h).get_error().contains("cancelada"));
+    assert!(!ob(&h).get_busy());
+}
+
+#[test]
+fn offline_reopens_the_assistant_with_how_to_start_the_daemon() {
+    let h = H::new();
+    h.fake.respond_with(daemon);
+    kai_gui::screens::onboarding::on_disconnected(&h.ctx);
+    assert!(h.ui.global::<AppState>().get_onboarding_open());
+    assert_eq!(ob(&h).get_step(), 0);
+    assert!(!h.ui.global::<AppState>().get_connected());
+    assert!(exists(&h.ui, "Iniciar o daemon"));
+}
+
+#[test]
+fn reconnect_replays_the_demo_result_without_resending() {
+    let h = opened();
+    at_reply_step(&h);
+    press(&h.ui, "Enviar mensagem de teste");
+    h.settle();
+    h.fake.clear();
+    h.fake.respond_with(|c| {
+        if c.method != "session.get" {
+            return daemon(c);
+        }
+        Ok(json!({
+                "session": {"id": "s2", "title": "Demonstração do onboarding", "cwd": "/w",
+                            "profile": "interactive", "created_at": "", "updated_at": ""},
+                "turns": [], "pending_approvals": [], "recent_actions": [],
+                "run": null, "event_cursor": 1,
+                "events": [{"seq": 1, "session_id": "s2", "kind": "run.finished",
+                            "payload": {"run_id": "r1", "status": "completed", "text": "de volta"},
+                            "ts": ""}]
+        }))
+    });
+    kai_gui::screens::onboarding::on_connected(&h.ctx);
+    h.settle();
+    assert_eq!(ob(&h).get_step(), 5);
+    assert_eq!(ob(&h).get_reply(), "de volta");
+    assert!(
+        h.fake.last("session.send").is_none(),
+        "reconexão não reenvia a mensagem"
+    );
 }

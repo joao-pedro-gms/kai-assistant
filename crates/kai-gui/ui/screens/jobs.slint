@@ -16,12 +16,17 @@ export struct JobRow {
     enabled: bool,
     next: string,
     last: string,
+    attempt: string,
+    attempt-error: string,
 }
 
 export global JobsState {
     in property <[JobRow]> items;
     in property <bool> loading;
     in property <string> error;
+    in-out property <string> interval-error;
+    in property <bool> creating;
+    in property <string> create-notice;
 
     // Formulário de criação.
     in-out property <string> name;
@@ -53,6 +58,11 @@ component PickList inherits VerticalLayout {
 }
 
 component JobForm inherits VerticalLayout {
+    // Slint 1.19 só aceita `changed` de propriedade própria; espelha o global.
+    private property <bool> interval-error-view: JobsState.interval-error != "";
+    changed interval-error-view => {
+        if (interval-error-view) { interval.focus-input(); }
+    }
     Card {
         accessible-role: AccessibleRole.groupbox;
         accessible-label: "Novo job";
@@ -64,11 +74,13 @@ component JobForm inherits VerticalLayout {
         }
         HorizontalLayout {
             spacing: Theme.sp-2;
-            Field {
+            interval := Field {
                 horizontal-stretch: 1;
                 label: "Intervalo";
                 placeholder: "1";
                 text <=> JobsState.interval-text;
+                error: JobsState.interval-error;
+                edited(t) => { JobsState.interval-error = ""; }
             }
             PickList {
                 horizontal-stretch: 1;
@@ -89,6 +101,8 @@ component JobForm inherits VerticalLayout {
             index <=> JobsState.session-index;
         }
         Caption { text: "Perfil: job (definido pelo daemon). Intervalo mínimo: 5 segundos."; }
+        Banner { text: JobsState.creating ? "Criando job…" : ""; level: "info"; }
+        Banner { text: JobsState.create-notice; level: "success"; }
         HorizontalLayout {
             alignment: end;
             Btn {
@@ -96,6 +110,7 @@ component JobForm inherits VerticalLayout {
                 icon: Icons.plus;
                 has-icon: true;
                 kind: "primary";
+                enabled: !JobsState.creating;
                 clicked => { JobsState.create(); }
             }
         }
@@ -105,7 +120,8 @@ component JobForm inherits VerticalLayout {
 component JobList inherits VerticalLayout {
     spacing: Theme.sp-3;
     SectionTitle { text: "Jobs (" + JobsState.items.length + ")"; }
-    if JobsState.items.length == 0 && !JobsState.loading: EmptyState {
+    Banner { text: JobsState.loading ? "Buscando jobs…" : ""; level: "info"; }
+    if JobsState.items.length == 0 && !JobsState.loading && JobsState.error == "": EmptyState {
         icon: Icons.clock;
         title: "Nenhum job agendado";
         hint: "Crie um job no formulário para o kAI trabalhar em intervalos.";
@@ -122,7 +138,10 @@ component JobList inherits VerticalLayout {
             Body { text: j.name; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; }
             Badge { text: j.enabled ? "ativo" : "desativado"; tone: j.enabled ? Theme.success : Theme.text-3; }
         }
-        Caption { text: j.interval + " · " + j.next + " · " + j.last; }
+        Caption { text: j.interval + " · " + j.next; }
+        Caption { text: j.last; }
+        if j.attempt != "": Caption { text: j.attempt; }
+        Banner { text: j.attempt-error; }
         Rectangle {
             border-radius: Theme.radius-s;
             background: Theme.dark ? #00000040 : #0000000a;
@@ -180,7 +199,7 @@ export component JobsScreen inherits Rectangle {
                 width: 380px;
                 VerticalLayout {
                     padding-right: Theme.sp-2;
-                    JobForm { }
+                    wide-form := JobForm { }
                 }
             }
             ScrollView {
@@ -196,7 +215,7 @@ export component JobsScreen inherits Rectangle {
             VerticalLayout {
                 spacing: Theme.sp-3;
                 padding-right: Theme.sp-2;
-                JobForm { }
+                narrow-form := JobForm { }
                 JobList { }
             }
         }

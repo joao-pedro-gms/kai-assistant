@@ -52,14 +52,33 @@ pub fn wire(ctx: &Rc<Ctx>) {
         })
     });
     let w = ctx.weak();
-    st.on_start(move || {
-        with(&w, |c| {
-            c.ui()
-                .global::<crate::ui::AppState>()
-                .set_conn_note("Iniciando o daemon…".into());
-            c.call("app:start_daemon", "local.start_daemon", json!({}));
-        })
-    });
+    st.on_start(move || with(&w, |c| c.start_daemon()));
+}
+
+/// A conexão caiu: encerra fases pendentes e deixa a causa e a saída visíveis.
+pub fn on_disconnected(ctx: &Ctx) {
+    let ui = ctx.ui();
+    let st = ui.global::<DaemonState>();
+    let mut note = String::from("A conexão com o daemon caiu.");
+    if ui.global::<crate::ui::AppState>().get_daemon_starting() {
+        note = "Aguardando o daemon responder no socket mostrado. Se não subir, veja a alternativa manual."
+            .into();
+    } else if st.get_shutdown_requested() {
+        note = "O daemon foi desligado a pedido. Use Iniciar o daemon para voltar.".into();
+    } else if st.get_loading() {
+        note = "A conexão caiu ao ler o estado do daemon. Os dados abaixo podem estar incompletos."
+            .into();
+    } else if st.get_doctor_loading() {
+        note = "A conexão caiu durante o diagnóstico. Execute-o de novo quando o daemon voltar."
+            .into();
+    } else if st.get_reloading() {
+        note = "A conexão caiu durante a recarga; não é possível afirmar que a configuração foi aplicada.".into();
+    }
+    st.set_loading(false);
+    st.set_doctor_loading(false);
+    st.set_reloading(false);
+    st.set_pending_phase("".into());
+    st.set_unreachable_note(note.into());
 }
 
 pub fn on_enter(ctx: &Ctx) {
@@ -71,12 +90,16 @@ fn refresh(ctx: &Ctx) {
     let ui = ctx.ui();
     let st = ui.global::<DaemonState>();
     st.set_loading(true);
+    st.set_pending_phase("Lendo o estado do daemon…".into());
     st.set_error("".into());
     ctx.call("daemon:status", methods::STATUS, json!({}));
 }
 
 fn doctor(ctx: &Ctx) {
-    ctx.ui().global::<DaemonState>().set_doctor_loading(true);
+    let ui = ctx.ui();
+    let st = ui.global::<DaemonState>();
+    st.set_doctor_loading(true);
+    st.set_pending_phase("Executando o diagnóstico…".into());
     ctx.call("daemon:doctor", methods::DOCTOR, json!({}));
 }
 
@@ -239,16 +262,20 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
     match (action, result) {
         ("status", Ok(v)) => {
             st.set_loading(false);
+            st.set_pending_phase("".into());
+            st.set_unreachable_note("".into());
             st.set_status(rows(status_rows(&v)));
         }
         ("doctor", Ok(v)) => {
             st.set_doctor_loading(false);
+            st.set_pending_phase("".into());
             st.set_doctor(rows(doctor_rows(&v)));
             st.set_warnings(strings(&v["warnings"]));
             st.set_doctor_json(serde_json::to_string_pretty(&v).unwrap_or_default().into());
         }
         ("reload", Ok(v)) => {
             st.set_reloading(false);
+            st.set_pending_phase("".into());
             let warns = v["warnings"].as_array().map(|a| a.len()).unwrap_or(0);
             st.set_reload_note(
                 if warns == 0 {
@@ -265,12 +292,18 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
             doctor(ctx);
         }
         ("shutdown", Ok(_)) => {
+            // O comando foi aceito; o estado só muda quando a conexão cair.
+            st.set_shutdown_requested(true);
+            ctx.ui()
+                .global::<crate::ui::AppState>()
+                .set_conn_status("Desligando o daemon…".into());
             ctx.toast("info", "Desligamento solicitado ao daemon.");
         }
         (_, Err(e)) => {
             st.set_loading(false);
             st.set_doctor_loading(false);
             st.set_reloading(false);
+            st.set_pending_phase("".into());
             let what = match action {
                 "status" => "ler o estado",
                 "doctor" => "executar o diagnóstico",

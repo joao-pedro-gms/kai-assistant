@@ -13,6 +13,7 @@ use std::io::BufReader;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 
@@ -127,6 +128,9 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
                 "counts": counts,
                 "providers": app.registry().info(),
                 "mcp_servers": app.mcp.server_names(),
+                // Advertise only what this daemon enforces end to end: older
+                // clients must fail closed instead of trusting a flag.
+                "capabilities": {"local_only": true, "run_replay": true},
             }))
         }
         methods::SESSION_CREATE => {
@@ -150,11 +154,25 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
             let turns = st.turns(&sid)?;
             let approvals = st.pending_approvals(Some(&sid))?;
             let actions = st.recent_actions(&sid, 20)?;
+            let run = st.latest_run(&sid)?.unwrap_or(Value::Null);
+            let event_cursor = st.event_cursor(&sid)?;
+            let after = p
+                .get("after_event")
+                .and_then(|a| a.as_i64())
+                .unwrap_or(0)
+                .max(0);
+            let events = st.events_since(Some(&sid), after, 2000)?;
             Ok(json!({
                 "session": to_value(&session),
                 "turns": to_value(&turns),
                 "pending_approvals": to_value(&approvals),
                 "recent_actions": to_value(&actions),
+                // Snapshot for a client that reconnects: the current run and the
+                // per-session replay of its events, so a lost notification is
+                // recovered once and then deduplicated by `seq`.
+                "run": run,
+                "event_cursor": event_cursor,
+                "events": to_value(&events),
             }))
         }
         methods::SESSION_SEND | methods::ASK => {
@@ -165,6 +183,39 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
                 Some("mcp") => Profile::Mcp,
                 _ => Profile::Interactive,
             };
+            let local_only = p
+                .get("local_only")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let request_id = match p.get("request_id") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(id)) => {
+                    if id.is_empty() || id.len() > 128 {
+                        bail!("request_id deve ter de 1 a 128 bytes");
+                    }
+                    Some(id.clone())
+                }
+                Some(_) => bail!("request_id deve ser string"),
+            };
+            let attachments = parse_attachments(app, p)?;
+            // The local-only promise is checked before anything is persisted:
+            // with no local route the turn is refused, never downgraded.
+            if local_only {
+                let meta = kai_providers::RunMeta {
+                    local_only: true,
+                    needs_tools: true,
+                    needs_vision: attachments.iter().any(|b| b.is_image()),
+                    needs_audio_input: attachments.iter().any(|b| b.is_audio()),
+                    ..Default::default()
+                };
+                let outcome = app.registry().preflight(&meta).0;
+                if outcome.chain.is_empty() {
+                    bail!(
+                        "modo somente local indisponível: {}",
+                        routed_reason(&outcome)
+                    );
+                }
+            }
             {
                 let st = app.store.lock().unwrap();
                 if st.get_session(&sid)?.is_none() {
@@ -193,24 +244,30 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
                 )
             };
             let controller = format!("conn:{conn}");
-            {
-                let mut st = app.store.lock().unwrap();
-                st.set_controller(&sid, &controller)?;
-            }
-            let attachments = parse_attachments(app, p)?;
-            let run_id = run::spawn_run(
+            let accepted = run::spawn_run(
                 app.clone(),
-                sid.clone(),
-                prompt,
-                profile,
-                format!("client:{conn}"),
-                attachments,
+                run::RunRequest {
+                    session_id: sid.clone(),
+                    prompt,
+                    profile,
+                    provenance: format!("client:{conn}"),
+                    attachments,
+                    local_only,
+                    request_id: request_id.clone(),
+                    job_id: None,
+                    controller: Some(controller),
+                },
             )?;
+            let run_id = accepted.run_id;
             if method == methods::ASK {
                 let text = wait_for_run(app, &sid, &run_id, 300)?;
-                return Ok(json!({"run_id": run_id, "text": text}));
+                return Ok(json!({"run_id": run_id, "request_id": request_id, "text": text}));
             }
-            Ok(json!({"run_id": run_id}))
+            Ok(json!({
+                "run_id": run_id,
+                "request_id": request_id,
+                "local_only": local_only,
+            }))
         }
         methods::SESSION_CANCEL => {
             let sid = require(p, "session_id")?;
@@ -223,15 +280,38 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
                     .running_run(&sid)?
                     .ok_or_else(|| anyhow!("nenhuma run em andamento nesta sessão"))?,
             };
-            let token = app.runs.lock().unwrap().get(&run_id).cloned();
-            match token {
-                Some(t) => {
-                    t.store(true, std::sync::atomic::Ordering::SeqCst);
-                    app.emit(&sid, "run.cancelling", json!({"run_id": run_id}));
-                    Ok(json!({"cancelled": run_id}))
+            // The store lock orders this against a concurrent finish: a run that
+            // already ended is reported, never silently marked as cancelling.
+            let event = {
+                let mut st = app.store.lock().unwrap();
+                match st.mark_cancelling(&sid, &run_id) {
+                    Ok(event) => event,
+                    Err(_) => {
+                        let run = st.get_run(&run_id)?;
+                        if run.as_ref().is_some_and(|r| r.session_id != sid) {
+                            bail!("run não pertence à sessão {sid}: {run_id}");
+                        }
+                        let status = run.map(|r| r.status).unwrap_or_default();
+                        match status.as_str() {
+                            // The request already arrived: answer the same way.
+                            "cancelling" => {
+                                return Ok(json!({"cancelled": run_id, "status": "cancelling"}))
+                            }
+                            "completed" | "failed" | "cancelled" | "interrupted" => {
+                                bail!("run já terminou com status {status}");
+                            }
+                            _ => bail!("run não está ativa: {run_id}"),
+                        }
+                    }
                 }
-                None => Err(anyhow!("run não está ativa: {run_id}")),
+            };
+            if let Some(token) = app.runs.lock().unwrap().get(&run_id).cloned() {
+                token.store(true, Ordering::SeqCst);
             }
+            app.publish(&event);
+            // `cancelled` keeps the legacy shape; `status` names the outcome the
+            // client should now expect (a terminal `run.cancelled` event).
+            Ok(json!({"cancelled": run_id, "status": "cancelling"}))
         }
         methods::SESSION_TAKE_CONTROL => {
             let sid = require(p, "session_id")?;
@@ -382,7 +462,6 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
             Ok(to_value(&r))
         }
         methods::ROUTING_EXPLAIN => {
-            let prompt = p_str(p, "prompt").unwrap_or_default();
             let meta = kai_providers::RunMeta {
                 task_type: p_str(p, "task_type"),
                 local_only: p
@@ -406,12 +485,35 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false),
             };
-            let outcome = app.registry().route_turn(&meta, &prompt);
+            let preflight = p
+                .get("preflight")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            // One snapshot for the expectation check and the call it guards.
+            let registry = app.registry();
+            let (outcome, classifier) = if preflight {
+                registry.preflight(&meta)
+            } else {
+                let prompt = p_str(p, "prompt").unwrap_or_default();
+                if let Some(expected) = p.get("expected_classifier") {
+                    let now = registry.preflight(&meta).1;
+                    if !same_classifier(expected, now.as_ref()) {
+                        bail!(
+                            "roteamento mudou desde a simulação; simule novamente antes de enviar"
+                        );
+                    }
+                }
+                (registry.route_turn(&meta, &prompt), None)
+            };
+            let classifier = classifier.map(|t| json!({"provider": t.provider, "model": t.model}));
             Ok(json!({
+                "preflight": preflight,
                 "route": outcome.route,
                 "source": outcome.source,
                 "confidence": outcome.confidence,
                 "chain": to_value(&outcome.chain),
+                "classifier": classifier,
+                "reason": routed_reason(&outcome),
                 "detail": outcome.detail,
             }))
         }
@@ -540,6 +642,32 @@ fn parse_attachments(app: &Arc<App>, p: &Value) -> Result<Vec<Block>> {
     Ok(out)
 }
 
+fn routed_reason(outcome: &kai_providers::RouteOutcome) -> String {
+    outcome
+        .detail
+        .get("reason")
+        .and_then(|r| r.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if outcome.chain.is_empty() {
+                "nenhuma rota compatível".into()
+            } else {
+                outcome.source.clone()
+            }
+        })
+}
+
+fn same_classifier(expected: &Value, now: Option<&kai_providers::RouteTarget>) -> bool {
+    match (expected, now) {
+        (Value::Null, None) => true,
+        (Value::Object(obj), Some(target)) => {
+            obj.get("provider").and_then(|v| v.as_str()) == Some(target.provider.as_str())
+                && obj.get("model").and_then(|v| v.as_str()) == Some(target.model.as_str())
+        }
+        _ => false,
+    }
+}
+
 fn wait_for_run(app: &Arc<App>, session: &str, run_id: &str, timeout_secs: u64) -> Result<String> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
     loop {
@@ -559,17 +687,11 @@ fn wait_for_run(app: &Arc<App>, session: &str, run_id: &str, timeout_secs: u64) 
             ));
         }
         match status.as_deref() {
-            Some("running") => std::thread::sleep(std::time::Duration::from_millis(150)),
+            Some("running") | Some("cancelling") => {
+                std::thread::sleep(std::time::Duration::from_millis(150))
+            }
             Some("completed") => {
-                let st = app.store.lock().unwrap();
-                let turns = st.turns(session)?;
-                let text = turns
-                    .iter()
-                    .rev()
-                    .find(|t| t.role == "assistant")
-                    .map(|t| t.content.clone())
-                    .unwrap_or_default();
-                return Ok(text);
+                return app.store.lock().unwrap().run_text(run_id);
             }
             Some(other) => return Err(anyhow!("run terminou com status {other}")),
             None => return Err(anyhow!("run desapareceu")),
@@ -580,3 +702,403 @@ fn wait_for_run(app: &Arc<App>, session: &str, run_id: &str, timeout_secs: u64) 
 // Keep the DTOs referenced so a serialization change breaks the build here too.
 #[allow(dead_code)]
 fn _wire_types(_: SessionInfo, _: TurnInfo, _: ApprovalInfo, _: RunInfo, _: EventEnvelope) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    fn app() -> Arc<App> {
+        app_with(true)
+    }
+
+    fn app_with(local_route: bool) -> Arc<App> {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static SEQ: AtomicU32 = AtomicU32::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "kai-daemon-tests-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let mut cfg = Config::default();
+        cfg.daemon.notify = false;
+        cfg.workspace = Some(base.join("ws").display().to_string());
+        cfg.routing.decision = Some(kai_providers::DecisionRouter {
+            enabled: true,
+            provider: "mock".into(),
+            model: "dec-mock".into(),
+            cache_secs: 0,
+            routes: vec![
+                kai_providers::DecisionRoute {
+                    name: "coding".into(),
+                    description: "código e testes".into(),
+                    chain: vec![kai_providers::RouteTarget {
+                        provider: "mock".into(),
+                        model: "mock".into(),
+                    }],
+                    ..Default::default()
+                },
+                kai_providers::DecisionRoute {
+                    name: "chat".into(),
+                    description: "conversa".into(),
+                    chain: vec![kai_providers::RouteTarget {
+                        provider: "mock".into(),
+                        model: "mock".into(),
+                    }],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        if local_route {
+            cfg.routing.local_only = vec![kai_providers::RouteTarget {
+                provider: "mock".into(),
+                model: "mock".into(),
+            }];
+        }
+        App::new(cfg, base.join("kai.sock"), base.join("kai.db")).unwrap()
+    }
+
+    fn call(app: &Arc<App>, method: &str, params: Value) -> Result<Value> {
+        handle(app, method, &params, 1)
+    }
+
+    fn session(app: &Arc<App>) -> String {
+        call(app, methods::SESSION_CREATE, json!({"title": "t"})).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    fn wait_finished(app: &Arc<App>, run: &str) -> Value {
+        for _ in 0..200 {
+            let info = call(app, methods::RUN_GET, json!({"run_id": run})).unwrap();
+            let status = info["status"].as_str().unwrap_or("").to_string();
+            if status != "running" && status != "cancelling" {
+                return info;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        panic!("run {run} did not finish");
+    }
+
+    #[test]
+    fn status_advertises_the_enforced_capabilities() {
+        let app = app();
+        let status = call(&app, methods::STATUS, json!({})).unwrap();
+        assert_eq!(status["capabilities"]["local_only"], json!(true));
+        assert_eq!(status["capabilities"]["run_replay"], json!(true));
+        assert!(status["providers"].is_array(), "existing fields stay");
+    }
+
+    #[test]
+    fn local_only_is_carried_and_refused_without_a_local_route() {
+        let app = app();
+        let sid = session(&app);
+        let ack = call(
+            &app,
+            methods::SESSION_SEND,
+            json!({"session_id": sid, "prompt": "oi", "local_only": true}),
+        )
+        .unwrap();
+        assert_eq!(ack["local_only"], json!(true));
+        let run = ack["run_id"].as_str().unwrap();
+        assert_eq!(wait_finished(&app, run)["status"], "completed");
+        // A classifier is configured, yet a local-only turn is decided by rules
+        // over the local chain, never by the classifier or its cache.
+        let snapshot = call(&app, methods::SESSION_GET, json!({"session_id": sid})).unwrap();
+        let routed = snapshot["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["kind"] == "routing.decided")
+            .expect("routing event");
+        assert_eq!(routed["payload"]["source"], "rules");
+        assert_eq!(routed["payload"]["chain"], json!("mock:mock"));
+
+        // With no local chain the promise cannot be met: refuse, persist nothing.
+        let offline = app_with(false);
+        let osid = session(&offline);
+        let err = call(
+            &offline,
+            methods::SESSION_SEND,
+            json!({"session_id": osid, "prompt": "oi", "local_only": true}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("somente local"), "{err}");
+        let after = call(&offline, methods::SESSION_GET, json!({"session_id": osid})).unwrap();
+        assert!(after["turns"].as_array().unwrap().is_empty());
+        assert_eq!(after["run"], Value::Null);
+    }
+
+    #[test]
+    fn request_id_correlates_without_being_idempotent() {
+        let app = app();
+        let sid = session(&app);
+        let ack = call(
+            &app,
+            methods::SESSION_SEND,
+            json!({"session_id": sid, "prompt": "oi", "request_id": "req-42"}),
+        )
+        .unwrap();
+        assert_eq!(ack["request_id"], json!("req-42"));
+        wait_finished(&app, ack["run_id"].as_str().unwrap());
+        let snapshot = call(&app, methods::SESSION_GET, json!({"session_id": sid})).unwrap();
+        assert_eq!(snapshot["run"]["request_id"], json!("req-42"));
+        let err = call(
+            &app,
+            methods::SESSION_SEND,
+            json!({"session_id": sid, "prompt": "oi", "request_id": "req-42"}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("request_id"), "{err}");
+    }
+
+    #[test]
+    fn session_get_replays_only_events_after_the_cursor() {
+        let app = app();
+        let sid = session(&app);
+        let ack = call(
+            &app,
+            methods::SESSION_SEND,
+            json!({"session_id": sid, "prompt": "oi"}),
+        )
+        .unwrap();
+        let run = ack["run_id"].as_str().unwrap();
+        let info = wait_finished(&app, run);
+        assert_eq!(info["status"], "completed");
+        let snapshot = call(&app, methods::SESSION_GET, json!({"session_id": sid})).unwrap();
+        let cursor = snapshot["event_cursor"].as_i64().unwrap();
+        let events = snapshot["events"].as_array().unwrap();
+        assert!(events.iter().any(|e| e["kind"] == "run.started"));
+        assert!(events.iter().any(|e| e["kind"] == "run.finished"));
+        let first = events.first().unwrap()["seq"].as_i64().unwrap();
+        let replay = call(
+            &app,
+            methods::SESSION_GET,
+            json!({"session_id": sid, "after_event": first}),
+        )
+        .unwrap();
+        let replayed = replay["events"].as_array().unwrap();
+        assert!(!replayed.iter().any(|e| e["seq"] == first), "no duplicates");
+        assert_eq!(replay["event_cursor"].as_i64().unwrap(), cursor);
+    }
+
+    #[test]
+    fn cancel_during_a_run_ends_in_the_terminal_cancelled_event() {
+        let app = app();
+        let sid = session(&app);
+        let run = call(
+            &app,
+            methods::SESSION_SEND,
+            json!({"session_id": sid, "prompt": "SHELL: true"}),
+        )
+        .unwrap()["run_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        // Keep the run alive behind an approval, then cancel it.
+        for _ in 0..200 {
+            let pending = call(&app, methods::APPROVAL_LIST, json!({"session_id": sid})).unwrap();
+            if !pending.as_array().unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let ack = call(
+            &app,
+            methods::SESSION_CANCEL,
+            json!({"session_id": sid, "run_id": run}),
+        )
+        .unwrap();
+        assert_eq!(ack["cancelled"], json!(run));
+        assert_eq!(ack["status"], json!("cancelling"));
+        // Asking again is the same request, not an error.
+        let again = call(
+            &app,
+            methods::SESSION_CANCEL,
+            json!({"session_id": sid, "run_id": run}),
+        )
+        .unwrap();
+        assert_eq!(again["status"], json!("cancelling"));
+
+        let info = wait_finished(&app, &run);
+        assert_eq!(info["status"], "cancelled");
+        assert_eq!(info["error"], json!(""), "cancelling is not a failure");
+        let snapshot = call(&app, methods::SESSION_GET, json!({"session_id": sid})).unwrap();
+        let kinds: Vec<&str> = snapshot["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["kind"].as_str())
+            .collect();
+        assert!(kinds.contains(&"run.cancelling"));
+        assert!(kinds.contains(&"run.cancelled"));
+        assert!(!kinds.contains(&"run.error"));
+    }
+
+    #[test]
+    fn cancel_after_the_end_is_reported_not_marked() {
+        let app = app();
+        let sid = session(&app);
+        let run = call(
+            &app,
+            methods::SESSION_SEND,
+            json!({"session_id": sid, "prompt": "oi"}),
+        )
+        .unwrap()["run_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        wait_finished(&app, &run);
+        let err = call(
+            &app,
+            methods::SESSION_CANCEL,
+            json!({"session_id": sid, "run_id": run}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("já terminou"), "{err}");
+        assert_eq!(
+            call(&app, methods::RUN_GET, json!({"run_id": run})).unwrap()["status"],
+            "completed"
+        );
+    }
+
+    #[test]
+    fn routing_explain_names_the_classifier_and_refuses_a_stale_expectation() {
+        let app = app();
+        let pre = call(&app, methods::ROUTING_EXPLAIN, json!({"preflight": true})).unwrap();
+        assert_eq!(pre["preflight"], json!(true));
+        assert_eq!(pre["classifier"]["provider"], "mock");
+        assert_eq!(pre["classifier"]["model"], "dec-mock");
+        let good = call(
+            &app,
+            methods::ROUTING_EXPLAIN,
+            json!({"prompt": "oi", "expected_classifier": {"provider": "mock", "model": "dec-mock"}}),
+        )
+        .unwrap();
+        assert_eq!(good["preflight"], json!(false));
+        let stale = call(
+            &app,
+            methods::ROUTING_EXPLAIN,
+            json!({"prompt": "oi", "expected_classifier": {"provider": "mock", "model": "outro"}}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(stale.contains("mudou"), "{stale}");
+        let none = call(
+            &app,
+            methods::ROUTING_EXPLAIN,
+            json!({"prompt": "oi", "expected_classifier": null}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(none.contains("mudou"), "{none}");
+    }
+
+    #[test]
+    fn action_that_cannot_be_audited_never_runs() {
+        let app = app();
+        let sid = session(&app);
+        app.store
+            .lock()
+            .unwrap()
+            .simulate_action_persistence_fault();
+        let run = call(
+            &app,
+            methods::SESSION_SEND,
+            json!({"session_id": sid, "prompt": "WRITE: auditado.txt::conteudo"}),
+        )
+        .unwrap()["run_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let info = wait_finished(&app, &run);
+        assert_eq!(info["status"], "failed");
+        assert!(
+            info["error"]
+                .as_str()
+                .unwrap()
+                .contains("auditoria indisponível"),
+            "{}",
+            info["error"]
+        );
+        let counts = call(&app, methods::STATUS, json!({})).unwrap()["counts"].clone();
+        assert_eq!(
+            counts["actions"],
+            json!(0),
+            "nothing was recorded as an action"
+        );
+        assert!(
+            !app.workspace().join("auditado.txt").exists(),
+            "nothing ran"
+        );
+        let snapshot = call(&app, methods::SESSION_GET, json!({"session_id": sid})).unwrap();
+        assert!(snapshot["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "run.error"
+                && e["payload"]["error"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("auditoria indisponível")));
+    }
+
+    #[test]
+    fn routing_explain_preflight_never_needs_a_prompt() {
+        let app = app();
+        let out = call(
+            &app,
+            methods::ROUTING_EXPLAIN,
+            json!({"preflight": true, "local_only": true}),
+        )
+        .unwrap();
+        assert_eq!(out["preflight"], json!(true));
+        assert_eq!(out["classifier"], Value::Null);
+        assert_eq!(out["chain"][0]["provider"], "mock");
+        assert!(out["reason"].as_str().unwrap().contains("somente local"));
+
+        let out = call(
+            &app,
+            methods::ROUTING_EXPLAIN,
+            json!({"preflight": true, "local_only": true, "expected_classifier": null}),
+        )
+        .unwrap();
+        assert_eq!(out["preflight"], json!(true));
+    }
+
+    #[test]
+    fn job_list_reports_attempt_state_without_breaking_fields() {
+        let app = app();
+        let sid = session(&app);
+        call(
+            &app,
+            methods::JOB_ADD,
+            json!({"name": "nightly", "prompt": "p", "session_id": sid, "interval_secs": 60}),
+        )
+        .unwrap();
+        let jobs = call(&app, methods::JOB_LIST, json!({})).unwrap();
+        let job = &jobs[0];
+        for key in [
+            "id",
+            "name",
+            "session_id",
+            "interval_secs",
+            "prompt",
+            "profile",
+            "next_run_at",
+            "enabled",
+            "last_run",
+            "last_attempt_at",
+            "last_attempt_status",
+            "last_attempt_error",
+        ] {
+            assert!(job.get(key).is_some(), "missing {key}");
+        }
+    }
+}

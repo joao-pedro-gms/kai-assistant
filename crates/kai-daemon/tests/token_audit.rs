@@ -71,16 +71,43 @@ fn token_sizes() {
     let base_interactive = without.system_prompt(kai_core::Profile::Interactive);
     let skill_job = with.system_prompt(kai_core::Profile::Job);
     let skill_interactive = with.system_prompt(kai_core::Profile::Interactive);
-    println!("TOKEN_AUDIT specs={} specs_json_chars={} specs_tok~{}", specs.len(), specs_json.len(), approx_tokens(specs_json.len()));
-    println!("TOKEN_AUDIT skill_body_chars={skill_body_len} skill_body_tok~{}", approx_tokens(skill_body_len));
-    println!("TOKEN_AUDIT base_job_chars={} base_job_tok~{}", base_job.len(), approx_tokens(base_job.len()));
-    println!("TOKEN_AUDIT base_interactive_chars={} base_interactive_tok~{}", base_interactive.len(), approx_tokens(base_interactive.len()));
-    println!("TOKEN_AUDIT skill_job_chars={} skill_job_tok~{}", skill_job.len(), approx_tokens(skill_job.len()));
-    println!("TOKEN_AUDIT skill_interactive_chars={} skill_interactive_tok~{}", skill_interactive.len(), approx_tokens(skill_interactive.len()));
+    println!(
+        "TOKEN_AUDIT specs={} specs_json_chars={} specs_tok~{}",
+        specs.len(),
+        specs_json.len(),
+        approx_tokens(specs_json.len())
+    );
+    println!(
+        "TOKEN_AUDIT skill_body_chars={skill_body_len} skill_body_tok~{}",
+        approx_tokens(skill_body_len)
+    );
+    println!(
+        "TOKEN_AUDIT base_job_chars={} base_job_tok~{}",
+        base_job.len(),
+        approx_tokens(base_job.len())
+    );
+    println!(
+        "TOKEN_AUDIT base_interactive_chars={} base_interactive_tok~{}",
+        base_interactive.len(),
+        approx_tokens(base_interactive.len())
+    );
+    println!(
+        "TOKEN_AUDIT skill_job_chars={} skill_job_tok~{}",
+        skill_job.len(),
+        approx_tokens(skill_job.len())
+    );
+    println!(
+        "TOKEN_AUDIT skill_interactive_chars={} skill_interactive_tok~{}",
+        skill_interactive.len(),
+        approx_tokens(skill_interactive.len())
+    );
     assert!(!base_job.is_empty());
     assert!(specs_json.contains("fs.read"));
     // Pós-ADR-0017: índice presente, corpo fora, specs novas registradas.
-    assert!(skill_interactive.contains("revisao-fixture"), "índice da skill ausente");
+    assert!(
+        skill_interactive.contains("revisao-fixture"),
+        "índice da skill ausente"
+    );
     assert!(skill_interactive.contains("(índice)"));
     assert!(
         !skill_interactive.contains("Passo a passo detalhado da revisão"),

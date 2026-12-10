@@ -11,6 +11,16 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// Hard ceiling for a single frame (16 MiB). Larger payloads travel as file references.
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 
+/// Clip a UTF-8 string to a byte budget, including the truncation marker.
+pub fn clip_text(text: &mut String, max_bytes: usize) {
+    const MARKER: &str = "\n[... truncado ...]";
+    if text.len() > max_bytes {
+        let marker = &MARKER[..max_bytes.min(MARKER.len())];
+        text.truncate(text.floor_char_boundary(max_bytes - marker.len()));
+        text.push_str(marker);
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Frame {
@@ -354,6 +364,12 @@ pub struct JobInfo {
     pub enabled: bool,
     #[serde(default)]
     pub last_run: String,
+    #[serde(default)]
+    pub last_attempt_at: String,
+    #[serde(default)]
+    pub last_attempt_status: String,
+    #[serde(default)]
+    pub last_attempt_error: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -388,7 +404,35 @@ pub fn json_ok() -> Value {
 
 #[cfg(test)]
 mod tests {
+    use super::clip_text;
     use super::methods::*;
+
+    #[test]
+    fn clip_text_never_splits_a_character_and_marks_truncation() {
+        let text = "ação 👩‍💻 漢字".repeat(40);
+        for max in [1, 3, 15, 48, 49, 64, 100, 64 * 1024] {
+            let mut clipped = text.clone();
+            clip_text(&mut clipped, max);
+            assert!(clipped.len() <= max, "max={max} len={}", clipped.len());
+            assert!(!clipped.contains('\u{FFFD}'));
+            if text.len() > max {
+                assert!(
+                    clipped.ends_with("[... truncado ...]") || max < 20,
+                    "max={max}"
+                );
+            } else {
+                assert_eq!(clipped, text);
+            }
+        }
+        // Already inside the budget: untouched.
+        let mut short = "aprovação".to_string();
+        clip_text(&mut short, 1024);
+        assert_eq!(short, "aprovação");
+        // Marker alone fits: a prefix of it is used, still valid UTF-8.
+        let mut tiny = "漢字かな".repeat(10);
+        clip_text(&mut tiny, 4);
+        assert!(tiny.len() <= 4);
+    }
 
     #[test]
     fn method_names_are_unique_and_namespaced() {

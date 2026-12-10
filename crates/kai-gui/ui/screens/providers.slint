@@ -24,6 +24,8 @@ export struct ProviderRow {
     // ok | error | running | ""
     test-level: string,
     confirm-remove: bool,
+    // "removendo" | "chave" | "" — ação pendente nesta linha.
+    busy: string,
 }
 
 export struct PresetRow {
@@ -118,6 +120,10 @@ component ProviderCard inherits Card {
     KV { key: "Modelo"; value: p.model != "" ? p.model : "padrão do roteamento"; }
     KV { key: "URL base"; value: p.base-url != "" ? p.base-url : "padrão do tipo"; mono: p.base-url != ""; }
     KV { key: "Chave"; value: p.key-ref != "" ? p.key-ref + " · " + p.key-state : p.key-state; }
+    if p.busy != "": Banner {
+        text: p.busy == "removendo" ? "Removendo " + p.name + "…" : "Enviando a chave de " + p.name + " ao chaveiro…";
+        level: "info";
+    }
 
     if p.test != "": Banner {
         text: p.test;
@@ -151,6 +157,7 @@ component ProviderCard inherits Card {
                 accessible-label: "Confirmar remoção de " + p.name;
                 kind: "danger";
                 compact: true;
+                enabled: p.busy == "";
                 clicked => { ProvidersState.confirm-remove(p.name); }
             }
         }
@@ -169,6 +176,7 @@ component ProviderCard inherits Card {
             icon: Icons.key;
             has-icon: true;
             compact: true;
+            enabled: p.busy == "";
             clicked => { root.key-open-for = p.name; }
         }
     }
@@ -204,6 +212,7 @@ component ProviderCard inherits Card {
                 accessible-label: "Apagar chave de " + p.name;
                 kind: "danger";
                 compact: true;
+                enabled: p.busy == "";
                 clicked => { root.confirm-key-for = p.name; }
             }
             Btn {
@@ -214,6 +223,7 @@ component ProviderCard inherits Card {
                 has-icon: true;
                 kind: "primary";
                 compact: true;
+                enabled: p.busy == "";
                 clicked => {
                     ProvidersState.set-key(p.secret-name, key.text);
                     key.clear-input();
@@ -244,6 +254,7 @@ component ProviderCard inherits Card {
                         accessible-label: "Confirmar exclusão da chave de " + p.name;
                         kind: "danger";
                         compact: true;
+                        enabled: p.busy == "";
                         clicked => {
                             root.confirm-key-for = "";
                             ProvidersState.delete-key(p.secret-name);

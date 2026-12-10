@@ -16,13 +16,22 @@ pub fn wire(ctx: &Rc<Ctx>) {
 }
 
 fn link_opened(ctx: &Ctx, url: &str, ok: bool) {
+    let ui = ctx.ui();
+    let st = ui.global::<AboutState>();
     if ok {
+        st.set_link_error("".into());
         ctx.toast("info", format!("Abrindo {url} no navegador…"));
     } else {
+        st.set_last_link(url.into());
+        st.set_link_error(
+            format!("{url} — o endereço continua acima para copiar ou abrir manualmente.").into(),
+        );
         ctx.play(Sfx::Error);
         ctx.toast(
             "error",
-            format!("Não foi possível abrir o navegador. Endereço: {url}"),
+            format!(
+                "Não foi possível abrir o navegador. O endereço continua na tela, pronto para copiar: {url}"
+            ),
         );
     }
 }

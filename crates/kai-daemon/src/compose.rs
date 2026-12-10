@@ -50,7 +50,11 @@ pub fn skill_index_line(s: &Skill) -> String {
     format!(
         "- {} (tarefa: {}): {}",
         s.name,
-        if s.task_type.is_empty() { "geral" } else { &s.task_type },
+        if s.task_type.is_empty() {
+            "geral"
+        } else {
+            &s.task_type
+        },
         desc
     )
 }
@@ -66,7 +70,11 @@ fn skill_names(skills: &[Skill]) -> String {
     if skills.is_empty() {
         "(nenhuma skill cadastrada)".to_string()
     } else {
-        skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")
+        skills
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
@@ -74,7 +82,11 @@ pub fn skill_block(s: &Skill) -> String {
     format!(
         "\n<<<skill {} (tarefa: {})>>>\n{}\n<<</skill>>>\n",
         s.name,
-        if s.task_type.is_empty() { "geral" } else { &s.task_type },
+        if s.task_type.is_empty() {
+            "geral"
+        } else {
+            &s.task_type
+        },
         s.instructions.trim()
     )
 }
@@ -83,7 +95,11 @@ fn project_names(projects: &[(String, PathBuf)]) -> String {
     if projects.is_empty() {
         "(nenhum projeto cadastrado)".to_string()
     } else {
-        projects.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")
+        projects
+            .iter()
+            .map(|(n, _)| n.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
@@ -158,7 +174,12 @@ fn expand_refs(prompt: &str, ctx: &ComposeCtx<'_>) -> String {
             let core_len = token
                 .char_indices()
                 .rev()
-                .find(|(_, ch)| !matches!(ch, ',' | '.' | ';' | ':' | '?' | '!' | ')' | ']' | '}' | '"' | '\'' | '`'))
+                .find(|(_, ch)| {
+                    !matches!(
+                        ch,
+                        ',' | '.' | ';' | ':' | '?' | '!' | ')' | ']' | '}' | '"' | '\'' | '`'
+                    )
+                })
                 .map(|(idx, ch)| idx + ch.len_utf8())
                 .unwrap_or(0);
             let (core, suffix) = token.split_at(core_len);
@@ -239,7 +260,9 @@ fn render_ref(core: &str, ctx: &ComposeCtx<'_>) -> Option<String> {
 }
 
 fn rel_display(path: &Path, workspace: &Path) -> String {
-    let root = workspace.canonicalize().unwrap_or_else(|_| workspace.to_path_buf());
+    let root = workspace
+        .canonicalize()
+        .unwrap_or_else(|_| workspace.to_path_buf());
     match path.strip_prefix(&root) {
         Ok(rel) if !rel.as_os_str().is_empty() => rel.display().to_string(),
         _ => path.display().to_string(),
@@ -267,7 +290,9 @@ fn dir_block(dir: &Path, label: &str) -> String {
     }
     let mut body = names.join("\n");
     if truncated {
-        body.push_str(&format!("\n[... cortado em {MAX_DIR_ENTRIES} entradas ...]"));
+        body.push_str(&format!(
+            "\n[... cortado em {MAX_DIR_ENTRIES} entradas ...]"
+        ));
     }
     if body.is_empty() {
         body = "(diretório vazio)".to_string();
@@ -291,7 +316,8 @@ fn read_head_tail(path: &Path) -> Result<String, String> {
     let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut head = vec![0u8; half];
     f.read_exact(&mut head).map_err(|e| e.to_string())?;
-    f.seek(SeekFrom::End(-(half as i64))).map_err(|e| e.to_string())?;
+    f.seek(SeekFrom::End(-(half as i64)))
+        .map_err(|e| e.to_string())?;
     let mut tail = vec![0u8; half];
     f.read_exact(&mut tail).map_err(|e| e.to_string())?;
     Ok(format!(

@@ -1,4 +1,6 @@
 // Janela principal: navegação adaptativa, barra superior, telas e atalhos.
+// O FocusScope externo envolve toda a interface para que os atalhos globais
+// continuem valendo depois que o Tab move o foco para um controle interno.
 
 // Fontes embutidas (SIL OFL 1.1; licenças em ui/fonts/).
 import "fonts/Inter-Regular.ttf";
@@ -8,11 +10,11 @@ import "fonts/Inter-Bold.ttf";
 import "fonts/JetBrainsMono-Regular.ttf";
 import "fonts/JetBrainsMono-Medium.ttf";
 
-import { Palette } from "std-widgets.slint";
+import { Palette, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { AppState, Breakpoints, NavItem } from "globals.slint";
-import { Glass, IconBtn, Btn, Caption, Banner } from "components/base.slint";
+import { Glass, IconBtn, Btn, Caption, Banner, FocusRing } from "components/base.slint";
 import { NavPanel } from "components/nav.slint";
 
 import { ChatScreen, ChatState } from "screens/chat.slint";
@@ -51,7 +53,14 @@ export component AppWindow inherits Window {
     out property <int> layout-class: Breakpoints.class(root.width);
     out property <length> nav-width: Breakpoints.docked-width(layout-class, AppState.sidebar-collapsed);
     out property <bool> nav-labels: Breakpoints.shows-labels(layout-class, AppState.sidebar-collapsed, AppState.nav-open);
-    out property <bool> drawer-visible: AppState.nav-open && (layout-class < 2 || AppState.sidebar-collapsed);
+    out property <bool> drawer-visible: !AppState.onboarding-open && AppState.nav-open
+        && (layout-class < 2 || AppState.sidebar-collapsed);
+    // Enquanto uma camada modal está aberta, o conteúdo de fundo não recebe
+    // foco, teclado nem ponteiro.
+    private property <bool> modal-open: root.drawer-visible || AppState.onboarding-open;
+    private property <bool> onboarding-view: AppState.onboarding-open;
+    // Fonte da verdade de que os widgets padrão seguem o tema em execução.
+    out property <bool> palette-follows-theme: Palette.color-scheme == (Theme.dark ? ColorScheme.dark : ColorScheme.light);
 
     init => {
         Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
@@ -60,9 +69,15 @@ export component AppWindow inherits Window {
         // Ao crescer para a classe ampla, a gaveta sobreposta deixa de fazer sentido.
         if (layout-class == 2 && !AppState.sidebar-collapsed) { AppState.nav-open = false; }
     }
+    changed onboarding-view => {
+        if (root.onboarding-view) { AppState.nav-open = false; }
+    }
+    changed drawer-visible => {
+        if (root.drawer-visible) { drawer-nav.focus-close(); }
+    }
 
-    // ☰: sempre tem efeito visível, em qualquer largura (G1; defeito da GUI egui).
     public function toggle-nav() {
+        if (AppState.onboarding-open) { return; }
         if (layout-class == 2) {
             AppState.sidebar-collapsed = !AppState.sidebar-collapsed;
             AppState.nav-open = false;
@@ -72,6 +87,7 @@ export component AppWindow inherits Window {
         }
     }
 
+    // Reaplica a paleta dos widgets padrão; chamado sempre que o tema muda.
     public function apply-scheme() {
         Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
     }
@@ -79,12 +95,30 @@ export component AppWindow inherits Window {
     function go(id: string) {
         AppState.navigate(id);
         AppState.nav-open = false;
+        page-title.focus();
     }
 
-    // Atalhos globais. Ctrl+1…9 segue a ordem da navegação.
+    function close-drawer() {
+        AppState.nav-open = false;
+        menu.focus-control();
+    }
+
+    /// Chamado pelo host depois de fechar o onboarding (OnboardingState.closed).
+    public function restore-after-onboarding() {
+        page-title.focus();
+    }
+
     shortcuts := FocusScope {
+    focus-on-tab-navigation: false;
+    focus-on-click: false;
+    // Atalhos globais. Ctrl+1…9 segue a ordem da navegação; D/U/0 alcançam as
+    // telas que ficavam sem atalho direto. Escape fecha a gaveta.
     capture-key-pressed(e) => {
-        if (!e.modifiers.control || AppState.onboarding-open) { return reject; }
+        if (AppState.onboarding-open) { return reject; }
+        if (root.drawer-visible && e.text == Key.Escape) {
+            root.close-drawer(); return accept;
+        }
+        if (!e.modifiers.control) { return reject; }
         if (e.text == "n") { root.go("chat"); ChatState.new-session(); return accept; }
         if (e.text == ",") { root.go("settings"); return accept; }
         if (e.text == "1") { root.go("chat"); return accept; }
@@ -96,6 +130,9 @@ export component AppWindow inherits Window {
         if (e.text == "7") { root.go("providers"); return accept; }
         if (e.text == "8") { root.go("tools"); return accept; }
         if (e.text == "9") { root.go("tokens"); return accept; }
+        if (e.text == "d") { root.go("daemon"); return accept; }
+        if (e.text == "u") { root.go("audit"); return accept; }
+        if (e.text == "0") { root.go("about"); return accept; }
         return reject;
     }
 
@@ -105,12 +142,14 @@ export component AppWindow inherits Window {
         y: 10px;
         width: root.nav-width > 0 ? root.nav-width : 0px;
         height: root.height - 20px;
-        visible: root.nav-width > 0;
+        visible: root.nav-width > 0 && !root.modal-open;
         blur: true;
         radius: Theme.radius-xl;
         clip: true;
+        accessible-role: AccessibleRole.navigation;
+        accessible-label: "Navegação principal";
         animate width { duration: Theme.normal; easing: ease-in-out; }
-        NavPanel {
+        dock-nav := NavPanel {
             wide: root.layout-class == 2 && !AppState.sidebar-collapsed;
             picked(id) => { root.go(id); }
         }
@@ -118,10 +157,11 @@ export component AppWindow inherits Window {
 
     // Conteúdo
     content := Rectangle {
-        x: docked.visible ? docked.width + 20px : 10px;
+        x: root.nav-width > 0 ? docked.width + 20px : 10px;
         y: 10px;
         width: root.width - self.x - 10px;
         height: root.height - 20px;
+        visible: !root.modal-open;
         animate x { duration: Theme.normal; easing: ease-in-out; }
 
         VerticalLayout {
@@ -140,28 +180,43 @@ export component AppWindow inherits Window {
                     spacing: Theme.sp-2;
                     alignment: stretch;
                     cross-axis-alignment: center;
-                    IconBtn {
+                    menu := IconBtn {
+                        comfort: true;
                         icon: Icons.menu;
                         label: "Alternar navegação";
                         clicked => { root.toggle-nav(); }
                     }
-                    Text {
+                    // Recebe o foco ao navegar, para que o leitor de tela anuncie
+                    // a tela nova sem perder o controle seguinte do Tab.
+                    page-title := FocusScope {
                         horizontal-stretch: 1;
-                        text: AppState.screen == "chat" ? "Conversa" : AppState.screen == "approvals" ? "Aprovações"
-                            : AppState.screen == "sessions" ? "Sessões" : AppState.screen == "jobs" ? "Jobs"
-                            : AppState.screen == "memory" ? "Memória" : AppState.screen == "providers" ? "Provedores"
-                            : AppState.screen == "tools" ? "Ferramentas e roteamento" : AppState.screen == "tokens" ? "Tokens"
-                            : AppState.screen == "media" ? "Mídia" : AppState.screen == "daemon" ? "Daemon e diagnóstico"
-                            : AppState.screen == "audit" ? "Auditoria" : AppState.screen == "settings" ? "Configurações"
-                            : "Sobre";
-                        color: Theme.text;
-                        font-size: Theme.fs-title;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                        overflow: elide;
+                        focus-on-click: false;
+                        focus-on-tab-navigation: false;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: title-text.text;
+                        title-text := Text {
+                            text: AppState.screen == "chat" ? "Conversa" : AppState.screen == "approvals" ? "Aprovações"
+                                : AppState.screen == "sessions" ? "Sessões" : AppState.screen == "jobs" ? "Jobs"
+                                : AppState.screen == "memory" ? "Memória" : AppState.screen == "providers" ? "Provedores"
+                                : AppState.screen == "tools" ? "Ferramentas e roteamento" : AppState.screen == "tokens" ? "Tokens"
+                                : AppState.screen == "media" ? "Mídia" : AppState.screen == "daemon" ? "Daemon e diagnóstico"
+                                : AppState.screen == "audit" ? "Auditoria" : AppState.screen == "settings" ? "Configurações"
+                                : "Sobre";
+                            color: Theme.text;
+                            font-size: Theme.fs-title;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            horizontal-alignment: left;
+                            width: parent.width;
+                            overflow: elide;
+                            accessible-role: AccessibleRole.none;
+                        }
+                        if self.has-focus: FocusRing { }
                     }
-                    if AppState.model-label != "" && root.layout-class > 0: Caption {
-                        text: AppState.model-label;
+                    // No trilho, o nome do item focado/hover aparece aqui.
+                    if root.layout-class > 0 && ((!root.nav-labels && dock-nav.hint != "") || AppState.model-label != ""): Caption {
+                        text: !root.nav-labels && dock-nav.hint != "" ? dock-nav.hint : AppState.model-label;
+                        accessible-role: AccessibleRole.none;
                         vertical-alignment: center;
                         wrap: no-wrap;
                         overflow: elide;
@@ -172,11 +227,14 @@ export component AppWindow inherits Window {
                         icon: Icons.shield;
                         has-icon: true;
                         compact: true;
+                        comfort: true;
                         kind: "danger";
+                        accessible-label: "Abrir aprovações pendentes: " + AppState.pending-approvals;
                         tooltip: "Abrir aprovações pendentes";
                         clicked => { root.go("approvals"); }
                     }
                     IconBtn {
+                        comfort: true;
                         icon: Theme.dark ? Icons.sun : Icons.moon;
                         label: Theme.dark ? "Usar tema claro" : "Usar tema escuro";
                         clicked => {
@@ -186,33 +244,82 @@ export component AppWindow inherits Window {
                 }
             }
 
-            if !AppState.connected: Glass {
-                height: 52px;
+            // Estado da conexão: uma linha estável em todos os estados, com
+            // região viva para o leitor de tela e a próxima ação ao lado.
+            Glass {
+                height: AppState.connected ? 30px : 48px;
                 radius: Theme.radius-m;
+                background: AppState.connected ? transparent : Theme.glass-nav;
+                border-width: AppState.connected ? 0px : 1px;
                 HorizontalLayout {
                     padding-left: Theme.sp-4;
                     padding-right: Theme.sp-2;
                     spacing: Theme.sp-3;
                     cross-axis-alignment: center;
                     Image {
-                        source: Icons.warning;
-                        colorize: Theme.warning;
-                        width: 18px;
-                        height: 18px;
+                        source: AppState.connected ? Icons.check : Icons.warning;
+                        colorize: AppState.connected ? Theme.success : Theme.warning;
+                        width: AppState.connected ? 14px : 18px;
+                        height: AppState.connected ? 14px : 18px;
                     }
                     Text {
-                        text: AppState.conn-note;
-                        color: Theme.text;
+                        text: AppState.conn-status;
+                        color: AppState.connected ? Theme.text-2 : Theme.text;
+                        font-size: AppState.connected ? Theme.fs-caption : Theme.fs-body;
                         vertical-alignment: center;
-                        overflow: elide;
+                        wrap: word-wrap;
                         horizontal-stretch: 1;
+                        accessible-description: AppState.conn-note;
+                        accessible-live-region: AccessibleLiveness.polite;
                     }
-                    Btn {
+                    if !AppState.connected && AppState.screen != "daemon": Btn {
+                        text: "Detalhes";
+                        accessible-label: "Detalhes da conexão";
+                        kind: "ghost";
+                        compact: true;
+                        comfort: true;
+                        clicked => { root.go("daemon"); }
+                    }
+                    if !AppState.connected && AppState.screen != "daemon": Btn {
                         text: "Iniciar daemon";
                         kind: "primary";
                         compact: true;
+                        comfort: true;
+                        enabled: !AppState.daemon-starting;
+                        tooltip: "Inicia o daemon no socket mostrado em Detalhes";
                         clicked => { AppState.start-daemon(); }
                     }
+                }
+            }
+
+            // Persistência de preferências: o aviso fica até resolver.
+            if AppState.prefs-error != "": HorizontalLayout {
+                spacing: Theme.sp-2;
+                Banner { text: AppState.prefs-error; horizontal-stretch: 1; }
+                Btn {
+                    text: "Salvar novamente";
+                    compact: true;
+                    clicked => { AppState.retry-prefs(); }
+                }
+            }
+
+            // Avisos nunca se sobrepõem ao conteúdo: ocupam lugar próprio e
+            // crescem quando o texto é longo.
+            if AppState.persistent-notice != "" || AppState.toast != "": HorizontalLayout {
+                spacing: Theme.sp-2;
+                ScrollView {
+                    horizontal-stretch: 1;
+                    height: min(96px, notice.preferred-height);
+                    notice := Banner {
+                        text: AppState.persistent-notice != "" ? AppState.persistent-notice : AppState.toast;
+                        level: AppState.persistent-notice != "" ? "error" : AppState.toast-level;
+                    }
+                }
+                IconBtn {
+                    icon: Icons.close;
+                    label: "Dispensar aviso";
+                    compact: true;
+                    clicked => { AppState.dismiss-toast(); page-title.focus(); }
                 }
             }
 
@@ -237,13 +344,14 @@ export component AppWindow inherits Window {
     }
 
     // Gaveta sobreposta (compacto/médio, ou amplo com barra recolhida).
-    if root.drawer-visible: scrim := TouchArea {
-        clicked => { AppState.nav-open = false; }
-        accessible-role: AccessibleRole.button;
-        accessible-label: "Fechar navegação";
+    TouchArea {
+        visible: root.drawer-visible;
+        enabled: root.drawer-visible;
+        clicked => { root.close-drawer(); }
         Rectangle { background: #00000055; }
     }
-    if root.drawer-visible: Glass {
+    Glass {
+        visible: root.drawer-visible;
         x: 10px;
         y: 10px;
         width: min(280px, root.width - 40px);
@@ -251,45 +359,29 @@ export component AppWindow inherits Window {
         blur: true;
         strong: true;
         radius: Theme.radius-xl;
-        NavPanel {
+        accessible-role: AccessibleRole.groupbox;
+        accessible-label: "Gaveta de navegação";
+        drawer-nav := NavPanel {
             wide: true;
+            drawer: true;
+            close => { root.close-drawer(); }
             picked(id) => { root.go(id); }
         }
     }
 
-    // Toast
-    if AppState.toast != "": Rectangle {
-        x: (root.width - self.width) / 2;
-        y: root.height - self.height - 24px;
-        width: min(560px, root.width - 40px);
-        height: toast.preferred-height;
-        toast := Glass {
-            blur: true;
-            strong: true;
-            radius: Theme.radius-l;
-            Banner {
-                text: AppState.toast;
-                level: AppState.toast-level;
-                width: parent.width - 4px;
-                x: 2px;
-                y: 2px;
-            }
-            preferred-height: 60px;
-        }
-        TouchArea {
-            clicked => { AppState.dismiss-toast(); }
-        }
-    }
-
-    // Onboarding (primeira execução, reabrível nas Configurações).
+    // Onboarding (primeira execução, reabrível nas Configurações). O conteúdo
+    // de fundo fica oculto e desabilitado; o foco inicial entra pelo componente.
     if AppState.onboarding-open: Rectangle {
         background: Theme.bg-1.with-alpha(0.55);
         TouchArea { }
-        OnboardingScreen {
+        accessible-role: AccessibleRole.groupbox;
+        accessible-label: "Assistente de configuração inicial";
+        onboarding := OnboardingScreen {
             width: min(680px, root.width - 32px);
             height: min(600px, root.height - 32px);
             x: (root.width - self.width) / 2;
             y: (root.height - self.height) / 2;
+            init => { self.focus-entry(); }
         }
     }
     }

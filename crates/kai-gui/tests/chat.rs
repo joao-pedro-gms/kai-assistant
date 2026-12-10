@@ -4,7 +4,7 @@ mod common;
 use common::{daemon_with_session, press, H};
 use kai_gui::sound::Sfx;
 use kai_gui::ui::{AppState, ChatState};
-use serde_json::json;
+use serde_json::{json, Value};
 use slint::{ComponentHandle, Model};
 
 fn chat(h: &H) -> ChatState<'_> {
@@ -295,4 +295,287 @@ fn sounds_respect_the_preference() {
         json!({"run_id": "r1", "error": "falhou"}),
     );
     assert!(h.played().is_empty(), "som tocou com sons desligados");
+}
+
+// ------------------------------------------------ UX03/M7/UX04/IM02/IM04 --
+
+fn snapshot(id: &str, title: &str, turns: Value) -> Value {
+    json!({
+        "session": {"id": id, "title": title, "cwd": "/w", "profile": "interactive",
+                    "created_at": "", "updated_at": ""},
+        "turns": turns,
+        "pending_approvals": [],
+        "recent_actions": []
+    })
+}
+
+/// Sessões s1 e s2, cada qual com seu próprio histórico.
+fn two_sessions(c: &kai_gui::backend::Call) -> Result<serde_json::Value, String> {
+    let id = c.params["session_id"].as_str().unwrap_or("s1");
+    Ok(match c.method.as_str() {
+        "session.list" => json!([
+            {"id": "s1", "title": "Planejamento", "cwd": "/w", "profile": "interactive",
+             "created_at": "", "updated_at": ""},
+            {"id": "s2", "title": "Relatório", "cwd": "/w", "profile": "interactive",
+             "created_at": "", "updated_at": ""}
+        ]),
+        "session.get" => {
+            let title = if id == "s2" {
+                "Relatório"
+            } else {
+                "Planejamento"
+            };
+            snapshot(
+                id,
+                title,
+                json!([{"role": "user", "content": format!("oi {id}"), "created_at": ""}]),
+            )
+        }
+        "session.send" => json!({"run_id": "r1"}),
+        "approval.list" => json!([]),
+        _ => json!({}),
+    })
+}
+
+#[test]
+fn pending_send_is_announced_and_a_second_send_is_refused() {
+    let h = H::new();
+    h.fake.respond_with(daemon_with_session());
+    h.connect();
+    h.fake.clear();
+    chat(&h).set_draft("primeira".into());
+    press(&h.ui, "Enviar mensagem");
+    // Antes de qualquer resposta: fase pendente, sem duplicar o envio.
+    assert_eq!(chat(&h).get_pending_note(), "Enviando…");
+    assert!(chat(&h).get_blocked(), "envio pendente deve bloquear outro");
+    chat(&h).invoke_send("segunda".into());
+    assert_eq!(
+        h.fake
+            .methods()
+            .iter()
+            .filter(|m| *m == "session.send")
+            .count(),
+        1,
+        "um envio pendente não pode virar duas requisições"
+    );
+    h.settle();
+    let call = h.fake.last("session.send").unwrap();
+    assert_eq!(call.params["prompt"], "primeira");
+    let request = call.params["request_id"].as_str().unwrap_or_default();
+    assert!(!request.is_empty() && request.len() <= 128);
+    assert!(chat(&h).get_busy());
+    assert_eq!(chat(&h).get_pending_note(), "");
+}
+
+#[test]
+fn rejected_send_keeps_draft_and_attachments_for_retry() {
+    let h = H::new();
+    h.fake.respond_with(|c| match c.method.as_str() {
+        "local.pick_file" => Ok(json!({"path": "/tmp/foto.png"})),
+        "session.send" => Err("política recusou o envio".into()),
+        _ => daemon_with_session()(c),
+    });
+    h.connect();
+    chat(&h).set_draft("rascunho importante".into());
+    press(&h.ui, "Anexar imagem ou áudio");
+    h.settle();
+    assert_eq!(chat(&h).get_attachments().row_count(), 1);
+    press(&h.ui, "Enviar mensagem");
+    h.settle();
+    assert_eq!(
+        chat(&h).get_draft(),
+        "rascunho importante",
+        "recusa não pode apagar o texto"
+    );
+    assert_eq!(
+        chat(&h).get_attachments().row_count(),
+        1,
+        "recusa não pode apagar os anexos"
+    );
+    assert!(chat(&h).get_error().contains("política"));
+    assert!(!chat(&h).get_busy());
+    assert_eq!(chat(&h).get_pending_note(), "");
+    assert!(h.played().contains(&Sfx::Error));
+}
+
+#[test]
+fn immediate_a_to_b_only_b_applies_the_snapshot() {
+    let h = H::new();
+    h.fake.respond_with(two_sessions);
+    h.connect();
+    assert_eq!(chat(&h).get_session_id(), "s1");
+    kai_gui::screens::chat::open_session(&h.ctx, "s1");
+    kai_gui::screens::chat::open_session(&h.ctx, "s2");
+    h.settle();
+    assert_eq!(
+        chat(&h).get_session_id(),
+        "s2",
+        "a resposta antiga de s1 não pode sobrescrever a escolha por s2"
+    );
+    assert_eq!(chat(&h).get_session_title(), "Relatório");
+    assert_eq!(texts(&h), vec![("user".into(), "oi s2".into())]);
+}
+
+#[test]
+fn reconnect_replays_the_active_run_without_duplicates() {
+    let h = H::new();
+    h.fake.respond_with(|c| {
+        Ok(match c.method.as_str() {
+            "session.list" => json!([]),
+            "session.get" => json!({
+                "session": {"id": "s5", "title": "Ao vivo", "cwd": "/w", "profile": "interactive",
+                            "created_at": "", "updated_at": ""},
+                "turns": [
+                    {"role": "user", "content": "conte", "created_at": ""},
+                    {"role": "assistant", "content": "pronto", "created_at": ""}
+                ],
+                "pending_approvals": [], "recent_actions": [],
+                "run": null,
+                "event_cursor": 3,
+                "events": [
+                    {"seq": 3, "session_id": "s5", "kind": "run.finished",
+                     "payload": {"run_id": "r1", "status": "completed", "text": "pronto"}, "ts": ""}
+                ]
+            }),
+            _ => json!({}),
+        })
+    });
+    h.connect();
+    // Primeiro, o histórico tem que ser carregado para haver contexto.
+    kai_gui::screens::chat::open_session(&h.ctx, "s5");
+    h.settle();
+    assert_eq!(chat(&h).get_session_title(), "Ao vivo");
+    let before = texts(&h);
+    assert_eq!(
+        before.last().cloned(),
+        Some(("assistant".into(), "pronto".into()))
+    );
+    // Uma notificação repetida do mesmo backlog não duplica a mensagem.
+    for ev in [
+        ("text.delta", json!({"run_id": "r1", "text": "parcial"})),
+        (
+            "run.finished",
+            json!({"run_id": "r1", "status": "completed", "text": "pronto"}),
+        ),
+    ] {
+        h.ctx.handle(kai_gui::backend::Inbound::Event(
+            kai_protocol::EventEnvelope::new(1, "s5", ev.0, ev.1, ""),
+        ));
+    }
+    assert_eq!(texts(&h), before, "replay antigo não pode duplicar");
+    assert!(!chat(&h).get_busy());
+}
+
+#[test]
+fn cancelled_run_is_terminal_and_does_not_echo_a_late_finish() {
+    let h = H::new();
+    h.fake.respond_with(daemon_with_session());
+    h.connect();
+    h.event(
+        "s1",
+        "run.started",
+        json!({"run_id": "r7", "prompt": "tarefa"}),
+    );
+    press(&h.ui, "Cancelar execução");
+    h.settle();
+    assert!(!chat(&h).get_can_cancel(), "cancelamento já solicitado");
+    h.event(
+        "s1",
+        "run.cancelled",
+        json!({"run_id": "r7", "status": "cancelled"}),
+    );
+    assert!(!chat(&h).get_busy());
+    assert_eq!(chat(&h).get_run_status(), "Cancelado");
+    assert_eq!(chat(&h).get_error(), "");
+    assert!(
+        !h.played().contains(&Sfx::Error),
+        "cancelamento não é erro do provedor"
+    );
+    let after = texts(&h);
+    h.event(
+        "s1",
+        "run.finished",
+        json!({"run_id": "r7", "status": "completed", "text": "tarde demais"}),
+    );
+    assert_eq!(texts(&h), after, "fim tardio da mesma run não reabre");
+}
+
+#[test]
+fn rejected_choice_is_offered_again_with_focus() {
+    let h = H::new();
+    h.fake.respond_with(|c| match c.method.as_str() {
+        "session.send" => Err("recusado pela política".into()),
+        _ => daemon_with_session()(c),
+    });
+    h.connect();
+    let block = "```kai-widget\n{\"type\":\"choices\",\"prompt\":\"Qual plano?\",\"options\":[\"Plano A\",\"Plano B\"]}\n```";
+    h.event(
+        "s1",
+        "run.finished",
+        json!({"run_id": "r1", "status": "completed", "text": block}),
+    );
+    press(&h.ui, "Plano B");
+    h.settle();
+    let msgs = chat(&h).get_messages();
+    let last = msgs.row_data(msgs.row_count() - 1).unwrap();
+    assert!(!last.locked, "opção rejeitada volta a aceitar escolha");
+    assert_eq!(last.lock_note, "");
+    assert!(chat(&h).get_error().contains("recusado"));
+    assert!(
+        chat(&h).get_focus_token() > 0,
+        "foco deve voltar ao widget de escolha"
+    );
+}
+
+#[test]
+fn session_switch_keeps_each_draft_and_restores_it() {
+    let h = H::new();
+    h.fake.respond_with(two_sessions);
+    h.connect();
+    chat(&h).set_draft("rascunho da s1".into());
+    kai_gui::screens::chat::open_session(&h.ctx, "s2");
+    h.settle();
+    assert_eq!(chat(&h).get_session_id(), "s2");
+    assert_eq!(chat(&h).get_draft(), "", "B não herda a composição de A");
+    kai_gui::screens::chat::open_session(&h.ctx, "s1");
+    h.settle();
+    assert_eq!(chat(&h).get_session_id(), "s1");
+    assert_eq!(chat(&h).get_draft(), "rascunho da s1");
+}
+
+#[test]
+fn narrow_window_keeps_every_long_choice_reachable() {
+    let h = H::new();
+    common::sized(&h.ui, 380.0);
+    // 380 px de largura; altura maior só para a árvore acessível do teste alcançar
+    // todas as linhas sem rolagem (o recorte visual não é o alvo aqui).
+    h.ui.window()
+        .set_size(slint::LogicalSize::new(380.0, 900.0));
+    h.fake.respond_with(daemon_with_session());
+    h.connect();
+    // Rótulos longos o bastante para não caberem lado a lado em 380 px.
+    let labels: Vec<String> = (1..=4)
+        .map(|i| format!("Plano {i} com um rótulo longo o suficiente para quebrar linha no botão"))
+        .collect();
+    let block = format!(
+        "```kai-widget\n{}\n```",
+        json!({"type": "choices", "prompt": "Escolha", "options": labels})
+    );
+    h.event(
+        "s1",
+        "run.finished",
+        json!({"run_id": "r1", "status": "completed", "text": block}),
+    );
+    for label in &labels {
+        assert!(
+            common::exists(&h.ui, label),
+            "opção inalcançável na janela estreita: {label}"
+        );
+    }
+    press(&h.ui, &labels[3]);
+    h.settle();
+    assert_eq!(
+        h.fake.last("session.send").unwrap().params["prompt"],
+        format!("escolhi: {}", labels[3])
+    );
 }

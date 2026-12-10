@@ -1,11 +1,12 @@
 use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
-use kai_client::Client;
+use kai_client::{CallError, Client};
 use kai_protocol::{methods, ApprovalInfo, EventEnvelope, SessionInfo, TurnInfo};
 use serde_json::{json, Value};
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 #[derive(Parser)]
 #[command(
@@ -40,7 +41,9 @@ enum Cmd {
     },
     /// Um turno e sai
     Run {
-        #[arg(trailing_var_arg = true, required = true)]
+        // Flags remain flags after the prompt: `kai run "pergunta" --local` must
+        // not silently turn `--local` into prompt text.
+        #[arg(required = true, num_args = 1..)]
         prompt: Vec<String>,
         #[arg(long)]
         session: Option<String>,
@@ -56,7 +59,7 @@ enum Cmd {
     /// Envia um turno e retorna imediatamente (para scripts)
     Send {
         session_id: String,
-        #[arg(trailing_var_arg = true, required = true)]
+        #[arg(required = true, num_args = 1..)]
         prompt: Vec<String>,
         #[arg(long)]
         image: Vec<String>,
@@ -464,7 +467,7 @@ fn main() -> Result<()> {
         Cmd::Run {
             prompt,
             session,
-            local: _,
+            local,
             image,
             audio,
         } => run_once(
@@ -472,6 +475,7 @@ fn main() -> Result<()> {
             prompt.join(" "),
             session,
             json,
+            local,
             attachments_json(&image, &audio),
         ),
         Cmd::Send {
@@ -481,7 +485,8 @@ fn main() -> Result<()> {
             audio,
         } => {
             let c = connect(socket)?;
-            let mut params = json!({"session_id": session_id, "prompt": prompt.join(" ")});
+            let mut params =
+                json!({"session_id": session_id, "prompt": prompt.join(" "), "local_only": false});
             let att = attachments_json(&image, &audio);
             if !att.is_empty() {
                 params["attachments"] = Value::Array(att);
@@ -503,6 +508,7 @@ fn main() -> Result<()> {
             image_output,
         } => {
             let c = connect(socket)?;
+            require_local_capability(&c, local_only)?;
             let v = c.call(
                 methods::ROUTING_EXPLAIN,
                 json!({
@@ -516,6 +522,9 @@ fn main() -> Result<()> {
                 }),
             )?;
             print_json_or(&v, json, |v| {
+                if local_only {
+                    println!("modo: somente local");
+                }
                 println!(
                     "rota: {} (fonte: {}, confiança: {:.2})",
                     v["route"].as_str().unwrap_or(""),
@@ -683,7 +692,11 @@ fn project_cmd(action: ProjectAction, socket: Option<PathBuf>, json: bool) -> Re
                     println!("(nenhum projeto cadastrado; use `kai project add <pasta>`)");
                 }
                 for p in list {
-                    let active = if p["active"].as_bool().unwrap_or(false) { " (ativo)" } else { "" };
+                    let active = if p["active"].as_bool().unwrap_or(false) {
+                        " (ativo)"
+                    } else {
+                        ""
+                    };
                     println!(
                         "{} -> {}{}",
                         p["name"].as_str().unwrap_or(""),
@@ -712,14 +725,21 @@ fn project_cmd(action: ProjectAction, socket: Option<PathBuf>, json: bool) -> Re
                     "{} -> {}{}",
                     v["name"].as_str().unwrap_or(""),
                     v["path"].as_str().unwrap_or(""),
-                    if v["active"].as_bool().unwrap_or(false) { " (ativo)" } else { "" }
+                    if v["active"].as_bool().unwrap_or(false) {
+                        " (ativo)"
+                    } else {
+                        ""
+                    }
                 );
             });
         }
         ProjectAction::Remove { name } => {
             let v = c.call(methods::PROJECT_REMOVE, json!({"name": name}))?;
             print_json_or(&v, json, |v| {
-                println!("projeto '{}' removido", v["removed"].as_str().unwrap_or(&name));
+                println!(
+                    "projeto '{}' removido",
+                    v["removed"].as_str().unwrap_or(&name)
+                );
                 print_warnings(v);
             });
         }
@@ -738,11 +758,7 @@ fn is_unknown_slash_command(input: &str) -> bool {
     let Some(cmd) = word.strip_prefix('/') else {
         return false;
     };
-    if cmd.is_empty()
-        || !cmd
-            .chars()
-            .all(|c| c.is_ascii_alphabetic() || c == '-')
-    {
+    if cmd.is_empty() || !cmd.chars().all(|c| c.is_ascii_alphabetic() || c == '-') {
         return false;
     }
     !matches!(
@@ -766,7 +782,12 @@ const CHAT_HELP: &str = r#"Comandos locais (não chamam o modelo):
   /help                  esta ajuda
   /skills                índice de skills (corpo sob demanda)
   /projects              projetos e o ativo
-  /approve <id> [sempre|sessao], /deny <id>, /cancel
+  /approve <id> [uma-vez|sempre|sessao], /deny <id>
+  /cancel                solicitar cancelamento durante a execução
+  /draft                 mostrar a mensagem ainda não enviada
+  /draft <texto>         editar a mensagem antes de reenviar
+  /retry                 enviar o rascunho explicitamente
+  /reconnect             verificar conexão e última entrega, sem reenviar
   /attach <arquivo>, /detach, /approvals, /exit
 Resolvidos pelo daemon antes do envio:
   /skill <nome> <resto...>   injeta o corpo da skill neste turno
@@ -1271,11 +1292,13 @@ fn run_once(
     prompt: String,
     session: Option<String>,
     json: bool,
+    local_only: bool,
     attachments: Vec<Value>,
 ) -> Result<()> {
     let c = connect(socket)?;
+    require_local_capability(&c, local_only)?;
     let s = pick_session(&c, session)?;
-    let mut params = json!({"session_id": s.id, "prompt": prompt});
+    let mut params = json!({"session_id": s.id, "prompt": prompt, "local_only": local_only});
     if !attachments.is_empty() {
         params["attachments"] = Value::Array(attachments);
     }
@@ -1291,8 +1314,15 @@ fn run_once(
     Ok(())
 }
 
+fn require_local_capability(c: &Client, required: bool) -> Result<()> {
+    if required && c.status()?["capabilities"]["local_only"].as_bool() != Some(true) {
+        anyhow::bail!("o daemon não confirma suporte ao modo somente local; execução recusada");
+    }
+    Ok(())
+}
+
 fn chat(socket: Option<PathBuf>, session: Option<String>, new: bool) -> Result<()> {
-    let c = connect(socket)?;
+    let mut c = connect(socket.clone())?;
     let s = if new {
         let v = c.call(methods::SESSION_CREATE, json!({"title": "chat"}))?;
         serde_json::from_value::<SessionInfo>(v)?
@@ -1309,17 +1339,24 @@ fn chat(socket: Option<PathBuf>, session: Option<String>, new: bool) -> Result<(
             format_turn_content(&t.role, &t.content)
         );
     }
-    println!("\nDigite sua mensagem. /help para comandos; /approve <id> [sempre|sessao], /deny <id>, /cancel, /attach <arquivo>, /exit");
+    println!("\nDigite sua mensagem. /help para comandos; /cancel durante a execução.");
     let mut pending_attachments: Vec<Value> = Vec::new();
-    let stdin = std::io::stdin();
-    let mut line = String::new();
+    let mut draft = None::<String>;
+    let mut uncertain = None::<String>;
+    let mut request_number = 0u64;
+    let interactive = std::io::stdin().is_terminal();
+    let lines = chat_input();
+    let mut waiting = None;
     loop {
         print!("\nvocê> ");
         std::io::stdout().flush()?;
-        line.clear();
-        if stdin.lock().read_line(&mut line)? == 0 {
-            break;
-        }
+        let line = match waiting.take() {
+            Some(line) => line,
+            None => match lines.recv() {
+                Ok(line) => line?.0,
+                Err(_) => break,
+            },
+        };
         let input = line.trim().to_string();
         if input.is_empty() {
             continue;
@@ -1328,12 +1365,13 @@ fn chat(socket: Option<PathBuf>, session: Option<String>, new: bool) -> Result<(
             break;
         }
         if let Some(rest) = input.strip_prefix("/approve ") {
-            let mut parts = rest.split_whitespace();
-            let id = parts.next().unwrap_or("");
-            let scope = match parts.next() {
-                Some("sempre") | Some("always") => "always",
-                Some("sessao") | Some("sessão") | Some("session") => "session",
-                _ => "once",
+            if !interactive {
+                println!("aprovação exige um terminal interativo");
+                continue;
+            }
+            let Some((id, scope)) = approval_command(rest) else {
+                println!("uso: /approve <id> [uma-vez|sessao|sempre]");
+                continue;
             };
             match c.call(
                 methods::APPROVAL_DECIDE,
@@ -1381,15 +1419,20 @@ fn chat(socket: Option<PathBuf>, session: Option<String>, new: bool) -> Result<(
             continue;
         }
         if input == "/cancel" {
-            match c.call(methods::SESSION_CANCEL, json!({"session_id": s.id})) {
-                Ok(_) => println!("cancelamento solicitado"),
-                Err(e) => println!("falhou: {e}"),
-            }
+            request_cancel(&c, &s.id, None);
             continue;
         }
         if input == "/approvals" {
-            let v = c.call(methods::APPROVAL_LIST, json!({"session_id": s.id}))?;
-            let list: Vec<ApprovalInfo> = serde_json::from_value(v)?;
+            let list: Vec<ApprovalInfo> = match c
+                .call(methods::APPROVAL_LIST, json!({"session_id": s.id}))
+                .and_then(|v| Ok(serde_json::from_value(v)?))
+            {
+                Ok(list) => list,
+                Err(error) => {
+                    println!("falhou: {error}");
+                    continue;
+                }
+            };
             if list.is_empty() {
                 println!("nenhuma aprovação pendente");
             }
@@ -1400,6 +1443,48 @@ fn chat(socket: Option<PathBuf>, session: Option<String>, new: bool) -> Result<(
         }
         if input == "/help" {
             println!("\n{CHAT_HELP}");
+            continue;
+        }
+        if input == "/reconnect" {
+            match connect(socket.clone()).and_then(|client| {
+                let state = client.call(methods::SESSION_GET, json!({"session_id": s.id}))?;
+                Ok((client, state))
+            }) {
+                Ok((client, state)) => {
+                    c = client;
+                    let run = &state["run"];
+                    if let Some(id) = uncertain.take() {
+                        if run["request_id"].as_str() == Some(&id) {
+                            pending_attachments.clear();
+                            draft = None;
+                            println!("envio confirmado");
+                        } else {
+                            println!("envio não confirmado; revise o histórico antes de /retry");
+                        }
+                    }
+                    if let Some(status) = run["status"].as_str() {
+                        println!("última execução: {status}");
+                        if matches!(status, "running" | "cancelling") {
+                            if let Some(id) = run["run_id"].as_str() {
+                                waiting = stream_events(&c, &s.id, id, interactive, &lines)?;
+                            }
+                        }
+                    }
+                }
+                Err(error) => println!("falhou: {error}"),
+            }
+            continue;
+        }
+        if input == "/draft" {
+            println!("{}", draft.as_deref().unwrap_or("(sem rascunho)"));
+            continue;
+        }
+        if let Some(text) = input.strip_prefix("/draft ") {
+            if uncertain.is_some() {
+                println!("verifique a entrega com /reconnect antes de alterar o rascunho");
+            } else {
+                draft = Some(text.to_owned());
+            }
             continue;
         }
         if input == "/skills" {
@@ -1430,7 +1515,11 @@ fn chat(socket: Option<PathBuf>, session: Option<String>, new: bool) -> Result<(
                         println!("(nenhum projeto cadastrado; use `kai project add <pasta>`)");
                     }
                     for p in list {
-                        let active = if p["active"].as_bool().unwrap_or(false) { " (ativo)" } else { "" };
+                        let active = if p["active"].as_bool().unwrap_or(false) {
+                            " (ativo)"
+                        } else {
+                            ""
+                        };
                         println!(
                             "{} -> {}{}",
                             p["name"].as_str().unwrap_or(""),
@@ -1444,19 +1533,46 @@ fn chat(socket: Option<PathBuf>, session: Option<String>, new: bool) -> Result<(
             }
             continue;
         }
-        if is_unknown_slash_command(&input) {
+        if input != "/retry" && is_unknown_slash_command(&input) {
             let word = input.split_whitespace().next().unwrap_or(&input);
             println!(
                 "comando desconhecido: {word}. Disponíveis: /help, /skills, /projects, \
-                 /skill <nome> <resto>, /approve, /deny, /cancel, /attach, /detach, /approvals, /exit"
+                 /skill <nome> <resto>, /approve, /deny, /cancel, /attach, /detach, /approvals, /draft, /retry, /reconnect, /exit"
             );
             continue;
         }
-        let mut params = json!({"session_id": s.id, "prompt": input});
-        if !pending_attachments.is_empty() {
-            params["attachments"] = Value::Array(std::mem::take(&mut pending_attachments));
+        if uncertain.is_some() {
+            println!("entrega anterior incerta; use /reconnect antes de enviar");
+            continue;
         }
-        let run = c.call(methods::SESSION_SEND, params)?;
+        if input != "/retry" {
+            draft = Some(input);
+        }
+        let Some(text) = draft.as_deref() else {
+            println!("sem rascunho");
+            continue;
+        };
+        request_number += 1;
+        let request_id = format!("{}:{request_number}", c.client_id);
+        let mut params = json!({"session_id": s.id, "prompt": text, "local_only": false, "request_id": request_id});
+        if !pending_attachments.is_empty() {
+            params["attachments"] = Value::Array(pending_attachments.clone());
+        }
+        let run = match c.call_timeout(methods::SESSION_SEND, params, Duration::from_secs(15)) {
+            Ok(run) => run,
+            Err(error) => {
+                if matches!(
+                    error.downcast_ref(),
+                    Some(CallError::DeliveryUncertain | CallError::Timeout)
+                ) {
+                    uncertain = Some(request_id);
+                }
+                println!("falha ao enviar: {error}. Mensagem e anexos preservados; /draft, /retry ou /reconnect.");
+                continue;
+            }
+        };
+        draft = None;
+        pending_attachments.clear();
         let run_id = run["run_id"].as_str().unwrap_or("").to_string();
         if run_id.is_empty() {
             // Resposta local sem run (ex.: texto de ajuda de um daemon novo).
@@ -1465,16 +1581,163 @@ fn chat(socket: Option<PathBuf>, session: Option<String>, new: bool) -> Result<(
             }
             continue;
         }
-        stream_events(&c, &s.id, &run_id)?;
+        waiting = stream_events(&c, &s.id, &run_id, interactive, &lines)?;
     }
     Ok(())
 }
 
-fn stream_events(c: &Client, session_id: &str, run_id: &str) -> Result<()> {
-    let mut printed_any = false;
-    // Widgets do modelo viram texto no terminal (mesmo durante o streaming).
+type ChatInput = Receiver<std::io::Result<(String, Instant)>>;
+
+fn chat_input() -> ChatInput {
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            if tx.send(line.map(|line| (line, Instant::now()))).is_err() {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+fn approval_command(command: &str) -> Option<(&str, &str)> {
+    let mut parts = command.split_whitespace();
+    let id = parts.next()?;
+    let scope = match parts.next() {
+        None | Some("uma-vez" | "once") => "once",
+        Some("sempre" | "always") => "always",
+        Some("sessao" | "sessão" | "session") => "session",
+        _ => return None,
+    };
+    parts.next().is_none().then_some((id, scope))
+}
+
+fn approval_answer(answer: &str) -> Option<(&'static str, &'static str)> {
+    match answer {
+        "s" | "sim" => Some(("approve", "once")),
+        "m" | "sessao" | "sessão" => Some(("approve", "session")),
+        "a" | "sempre" => Some(("approve", "always")),
+        "n" | "nao" | "não" | "no" => Some(("deny", "once")),
+        _ => None,
+    }
+}
+
+fn approval_hint() {
+    println!("  s: uma vez · m: esta sessão · a: sempre · n: negar · /cancel");
+}
+
+fn request_cancel(c: &Client, session_id: &str, run_id: Option<&str>) -> bool {
+    let mut params = json!({"session_id": session_id});
+    if let Some(run_id) = run_id {
+        params["run_id"] = json!(run_id);
+    }
+    match c.call_timeout(methods::SESSION_CANCEL, params, Duration::from_secs(3)) {
+        Ok(value)
+            if matches!(
+                value["status"].as_str(),
+                Some("completed" | "failed" | "cancelled")
+            ) =>
+        {
+            println!(
+                "\nexecução já terminou: {}",
+                value["status"].as_str().unwrap_or("")
+            );
+            false
+        }
+        Ok(_) => {
+            println!("\ncancelamento solicitado; aguardando desfecho");
+            true
+        }
+        Err(error) => {
+            println!("\npedido de cancelamento não confirmado: {error}");
+            false
+        }
+    }
+}
+
+fn write_final(raw_preview: &str, final_text: Option<&str>, preview_visible: bool) -> String {
+    let text = final_text.unwrap_or(raw_preview);
+    if preview_visible && final_text == Some(raw_preview) {
+        "\n[resposta confirmada]\n".to_string()
+    } else {
+        format!("\n[resposta final]\n{}\n", kai_widgets::to_plain(text))
+    }
+}
+
+fn stream_events(
+    c: &Client,
+    session_id: &str,
+    run_id: &str,
+    interactive: bool,
+    lines: &ChatInput,
+) -> Result<Option<String>> {
+    println!("execução em andamento — /cancel para solicitar cancelamento");
+    let mut cancel_requested = false;
+    let mut raw_preview = String::new();
+    let mut preview_visible = false;
     let mut plain = kai_widgets::PlainStream::default();
-    while let Some(ev) = c.next_event(Duration::from_secs(600)) {
+    let mut approval: Option<(String, Instant)> = None;
+    let mut next_draft = None;
+    let mut input_open = interactive;
+    let mut deadline = Instant::now() + Duration::from_secs(600);
+    loop {
+        let ev = match c.poll_event() {
+            Ok(Some(ev)) => ev,
+            Ok(None) if Instant::now() >= deadline => {
+                println!("\n[tempo limite] desfecho desconhecido; use /reconnect");
+                print!("{}", plain.finish());
+                break;
+            }
+            Ok(None) => {
+                let tick = Duration::from_millis(60);
+                if input_open {
+                    match lines.recv_timeout(tick) {
+                        Ok(Ok((line, at))) => {
+                            let input = line.trim();
+                            if input == "/cancel" {
+                                if !cancel_requested {
+                                    cancel_requested = request_cancel(c, session_id, Some(run_id));
+                                }
+                            } else if let Some((id, shown)) = &approval {
+                                if at < *shown {
+                                    println!("responda após o pedido de aprovação ser exibido");
+                                    approval_hint();
+                                } else if let Some((decision, scope)) = approval_answer(input) {
+                                    match c.call_timeout(
+                                        methods::APPROVAL_DECIDE,
+                                        json!({"approval_id": id, "decision": decision, "scope": scope}),
+                                        Duration::from_secs(3),
+                                    ) {
+                                        Ok(_) => approval = None,
+                                        Err(error) => println!("decisão não confirmada: {error}"),
+                                    }
+                                } else {
+                                    println!("resposta inválida; nenhuma decisão enviada");
+                                    approval_hint();
+                                }
+                            } else if !input.is_empty() {
+                                if next_draft.is_none() {
+                                    next_draft = Some(line);
+                                    println!("mensagem guardada como rascunho; use /retry após o desfecho");
+                                } else {
+                                    println!("já há um rascunho guardado; aguarde o desfecho");
+                                }
+                            }
+                        }
+                        Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => input_open = false,
+                        Err(RecvTimeoutError::Timeout) => {}
+                    }
+                } else {
+                    std::thread::sleep(tick);
+                }
+                continue;
+            }
+            Err(_) => {
+                println!("\n[desconexão] desfecho desconhecido; use /reconnect");
+                print!("{}", plain.finish());
+                break;
+            }
+        };
         if ev.session_id != session_id {
             continue;
         }
@@ -1484,19 +1747,18 @@ fn stream_events(c: &Client, session_id: &str, run_id: &str) -> Result<()> {
                 continue;
             }
         }
+        deadline = Instant::now() + Duration::from_secs(600);
         match ev.kind.as_str() {
             "text.delta" => {
-                print!(
-                    "{}",
-                    plain.push(
-                        ev.payload
-                            .get("text")
-                            .and_then(|t| t.as_str())
-                            .unwrap_or("")
-                    )
-                );
+                let delta = ev.payload["text"].as_str().unwrap_or("");
+                raw_preview.push_str(delta);
+                let visible = plain.push(delta);
+                if !visible.is_empty() && !preview_visible {
+                    println!("\n[prévia — pode mudar]");
+                    preview_visible = true;
+                }
+                print!("{visible}");
                 std::io::stdout().flush().ok();
-                printed_any = true;
             }
             "tool.proposed" => {
                 println!(
@@ -1526,23 +1788,14 @@ fn stream_events(c: &Client, session_id: &str, run_id: &str) -> Result<()> {
                     .get("summary")
                     .and_then(|t| t.as_str())
                     .unwrap_or("");
-                println!("\n? aprovação necessária: {summary}");
-                print!("  [s=uma vez, m=esta sessão, a=sempre, n=não] ");
-                std::io::stdout().flush().ok();
-                let mut ans = String::new();
-                std::io::stdin().lock().read_line(&mut ans)?;
-                let scope = match ans.trim() {
-                    "a" | "sempre" => "always",
-                    "m" | "sessao" | "sessão" => "session",
-                    _ => "once",
-                };
-                let approve = !matches!(ans.trim(), "n" | "nao" | "não" | "no" | "");
-                if let Err(e) = c.call(
-                            methods::APPROVAL_DECIDE,
-                            json!({"approval_id": id, "decision": if approve {"approve"} else {"deny"}, "scope": scope}),
-                        ) {
-                            println!("  decisão falhou: {e}");
-                        }
+                println!("\n? aprovação necessária na sessão {session_id}: {summary} ({id})");
+                if input_open && !id.is_empty() {
+                    approval_hint();
+                    std::io::stdout().flush()?;
+                    approval = Some((id.to_owned(), Instant::now()));
+                } else {
+                    println!("nenhuma decisão enviada: aprovação requer um terminal interativo");
+                }
             }
             "tool.result" => {
                 let out = ev
@@ -1580,37 +1833,43 @@ fn stream_events(c: &Client, session_id: &str, run_id: &str) -> Result<()> {
                         .unwrap_or("")
                 );
             }
-            "run.finished" => {
-                print!("{}", plain.finish());
-                if !printed_any {
-                    println!(
-                        "{}",
-                        kai_widgets::to_plain(
-                            ev.payload
-                                .get("text")
-                                .and_then(|t| t.as_str())
-                                .unwrap_or("")
-                        )
-                    );
+            "run.finished" if ev.payload["status"].as_str() == Some("cancelled") => {
+                let retained = plain.finish();
+                if !retained.is_empty() {
+                    println!("\n[prévia parcial]\n{retained}");
                 }
-                println!();
+                println!("\n[cancelado] execução encerrada");
                 break;
             }
-            "run.error" => {
-                println!(
-                    "\n[erro] {}",
-                    ev.payload
-                        .get("error")
-                        .and_then(|t| t.as_str())
-                        .unwrap_or("")
-                );
+            "run.finished" => {
+                let final_text = ev.payload["text"].as_str();
+                if preview_visible && final_text.unwrap_or(&raw_preview) == raw_preview {
+                    print!("{}", plain.finish());
+                }
+                print!("{}", write_final(&raw_preview, final_text, preview_visible));
+                break;
+            }
+            "run.cancelling" if !cancel_requested => {
+                cancel_requested = true;
+                println!("\ncancelamento solicitado; aguardando desfecho");
+            }
+            "run.cancelled" | "run.error" => {
+                let retained = plain.finish();
+                if !retained.is_empty() {
+                    println!("\n[prévia parcial]\n{retained}");
+                }
+                if ev.kind == "run.cancelled" || ev.payload["status"] == "cancelled" {
+                    println!("\n[cancelado] execução encerrada");
+                } else {
+                    println!("\n[erro] {}", ev.payload["error"].as_str().unwrap_or(""));
+                }
                 break;
             }
             "job.ran" => {}
             _ => {}
         }
     }
-    Ok(())
+    Ok(next_draft.map(|text| format!("/draft {}", text.trim())))
 }
 
 fn list_sessions(socket: Option<PathBuf>, json: bool) -> Result<()> {
@@ -1964,17 +2223,18 @@ fn demo(socket: Option<PathBuf>) -> Result<()> {
     println!("\n1) texto simples:");
     let v = c.call(
         methods::ASK,
-        json!({"session_id": sid, "prompt": "Olá, o que você é?"}),
+        json!({"session_id": sid, "prompt": "Olá, o que você é?", "local_only": false}),
     )?;
     println!("{}\n", v["text"].as_str().unwrap_or(""));
     println!("2) ação de shell (vai exigir aprovação):");
     let v = c.call(
         methods::SESSION_SEND,
-        json!({"session_id": sid, "prompt": "SHELL: echo ola do agente"}),
+        json!({"session_id": sid, "prompt": "SHELL: echo ola do agente", "local_only": false}),
     )?;
     let run_id = v["run_id"].as_str().unwrap_or("").to_string();
     println!("run: {run_id}");
-    stream_events(&c, &sid, &run_id)?;
+    let (_keep_open, rx) = mpsc::channel();
+    stream_events(&c, &sid, &run_id, false, &rx)?;
     println!("\nDemonstração concluída. Use `kai chat` para conversar de verdade.");
     Ok(())
 }
@@ -2018,6 +2278,21 @@ mod tests {
         assert!(Cli::try_parse_from(["kai", "project", "use", "demo"]).is_ok());
         assert!(Cli::try_parse_from(["kai", "project", "show"]).is_ok());
         assert!(Cli::try_parse_from(["kai", "project", "remove", "demo"]).is_ok());
+        for args in [
+            vec!["kai", "run", "pergunta", "--local"],
+            vec!["kai", "run", "--local", "pergunta"],
+            vec!["kai", "run", "duas", "palavras", "--local"],
+        ] {
+            let parsed = Cli::try_parse_from(args).unwrap();
+            assert!(
+                matches!(parsed.cmd, Cmd::Run { local: true, .. }),
+                "--local precisa chegar ao despacho sem virar prompt"
+            );
+        }
+        let parsed = Cli::try_parse_from(["kai", "run", "pergunta"]).unwrap();
+        assert!(
+            matches!(parsed.cmd, Cmd::Run { local: false, prompt, .. } if prompt.join(" ") == "pergunta")
+        );
     }
 
     #[test]
@@ -2054,6 +2329,251 @@ mod tests {
         assert!(assistant.contains("42"));
         // Turno de usuário preserva texto original.
         assert_eq!(format_turn_content("user", raw), raw);
+    }
+
+    struct StreamServer {
+        dir: PathBuf,
+        sock: PathBuf,
+        calls: std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>,
+        events: mpsc::Sender<EventEnvelope>,
+    }
+
+    impl Drop for StreamServer {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn stream_server() -> StreamServer {
+        use std::io::BufReader;
+        use std::os::unix::net::UnixListener;
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("kai-cli-test-{}-{id}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("daemon.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let calls2 = calls.clone();
+        let (event_tx, event_rx) = mpsc::channel::<EventEnvelope>();
+        std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                let writer =
+                    std::sync::Arc::new(std::sync::Mutex::new(stream.try_clone().unwrap()));
+                let writer_events = writer.clone();
+                std::thread::spawn(move || {
+                    while let Ok(ev) = event_rx.recv() {
+                        let frame = kai_protocol::Frame::notification(
+                            "event",
+                            serde_json::to_value(ev).unwrap(),
+                        );
+                        let mut w = writer_events.lock().unwrap();
+                        if kai_protocol::write_frame(&mut *w, &frame).is_err() {
+                            break;
+                        }
+                    }
+                });
+                let mut reader = BufReader::new(stream);
+                while let Ok(Some(kai_protocol::Frame::Request(req))) =
+                    kai_protocol::read_frame(&mut reader)
+                {
+                    calls2
+                        .lock()
+                        .unwrap()
+                        .push((req.method.clone(), req.params.clone()));
+                    let result = match req.method.as_str() {
+                        methods::SESSION_CANCEL => json!({
+                            "cancelled": req.params["run_id"].clone(),
+                            "status": "cancelling"
+                        }),
+                        methods::APPROVAL_DECIDE => json!({"ok": true}),
+                        methods::SESSION_GET => json!({"run": null}),
+                        _ => json!({"ok": true}),
+                    };
+                    let response =
+                        kai_protocol::Frame::Response(kai_protocol::Response::ok(req.id, result));
+                    let mut w = writer.lock().unwrap();
+                    if kai_protocol::write_frame(&mut *w, &response).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        StreamServer {
+            dir,
+            sock,
+            calls,
+            events: event_tx,
+        }
+    }
+
+    impl StreamServer {
+        fn decisions(&self) -> Vec<Value> {
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(method, _)| method == methods::APPROVAL_DECIDE)
+                .map(|(_, params)| params.clone())
+                .collect()
+        }
+    }
+
+    #[test]
+    fn approval_answers_are_a_closed_list() {
+        assert_eq!(approval_answer("s"), Some(("approve", "once")));
+        assert_eq!(approval_answer("m"), Some(("approve", "session")));
+        assert_eq!(approval_answer("a"), Some(("approve", "always")));
+        assert_eq!(approval_answer("n"), Some(("deny", "once")));
+        for invalid in ["", "sim por favor", "S", "talvez", "yes", "1"] {
+            assert_eq!(approval_answer(invalid), None, "{invalid:?}");
+        }
+        assert_eq!(approval_command("ap1"), Some(("ap1", "once")));
+        assert_eq!(approval_command("ap1 sempre"), Some(("ap1", "always")));
+        assert_eq!(approval_command("ap1 sessao"), Some(("ap1", "session")));
+        assert_eq!(approval_command("ap1 depois"), None);
+        assert_eq!(approval_command("ap1 sempre extra"), None);
+        assert_eq!(approval_command(""), None);
+    }
+
+    #[test]
+    fn final_output_distinguishes_confirmed_preview_from_revision() {
+        let same = write_final("abc", Some("abc"), true);
+        assert!(same.contains("[resposta confirmada]"));
+        let revised = write_final("abc", Some("def"), true);
+        assert!(revised.contains("[resposta final]"));
+        assert!(revised.contains("def"));
+        let missing = write_final("abc", None, true);
+        assert!(missing.contains("[resposta final]"));
+    }
+
+    #[test]
+    fn invalid_approval_answer_never_authorizes_and_valid_one_decides_once() {
+        let server = stream_server();
+        let client = Client::connect(&server.sock).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let events = server.events.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            let _ = events.send(EventEnvelope::new(
+                1,
+                "s1",
+                "approval.requested",
+                json!({"run_id": "r1", "approval_id": "ap1", "summary": "rodar ls"}),
+                "2026-01-01",
+            ));
+            std::thread::sleep(Duration::from_millis(400));
+            let _ = events.send(EventEnvelope::new(
+                2,
+                "s1",
+                "run.finished",
+                json!({"run_id": "r1", "status": "completed", "text": "ok"}),
+                "2026-01-01",
+            ));
+        });
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(140));
+            let _ = tx.send(Ok(("x".to_string(), Instant::now())));
+            std::thread::sleep(Duration::from_millis(60));
+            let _ = tx.send(Ok(("s".to_string(), Instant::now())));
+        });
+        stream_events(&client, "s1", "r1", true, &rx).unwrap();
+        let decisions = server.decisions();
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0]["decision"], "approve");
+        assert_eq!(decisions[0]["scope"], "once");
+    }
+
+    #[test]
+    fn non_interactive_input_never_approves() {
+        let server = stream_server();
+        let client = Client::connect(&server.sock).unwrap();
+        let (_tx, rx) = mpsc::channel();
+        let events = server.events.clone();
+        std::thread::spawn(move || {
+            let _ = events.send(EventEnvelope::new(
+                1,
+                "s1",
+                "approval.requested",
+                json!({"run_id": "r1", "approval_id": "ap1", "summary": "rodar ls"}),
+                "2026-01-01",
+            ));
+            std::thread::sleep(Duration::from_millis(80));
+            let _ = events.send(EventEnvelope::new(
+                2,
+                "s1",
+                "run.finished",
+                json!({"run_id": "r1", "status": "completed", "text": "ok"}),
+                "2026-01-01",
+            ));
+        });
+        stream_events(&client, "s1", "r1", false, &rx).unwrap();
+        assert!(server.decisions().is_empty());
+    }
+
+    #[test]
+    fn cancel_is_sent_once_and_cancelled_is_terminal() {
+        let server = stream_server();
+        let client = Client::connect(&server.sock).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let events = server.events.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            let _ = events.send(EventEnvelope::new(
+                2,
+                "s1",
+                "run.cancelling",
+                json!({"run_id": "r1"}),
+                "2026-01-01",
+            ));
+            std::thread::sleep(Duration::from_millis(80));
+            let _ = events.send(EventEnvelope::new(
+                3,
+                "s1",
+                "run.cancelled",
+                json!({"run_id": "r1", "status": "cancelled"}),
+                "2026-01-01",
+            ));
+        });
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            let _ = tx.send(Ok(("/cancel".to_string(), Instant::now())));
+            std::thread::sleep(Duration::from_millis(300));
+            let _ = tx.send(Ok(("/cancel".to_string(), Instant::now())));
+        });
+        let started = Instant::now();
+        stream_events(&client, "s1", "r1", true, &rx).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let cancels: Vec<Value> = server
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(method, _)| method == methods::SESSION_CANCEL)
+            .map(|(_, params)| params.clone())
+            .collect();
+        assert_eq!(cancels.len(), 1, "segundo /cancel não repete o pedido");
+        assert_eq!(cancels[0]["run_id"], "r1");
+    }
+
+    #[test]
+    fn eof_without_terminal_state_returns_instead_of_erroring() {
+        use std::os::unix::net::UnixListener;
+        let dir = std::env::temp_dir().join(format!("kai-cli-eof-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("daemon.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                drop(stream);
+            }
+        });
+        let client = Client::connect(&sock).unwrap();
+        let (_tx, rx) = mpsc::channel();
+        let started = Instant::now();
+        stream_events(&client, "s1", "r1", false, &rx).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(3));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

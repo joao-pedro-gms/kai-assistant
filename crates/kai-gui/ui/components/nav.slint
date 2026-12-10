@@ -4,7 +4,7 @@
 import { Theme } from "../theme.slint";
 import { Icons } from "../icons.slint";
 import { AppState } from "../globals.slint";
-import { Dot, Caption } from "base.slint";
+import { Btn, IconBtn, Dot, Caption, FocusRing } from "base.slint";
 
 component NavEntry inherits Rectangle {
     in property <string> id;
@@ -15,29 +15,25 @@ component NavEntry inherits Rectangle {
     in property <int> badge;
     in property <bool> wide;
     property <bool> active: AppState.screen == id;
+    property <bool> reveal-label: touch.has-hover || focus.has-focus;
     callback activate();
+    callback rail-hint(string, bool);
 
     accessible-role: AccessibleRole.button;
     accessible-label: full-label;
+    accessible-description: badge > 0 ? badge + " pendente(s)" : "";
     accessible-item-selectable: true;
     accessible-item-selected: active;
     accessible-action-default => { root.activate(); }
+    forward-focus: focus;
 
-    height: 32px;
+    height: 44px;
     border-radius: Theme.radius-m;
     background: active ? Theme.accent.with-alpha(Theme.dark ? 0.22 : 0.14)
         : touch.has-hover ? Theme.glass-hover : transparent;
     animate background { duration: Theme.fast; }
 
-    Rectangle {
-        x: 0px;
-        width: 3px;
-        height: active ? 20px : 0px;
-        y: (parent.height - self.height) / 2;
-        border-radius: 1.5px;
-        background: Theme.accent;
-        animate height { duration: Theme.normal; easing: ease-out; }
-    }
+    changed reveal-label => { root.rail-hint(root.full-label, root.reveal-label); }
 
     Image {
         source: root.icon;
@@ -77,8 +73,22 @@ component NavEntry inherits Rectangle {
     }
     touch := TouchArea {
         mouse-cursor: pointer;
-        clicked => { root.activate(); }
+        clicked => { focus.focus(); root.activate(); }
     }
+    focus := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Space || e.text == Key.Return) { return accept; }
+            return reject;
+        }
+        key-released(e) => {
+            if (e.text == Key.Space || e.text == Key.Return) {
+                root.activate();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if focus.has-focus: FocusRing { }
 }
 
 component NavGroup inherits Rectangle {
@@ -101,7 +111,17 @@ component NavGroup inherits Rectangle {
 
 export component NavPanel inherits Rectangle {
     in property <bool> wide;
+    in property <bool> drawer;
     callback picked(string);
+    callback close();
+    out property <string> hint;
+
+    function reveal(label: string, shown: bool) {
+        if (shown) { root.hint = label; }
+        else if (root.hint == label) { root.hint = ""; }
+    }
+
+    public function focus-close() { close-button.focus-control(); }
 
     VerticalLayout {
         padding: Theme.sp-3;
@@ -109,7 +129,7 @@ export component NavPanel inherits Rectangle {
         spacing: 2px;
 
         // Marca
-        Rectangle {
+        if !root.drawer: Rectangle {
             height: 44px;
             Image {
                 source: Icons.logo;
@@ -127,6 +147,29 @@ export component NavPanel inherits Rectangle {
                 color: Theme.text;
                 font-size: Theme.fs-title;
                 font-weight: 600;
+            }
+        }
+
+        drawer-head := Rectangle {
+            height: root.drawer ? 44px : 0px;
+            visible: root.drawer;
+            Text {
+                x: 8px;
+                height: parent.height;
+                text: "Navegação";
+                color: Theme.text;
+                font-size: Theme.fs-title;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-alignment: left;
+            }
+            close-button := IconBtn {
+                x: parent.width - self.width;
+                width: 44px;
+                height: 44px;
+                icon: Icons.close;
+                label: "Fechar navegação";
+                clicked => { root.close(); }
             }
         }
 
@@ -151,6 +194,7 @@ export component NavPanel inherits Rectangle {
                     icon: item.icon;
                     wide: root.wide;
                     badge: item.id == "approvals" ? AppState.pending-approvals : 0;
+                    rail-hint(label, shown) => { root.reveal(label, shown); }
                     activate => { root.picked(item.id); }
                 }
                 NavGroup { title: "Configuração"; wide: root.wide; }
@@ -164,6 +208,7 @@ export component NavPanel inherits Rectangle {
                     full-label: item.full;
                     icon: item.icon;
                     wide: root.wide;
+                    rail-hint(label, shown) => { root.reveal(label, shown); }
                     activate => { root.picked(item.id); }
                 }
                 NavGroup { title: "Sistema"; wide: root.wide; }
@@ -176,6 +221,7 @@ export component NavPanel inherits Rectangle {
                     full-label: item.full;
                     icon: item.icon;
                     wide: root.wide;
+                    rail-hint(label, shown) => { root.reveal(label, shown); }
                     activate => { root.picked(item.id); }
                 }
             }
@@ -186,6 +232,7 @@ export component NavPanel inherits Rectangle {
             label: "Configurações";
             icon: Icons.settings;
             wide: root.wide;
+            rail-hint(label, shown) => { root.reveal(label, shown); }
             activate => { root.picked("settings"); }
         }
         NavEntry {
@@ -193,6 +240,7 @@ export component NavPanel inherits Rectangle {
             label: "Sobre";
             icon: Icons.info;
             wide: root.wide;
+            rail-hint(label, shown) => { root.reveal(label, shown); }
             activate => { root.picked("about"); }
         }
 
@@ -200,7 +248,7 @@ export component NavPanel inherits Rectangle {
         Rectangle {
             height: 40px;
             accessible-role: AccessibleRole.text;
-            accessible-label: AppState.connected ? "Daemon conectado" : "Daemon desconectado";
+            accessible-label: AppState.conn-status;
             Dot {
                 x: wide ? 18px : (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -211,7 +259,7 @@ export component NavPanel inherits Rectangle {
                 x: 36px;
                 y: (parent.height - self.height) / 2;
                 width: parent.width - 40px;
-                text: AppState.connected ? "Daemon conectado" + (AppState.version != "" ? " · v" + AppState.version : "") : "Daemon desconectado";
+                text: AppState.conn-status;
                 overflow: elide;
                 wrap: no-wrap;
             }

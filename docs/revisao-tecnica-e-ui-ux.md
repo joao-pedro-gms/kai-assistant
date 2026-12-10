@@ -158,3 +158,29 @@ Revisão do mesmo código-base `1241fa7`; o commit `c80fa04` adicionava somente 
 | `openchamber-heavy wait 'Auditoria Slint e TUI'`; disponibilidade de `slint-viewer` | O gate retornou `127` (comando ausente); `slint-viewer` também não estava no `PATH`. O complemento não iniciou build, suíte, stand, GUI ou TUI, e não usou o binário preexistente como evidência do snapshot. |
 
 **Aplicabilidade e confiança:** detector de fonte web, URL/CDP, `shot`, overlay/Live Mode, extensão e hooks web dependem de markup/DOM ou Chromium; não se aplicam à janela nativa Slint/Winit/Skia, à TUI Ratatui ou à CLI. `component-review` é para comps e assets web aprovados, fora deste escopo. Contraste, corte, estados, tema e movimento foram examinados diretamente no código ou por cálculo, sem apresentar resultado de detector. Permanecem por confirmar no snapshot: navegação por foco e rolagem do `Flickable`, AccessKit/Orca, renderização e escala reais, IME, comportamento em PTY sob latência/resize e custo de CPU. A matriz de aceite das seções 3–4 e os critérios IM01–IM11 orientam a verificação futura. Os ensaios já executados têm seu alcance declarado na seção 4. O complemento não alterou o produto.
+
+## 6. Status da implementação
+
+Implementação dos achados acima sobre a base `1241fa7`, com os critérios de aceite das seções 1–5 como referência. Contratos aditivos de protocolo: `local_only` em `session.send`/`ask`, `capabilities.local_only` em `daemon.status`, `request_id` de correlação (não idempotência), `session.get` com `run`/`events`/`event_cursor` e replay exclusivo por `after_event`, evento terminal `run.cancelled`, `last_attempt_*` em `job.list` e `preflight`/`classifier`/`expected_classifier` em `routing.explain`.
+
+| Grupo | IDs | Resultado |
+| --- | --- | --- |
+| Privacidade e roteamento | C1, IM01, UX02 | `local_only` governa regras, decisão, cache e fallback; classificador só é consultado fora do modo local; CLI recusa `--local` sem a capability do daemon; simulação usa preflight sem prompt e confirma antes de consultar classificador. |
+| Integridade de execução | A2, A3, A4, M8, M9, IM05 | Runs interrompidas são reconciliadas na partida; início de run é atômico; ação sem auditoria persistida não executa; resumo guarda corte por turno; job registra tentativa/início/erro separados; cancelamento tem ACK, estado terminal e reavaliação após streaming. |
+| Texto e processos | A6, M10, UX13 | `clip_text` limita por fronteira UTF-8 em daemon, MCP e ferramentas; Headroom drena stdin/stdout/stderr sob deadline com limites e recolhe o grupo de processos; mock fatia por fronteira de caractere. |
+| Release | A5 | Tag validada como dado, SHA da fonte conferido contra a tag, escrita só no job de publicação. |
+| CLI/TUI/transporte | UX01, UX09, IM03, IM04 (TUI), IM05 (terminal), IM06, IM09, IM10, IM11 | Consentimento explícito e fechado; RPC fora do loop de desenho; cancelamento operável no stream; replay com dedupe por `seq`; views por sessão; rolagem por linhas visuais; ajuda em terminal estreito; saída final distinta da prévia. |
+| GUI Conversa/Sessões/Onboarding | M7, UX03, UX04, UX05 (local), UX08, UX11, IM02, IM04, IM05 (GUI), IM07, IM08 | Reconexão com replay e geração por requisição; rascunho/anexos preservados e por sessão; escolha rejeitada volta a ser oferecida; demonstração em sessão dedicada correlacionada por `run_id`; opções viram lista em largura estreita; fechar o onboarding invalida respostas tardias. |
+| Shell e telas | UX05, UX06, UX07, UX10, UX12, UX14 e matriz da seção 3 | Foco visível e restaurado, camadas modais sem disputa de foco, atalhos para todas as telas, estados de carregamento/vazio/erro distintos, paleta dos widgets seguindo o tema ao vivo, falhas nativas distinguíveis de cancelamento. |
+| Formatação | M11 | `cargo fmt --all -- --check` limpo. |
+
+### Verificação executada
+
+- `cargo test --offline --workspace --no-fail-fast` (paralelismo 2): todos os alvos verdes.
+- `cargo clippy --offline --workspace --all-targets -- -D warnings`: limpo.
+- `bash .github/scripts/test-release-source.sh`: aprovação local dos casos de tag/SHA.
+- `cargo build --offline --release --bins`: `kai`, `kai-daemon` e `kai-gui` compilados.
+- Smoke isolado sobre os binários release (`kai-smoke-fresh.sh`): daemon mock em diretório temporário; PTY da CLI em 50×24 com saída `0` e zero `U+FFFD`; PTY da TUI em 50/100/150×24 com saída `0`; galeria com **84 PNGs válidos** (14 telas × 2 temas × 3 larguras: 480/900/1280 × 860), sem usar binários instalados. As falhas iniciais dos alvos `nav`, `tokens` e `tools` foram corrigidas e reverificadas (6/6, 13/13 e 14/14; `onboarding` 22/22 e `settings` 26/26).
+- `git diff --check`: limpo.
+
+Limites que permanecem: AccessKit/Orca e leitor de tela reais, IME, escala/DPI reais e custo de CPU com 1.000 turnos não foram medidos nesta rodada; cancelamento durante chamada HTTP em voo é cooperativo (o desfecho chega ao fim da chamada).

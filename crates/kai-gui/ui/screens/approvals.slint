@@ -13,14 +13,16 @@ export struct ApprovalRow {
     summary: string,
     session: string,
     created: string,
+    sending: bool,
 }
 
 export global ApprovalsState {
     in property <[ApprovalRow]> items;
     in property <string> error;
+    in property <string> list-error;
     in property <bool> loading;
     callback refresh();
-    // decisão: approve | deny ; escopo: once | session | always
+    // decisão: approve | deny ; escopo oferecido: once | session
     callback decide(string, string, string);
 }
 
@@ -36,11 +38,14 @@ export component ApprovalsScreen inherits Rectangle {
                 icon: Icons.refresh;
                 has-icon: true;
                 compact: true;
+                enabled: !ApprovalsState.loading;
                 clicked => { ApprovalsState.refresh(); }
             }
         }
         Banner { text: ApprovalsState.error; }
-        if ApprovalsState.items.length == 0: EmptyState {
+        Banner { text: ApprovalsState.list-error; }
+        Banner { text: ApprovalsState.loading ? "Buscando aprovações…" : ""; level: "info"; }
+        if ApprovalsState.items.length == 0 && !ApprovalsState.loading && ApprovalsState.list-error == "": EmptyState {
             vertical-stretch: 1;
             icon: Icons.shield;
             title: "Nenhuma aprovação pendente";
@@ -53,12 +58,9 @@ export component ApprovalsScreen inherits Rectangle {
                 spacing: Theme.sp-3;
                 for a in ApprovalsState.items: Card {
                     accessible-role: AccessibleRole.groupbox;
-                    accessible-label: "Aprovação: " + a.tool;
-                    HorizontalLayout {
-                        spacing: Theme.sp-2;
-                        Badge { text: a.tool; tone: Theme.warning; }
-                        Caption { text: "sessão " + a.session + " · " + a.created; vertical-alignment: center; }
-                    }
+                    accessible-label: "Aprovação: " + a.tool + ", sessão " + a.session + ", pedido " + a.id + ": " + a.summary;
+                    Badge { text: a.tool; tone: Theme.warning; }
+                    Caption { text: "Sessão " + a.session + " · " + a.created + "\nPedido " + a.id; }
                     Rectangle {
                         border-radius: Theme.radius-s;
                         background: Theme.dark ? #00000055 : #0000000c;
@@ -67,24 +69,36 @@ export component ApprovalsScreen inherits Rectangle {
                             Mono { text: a.summary; }
                         }
                     }
+                    Caption {
+                        text: "Uma vez: só esta execução. Nesta sessão: esta ação e as iguais até a sessão terminar.";
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: self.text;
+                    }
+                    Banner { text: a.sending ? "Enviando decisão…" : ""; level: "info"; }
                     if !root.narrow: HorizontalLayout {
                         spacing: Theme.sp-2;
                         alignment: end;
                         Btn {
                             text: "Negar";
                             kind: "danger";
+                            enabled: !a.sending;
                             tooltip: "Negar esta ação";
+                            accessible-label: "Negar o pedido " + a.id;
                             clicked => { ApprovalsState.decide(a.id, "deny", "once"); }
                         }
                         Btn {
                             text: "Permitir nesta sessão";
+                            enabled: !a.sending;
                             tooltip: "Permitir esta ação e as iguais até o fim da sessão";
+                            accessible-label: "Permitir nesta sessão o pedido " + a.id;
                             clicked => { ApprovalsState.decide(a.id, "approve", "session"); }
                         }
                         Btn {
                             text: "Permitir uma vez";
                             kind: "primary";
+                            enabled: !a.sending;
                             tooltip: "Permitir só esta execução";
+                            accessible-label: "Permitir uma vez o pedido " + a.id;
                             clicked => { ApprovalsState.decide(a.id, "approve", "once"); }
                         }
                     }
@@ -96,22 +110,27 @@ export component ApprovalsScreen inherits Rectangle {
                             Btn {
                                 text: "Negar";
                                 kind: "danger";
+                                enabled: !a.sending;
                                 tooltip: "Negar esta ação";
+                                accessible-label: "Negar o pedido " + a.id;
                                 clicked => { ApprovalsState.decide(a.id, "deny", "once"); }
                             }
                         }
-                        HorizontalLayout {
+                        VerticalLayout {
                             spacing: Theme.sp-2;
-                            alignment: end;
                             Btn {
                                 text: "Permitir nesta sessão";
+                                enabled: !a.sending;
                                 tooltip: "Permitir esta ação e as iguais até o fim da sessão";
+                                accessible-label: "Permitir nesta sessão o pedido " + a.id;
                                 clicked => { ApprovalsState.decide(a.id, "approve", "session"); }
                             }
                             Btn {
                                 text: "Permitir uma vez";
                                 kind: "primary";
+                                enabled: !a.sending;
                                 tooltip: "Permitir só esta execução";
+                                accessible-label: "Permitir uma vez o pedido " + a.id;
                                 clicked => { ApprovalsState.decide(a.id, "approve", "once"); }
                             }
                         }

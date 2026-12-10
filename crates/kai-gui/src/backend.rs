@@ -5,16 +5,42 @@
 //! o [`ThreadBackend`] fala com o daemon por `kai-client` em threads próprias; nos
 //! testes o [`FakeBackend`] registra as chamadas e responde de forma síncrona.
 
-use kai_client::Client;
-use kai_protocol::{methods, EventEnvelope};
+use kai_client::{CallError, Client};
+use kai_protocol::EventEnvelope;
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const UNCERTAIN: &str = "Entrega incerta: ";
+
+pub(crate) fn uncertain_delivery(error: &str) -> bool {
+    error.starts_with(UNCERTAIN)
+}
+
+fn rpc_error(error: anyhow::Error) -> String {
+    match error.downcast_ref::<CallError>() {
+        Some(CallError::Rejected { .. } | CallError::Disconnected) => error.to_string(),
+        _ => format!("{UNCERTAIN}{error}"),
+    }
+}
+
+pub(crate) fn request_id() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let time = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    format!(
+        "gui-{}-{}-{}",
+        std::process::id(),
+        time.as_nanos(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
 
 /// Uma chamada ao daemon. `tag` diz a quem a resposta pertence (`"tela:ação"`).
 #[derive(Debug, Clone, PartialEq)]
@@ -91,9 +117,8 @@ impl ThreadBackend {
                     match client {
                         Some(client) => {
                             std::thread::spawn(move || {
-                                let result = client
-                                    .call(&call.method, call.params)
-                                    .map_err(|e| e.to_string());
+                                let result =
+                                    client.call(&call.method, call.params).map_err(rpc_error);
                                 deliver(Inbound::Reply {
                                     tag: call.tag,
                                     result,
@@ -132,25 +157,14 @@ impl ThreadBackend {
                     };
                     *slot.lock().unwrap() = Some(client.clone());
                     deliver(Inbound::Connected);
-                    let mut idle = 0u32;
                     loop {
                         if !alive.load(Ordering::SeqCst) {
                             return;
                         }
-                        match client.next_event(Duration::from_millis(500)) {
-                            Some(ev) => {
-                                idle = 0;
-                                deliver(Inbound::Event(ev));
-                            }
-                            None => {
-                                idle += 1;
-                                // Batimento: detecta queda do daemon sem eventos.
-                                if idle.is_multiple_of(6)
-                                    && client.call(methods::STATUS, json!({})).is_err()
-                                {
-                                    break;
-                                }
-                            }
+                        match client.poll_event() {
+                            Ok(Some(ev)) => deliver(Inbound::Event(ev)),
+                            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+                            Err(_) => break,
                         }
                     }
                     *slot.lock().unwrap() = None;

@@ -10,13 +10,23 @@ use crate::ui::{SessionActionRow, SessionApprovalRow, SessionRow, SessionTurnRow
 use crate::{with, Ctx};
 use kai_protocol::{methods, ActionInfo, ApprovalInfo, SessionInfo, TurnInfo};
 use serde_json::json;
-use slint::{ComponentHandle, ModelRc, VecModel};
-use std::cell::RefCell;
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 thread_local! {
     // Lista completa vinda do daemon; o filtro trabalha sobre ela sem rede.
     static ALL: RefCell<Vec<SessionInfo>> = const { RefCell::new(Vec::new()) };
+    static DETAIL_REQUEST: Cell<u64> = const { Cell::new(0) };
+    static LIST_REQUEST: Cell<u64> = const { Cell::new(0) };
+    // Linha que abriu os detalhes, para o foco voltar a ela ao fechar.
+    static DETAIL_ROW: Cell<i32> = const { Cell::new(-1) };
+}
+
+fn advance(request: &Cell<u64>) -> u64 {
+    let generation = request.get().wrapping_add(1);
+    request.set(generation);
+    generation
 }
 
 pub fn wire(ctx: &Rc<Ctx>) {
@@ -54,7 +64,12 @@ fn refresh(ctx: &Ctx) {
     let st = ui.global::<SessionsState>();
     st.set_loading(true);
     st.set_error("".into());
-    ctx.call("sessions:list", methods::SESSION_LIST, json!({}));
+    let request = LIST_REQUEST.with(advance);
+    ctx.call(
+        &format!("sessions:list:{request}"),
+        methods::SESSION_LIST,
+        json!({}),
+    );
 }
 
 fn open_in_chat(ctx: &Ctx, id: &str) {
@@ -73,14 +88,23 @@ fn details(ctx: &Ctx, id: &str) {
         clear_details(&st);
         st.set_rename_text("".into());
     }
+    st.set_error("".into());
+    let row = st
+        .get_items()
+        .iter()
+        .position(|row| row.id == id)
+        .map(|i| i as i32)
+        .unwrap_or(-1);
+    DETAIL_ROW.with(|cell| cell.set(row));
     st.set_selected_id(id.into());
     load_details(ctx, id);
 }
 
 fn load_details(ctx: &Ctx, id: &str) {
     ctx.ui().global::<SessionsState>().set_detail_loading(true);
+    let request = DETAIL_REQUEST.with(advance);
     ctx.call(
-        "sessions:detail",
+        &format!("sessions:detail:{request}"),
         methods::SESSION_GET,
         json!({"session_id": id}),
     );
@@ -89,9 +113,17 @@ fn load_details(ctx: &Ctx, id: &str) {
 fn close_details(ctx: &Ctx) {
     let ui = ctx.ui();
     let st = ui.global::<SessionsState>();
+    DETAIL_REQUEST.with(advance);
     st.set_selected_id("".into());
     st.set_rename_text("".into());
+    st.set_detail_loading(false);
+    st.set_error("".into());
     clear_details(&st);
+    let row = DETAIL_ROW.with(Cell::get);
+    if row >= 0 {
+        st.set_focus_row(row);
+        st.set_focus_token(st.get_focus_token().wrapping_add(1));
+    }
 }
 
 fn clear_details(st: &SessionsState) {
@@ -119,8 +151,9 @@ fn rename(ctx: &Ctx) {
         return;
     }
     st.set_error("".into());
+    let request = DETAIL_REQUEST.with(Cell::get);
     ctx.call(
-        "sessions:renamed",
+        &format!("sessions:renamed:{request}"),
         methods::SESSION_RENAME,
         json!({"session_id": id, "title": title}),
     );
@@ -258,6 +291,24 @@ fn show_details(st: &SessionsState, v: &serde_json::Value) {
 pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
     let ui = ctx.ui();
     let st = ui.global::<SessionsState>();
+    let (action, generation) = action
+        .split_once(':')
+        .map_or((action, None), |(action, generation)| {
+            (action, generation.parse::<u64>().ok())
+        });
+    let current_detail = generation == Some(DETAIL_REQUEST.with(Cell::get));
+    match action {
+        "list" if generation != Some(LIST_REQUEST.with(Cell::get)) => return,
+        "detail" if !current_detail => return,
+        "renamed" if !current_detail => {
+            if result.is_ok() {
+                refresh(ctx);
+                super::chat::reload_sessions(ctx);
+            }
+            return;
+        }
+        _ => {}
+    }
     match (action, result) {
         ("list", Ok(v)) => {
             st.set_loading(false);
@@ -289,8 +340,12 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
             }
         }
         (_, Err(e)) => {
-            st.set_loading(false);
-            st.set_detail_loading(false);
+            if action == "list" {
+                st.set_loading(false);
+            }
+            if action == "detail" {
+                st.set_detail_loading(false);
+            }
             let what = match action {
                 "list" => "listar as sessões",
                 "detail" => "carregar os detalhes",

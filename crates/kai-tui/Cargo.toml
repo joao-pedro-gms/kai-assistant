@@ -13,3 +13,5 @@ serde_json.workspace = true
 anyhow.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
+unicode-segmentation = "1"
+unicode-width = "0.2"

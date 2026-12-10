@@ -3,7 +3,7 @@
 // - configuração do daemon, que só muda por config.section_set / config.policy_set
 //   (a GUI nunca grava configuração por conta própria).
 
-import { ScrollView, Slider, Switch } from "std-widgets.slint";
+import { ScrollView, Slider, Switch, TextEdit } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { Icons } from "../icons.slint";
 import {
@@ -83,6 +83,7 @@ export global SettingsState {
     // ---- editor avançado (JSON por seção)
     in property <string> section;
     in-out property <string> section-json;
+    in-out property <bool> section-json-dirty: false;
 
     // ---- política
     in property <[RuleRow]> rules;
@@ -458,7 +459,11 @@ export component SettingsScreen inherits Rectangle {
 
                 // ----------------------------------------------- editor avançado
                 Card {
-                    SectionTitle { text: "Editor avançado de seções"; }
+                    HorizontalLayout {
+                        spacing: Theme.sp-2;
+                        SectionTitle { text: "Editor avançado de seções"; horizontal-stretch: 1; vertical-alignment: center; }
+                        if SettingsState.section-json-dirty: Badge { text: "alterações não salvas"; tone: Theme.warning; }
+                    }
                     Caption {
                         text: "Edita uma seção inteira em JSON. O daemon valida tudo e recusa campos desconhecidos.";
                     }
@@ -483,10 +488,16 @@ export component SettingsScreen inherits Rectangle {
                         }
                         Rectangle { horizontal-stretch: 1; }
                     }
-                    if SettingsState.section != "": AreaField {
-                        label: "Valor da seção (JSON)";
-                        area-height: 160px;
-                        text <=> SettingsState.section-json;
+                    if SettingsState.section != "": VerticalLayout {
+                        spacing: 5px;
+                        Caption { text: "Valor da seção (JSON)"; color: Theme.text-2; font-weight: 600; }
+                        TextEdit {
+                            text <=> SettingsState.section-json;
+                            min-height: 160px;
+                            wrap: word-wrap;
+                            accessible-label: "Valor da seção (JSON)";
+                            edited(t) => { SettingsState.section-json-dirty = true; }
+                        }
                     }
                     if SettingsState.section != "": HorizontalLayout {
                         alignment: end;

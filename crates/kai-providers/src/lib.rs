@@ -480,6 +480,10 @@ pub fn unsupported(what: &str, provider: &str) -> ProviderError {
 pub trait Provider: Send + Sync {
     fn name(&self) -> &str;
     fn kind(&self) -> &'static str;
+    /// Whether the chat endpoint can be used without external network traffic.
+    fn is_local(&self) -> bool {
+        false
+    }
     fn chat(
         &self,
         req: &ChatRequest,
@@ -738,24 +742,7 @@ impl Registry {
     /// known-and-incapable targets are removed. If filtering empties the
     /// chain, the caller fails closed instead of silently downgrading.
     pub fn route_filtered(&self, meta: &RunMeta) -> Vec<RouteTarget> {
-        let chain = self.router.route(meta);
-        if !meta.needs_vision && !meta.needs_audio_input && !meta.needs_image_output {
-            return chain;
-        }
-        chain
-            .into_iter()
-            .filter(|t| {
-                let Some(provider) = self.providers.get(&t.provider) else {
-                    return false;
-                };
-                let Some(caps) = provider.capabilities(&t.model) else {
-                    return true;
-                };
-                (!meta.needs_vision || caps.supports_input("image"))
-                    && (!meta.needs_audio_input || caps.supports_input("audio"))
-                    && (!meta.needs_image_output || caps.supports_output("image"))
-            })
-            .collect()
+        self.filter_caps(self.router.route(meta), meta)
     }
 
     fn route_eligible(&self, route: &DecisionRoute, meta: &RunMeta) -> bool {
@@ -780,16 +767,15 @@ impl Registry {
     }
 
     fn filter_caps(&self, chain: Vec<RouteTarget>, meta: &RunMeta) -> Vec<RouteTarget> {
-        // Delegates to route_filtered logic but for an explicit chain.
-        if !meta.needs_vision && !meta.needs_audio_input && !meta.needs_image_output {
-            return chain;
-        }
         chain
             .into_iter()
             .filter(|t| {
                 let Some(provider) = self.providers.get(&t.provider) else {
                     return false;
                 };
+                if meta.local_only && !provider.is_local() {
+                    return false;
+                }
                 let Some(caps) = provider.capabilities(&t.model) else {
                     return true;
                 };
@@ -804,16 +790,32 @@ impl Registry {
     /// otherwise the deterministic rule router. Never fails the run: routing
     /// always yields either a chain or an explicit empty chain (fail closed).
     pub fn route_turn(&self, meta: &RunMeta, prompt: &str) -> RouteOutcome {
+        self.plan_turn(meta, Some(prompt)).0
+    }
+
+    /// Resolve deterministic guards without calling a classifier or reading its cache.
+    pub fn preflight(&self, meta: &RunMeta) -> (RouteOutcome, Option<RouteTarget>) {
+        self.plan_turn(meta, None)
+    }
+
+    fn plan_turn(
+        &self,
+        meta: &RunMeta,
+        prompt: Option<&str>,
+    ) -> (RouteOutcome, Option<RouteTarget>) {
+        let no_classifier = |route| (route, None);
         let rules_chain = self.route_filtered(meta);
         let d = &self.decision;
-        if !d.enabled || d.routes.is_empty() {
-            return RouteOutcome {
-                chain: rules_chain,
-                route: "rules".into(),
-                source: "rules".into(),
-                confidence: 0.0,
-                detail: Value::Null,
+        if meta.local_only {
+            let reason = if rules_chain.is_empty() {
+                "modo somente local indisponível: nenhum provedor local compatível configurado"
+            } else {
+                "modo somente local: cadeia local aplicada sem classificador"
             };
+            return no_classifier(self.rules_fallback(meta, reason));
+        }
+        if !d.enabled || d.routes.is_empty() {
+            return no_classifier(self.rules_fallback(meta, "roteamento por regras"));
         }
         let eligible: Vec<&DecisionRoute> = d
             .routes
@@ -827,42 +829,77 @@ impl Registry {
             } else {
                 self.filter_caps(r.chain.clone(), meta)
             };
-            return RouteOutcome {
+            let reason = if chain.is_empty() {
+                format!("rota '{}' sem destino compatível com o turno", r.name)
+            } else {
+                "apenas uma rota elegível".to_string()
+            };
+            return no_classifier(RouteOutcome {
                 chain,
                 route: r.name.clone(),
                 source: "guards".into(),
                 confidence: 1.0,
-                detail: serde_json::json!({"guards": "apenas uma rota elegível", "eligible": [r.name]}),
-            };
+                detail: serde_json::json!({"reason": reason, "eligible": [r.name]}),
+            });
         }
         if eligible.is_empty() {
-            return RouteOutcome {
+            return no_classifier(RouteOutcome {
                 chain: rules_chain,
                 route: "rules".into(),
                 source: "rules".into(),
                 confidence: 0.0,
                 detail: serde_json::json!({"reason": "nenhuma rota elegível para o turno"}),
-            };
+            });
         }
 
         let provider_name = if d.provider.is_empty() {
             match self.first_supporting("decisions") {
                 Some(p) => p,
-                None => return self.rules_fallback(meta, "sem provedor de decisions"),
+                None => {
+                    return no_classifier(self.rules_fallback(meta, "sem provedor de decisions"))
+                }
             }
         } else {
             d.provider.clone()
         };
         let Some(provider) = self.providers.get(&provider_name) else {
-            return self
-                .rules_fallback(meta, &format!("provedor '{provider_name}' não configurado"));
+            return no_classifier(
+                self.rules_fallback(meta, &format!("provedor '{provider_name}' não configurado")),
+            );
         };
         if !provider.operations().contains(&"decisions") {
-            return self.rules_fallback(
+            return no_classifier(self.rules_fallback(
                 meta,
                 &format!("provedor '{provider_name}' não implementa decisions"),
-            );
+            ));
         }
+        let Some(prompt) = prompt else {
+            let reason = if self.route_filtered(meta).is_empty() {
+                "simulação remota: classificador configurado e nenhuma rota determinística compatível"
+            } else {
+                "a simulação pode consultar um classificador"
+            };
+            return (
+                self.rules_fallback(meta, reason),
+                Some(RouteTarget {
+                    provider: provider_name,
+                    model: d.model.clone(),
+                }),
+            );
+        };
+        no_classifier(self.classify(meta, prompt, rules_chain, eligible, provider_name, provider))
+    }
+
+    fn classify(
+        &self,
+        meta: &RunMeta,
+        prompt: &str,
+        rules_chain: Vec<RouteTarget>,
+        eligible: Vec<&DecisionRoute>,
+        provider_name: String,
+        provider: &Arc<dyn Provider>,
+    ) -> RouteOutcome {
+        let d = &self.decision;
 
         // Cache: the same prompt/guards are extremely likely to route the same.
         let cache_key = decision_cache_key(meta, prompt, &provider_name, &d.routes);
@@ -991,7 +1028,10 @@ impl Registry {
                 route: chosen.name.clone(),
                 source: "decision".into(),
                 confidence,
-                detail,
+                detail: serde_json::json!({
+                    "reason": format!("rota '{}' sem destino compatível com o turno", chosen.name),
+                    "decision": detail,
+                }),
             };
         }
         let outcome = RouteOutcome {
@@ -1172,6 +1212,170 @@ mod decision_routing_tests {
         let out = r.route_turn(&RunMeta::default(), "compilar código");
         assert_eq!(out.source, "rules");
         assert_eq!(out.chain[0].model, "mock");
+    }
+
+    struct Spy {
+        hits: Arc<std::sync::atomic::AtomicUsize>,
+        name: &'static str,
+        local: bool,
+    }
+
+    impl Provider for Spy {
+        fn name(&self) -> &str {
+            self.name
+        }
+        fn kind(&self) -> &'static str {
+            "spy"
+        }
+        fn is_local(&self) -> bool {
+            self.local
+        }
+        fn chat(
+            &self,
+            _req: &ChatRequest,
+            _on_event: &mut dyn FnMut(StreamEvent),
+        ) -> Result<Completion, ProviderError> {
+            self.hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(ProviderError::new(crate::ErrorKind::Transport, "spy"))
+        }
+        fn decisions(
+            &self,
+            _model: &str,
+            _state: Value,
+            _questions: Value,
+        ) -> Result<Value, ProviderError> {
+            self.hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(serde_json::json!({"answers": {"route": {"choice": "coding", "confidence": 1.0}}}))
+        }
+        fn operations(&self) -> &'static [&'static str] {
+            &["decisions"]
+        }
+    }
+
+    fn spy_registry(routes: Vec<DecisionRoute>) -> (Registry, Arc<std::sync::atomic::AtomicUsize>) {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut r = Registry::new();
+        r.add(Arc::new(MockProvider::new("mock")) as Arc<dyn Provider>);
+        r.add(Arc::new(Spy {
+            hits: hits.clone(),
+            name: "spy",
+            local: false,
+        }) as Arc<dyn Provider>);
+        r.router.default_chain = vec![RouteTarget {
+            provider: "mock".into(),
+            model: "mock".into(),
+        }];
+        r.router.local_chain = vec![RouteTarget {
+            provider: "mock".into(),
+            model: "mock".into(),
+        }];
+        let mut d = router(routes, 0.0);
+        d.provider = "spy".into();
+        r.decision = d;
+        (r, hits)
+    }
+
+    #[test]
+    fn local_only_never_consults_a_classifier() {
+        for routes in [
+            vec![route("coding", "código", "mock")],
+            vec![
+                route("coding", "código", "mock"),
+                route("chat", "conversa", "mock"),
+            ],
+            vec![],
+        ] {
+            let (r, hits) = spy_registry(routes);
+            let meta = RunMeta {
+                local_only: true,
+                needs_tools: true,
+                ..Default::default()
+            };
+            let out = r.route_turn(&meta, "analise este trecho privado");
+            assert_eq!(
+                hits.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "local-only never asks a classifier"
+            );
+            assert!(!out.chain.is_empty());
+            assert!(out.chain.iter().all(|t| t.provider == "mock"));
+            assert!(out.source != "decision" && out.source != "cache");
+        }
+    }
+
+    #[test]
+    fn local_only_without_a_local_chain_fails_closed() {
+        let (mut r, hits) = spy_registry(vec![route("coding", "código", "mock")]);
+        r.router.local_chain = vec![];
+        let out = r.route_turn(
+            &RunMeta {
+                local_only: true,
+                ..Default::default()
+            },
+            "oi",
+        );
+        assert!(out.chain.is_empty());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(out.detail["reason"]
+            .as_str()
+            .unwrap()
+            .contains("somente local"));
+
+        // A local chain that points at an unknown provider also fails closed.
+        r.router.local_chain = vec![RouteTarget {
+            provider: "ghost".into(),
+            model: "m".into(),
+        }];
+        let out = r.route_turn(
+            &RunMeta {
+                local_only: true,
+                ..Default::default()
+            },
+            "oi",
+        );
+        assert!(out.chain.is_empty());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn preflight_names_the_classifier_without_calling_it() {
+        let (r, hits) = spy_registry(vec![
+            route("coding", "código", "mock"),
+            route("chat", "conversa", "mock"),
+        ]);
+        let (out, classifier) = r.preflight(&RunMeta::default());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(
+            classifier,
+            Some(RouteTarget {
+                provider: "spy".into(),
+                model: "mock-decision".into()
+            })
+        );
+        assert_eq!(out.chain[0].provider, "mock");
+
+        // A single eligible route is decided by guards; no classifier is consulted.
+        let (r, hits) = spy_registry(vec![route("coding", "código", "mock")]);
+        let (out, classifier) = r.preflight(&RunMeta {
+            needs_tools: true,
+            ..Default::default()
+        });
+        assert_eq!(classifier, None);
+        assert_eq!(out.source, "guards");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn local_only_keeps_subagent_routing_local() {
+        // Agent.spawn reuses the parent's RunMeta; the registry must refuse to
+        // fall back to a remote provider for the child.
+        let (r, _) = spy_registry(vec![route("coding", "código", "mock")]);
+        let child = RunMeta {
+            local_only: true,
+            needs_tools: true,
+            ..Default::default()
+        };
+        assert_eq!(r.route_filtered(&child)[0].provider, "mock");
     }
 
     #[test]

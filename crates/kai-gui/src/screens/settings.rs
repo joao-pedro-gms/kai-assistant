@@ -134,6 +134,14 @@ pub fn wire(ctx: &Rc<Ctx>) {
                 }
             });
             sync_rules(c);
+            if i > 0 {
+                c.ui()
+                    .global::<SettingsState>()
+                    .set_notice_level("info".into());
+                c.ui()
+                    .global::<SettingsState>()
+                    .set_notice(format!("Regra movida para a posição {i}.").into());
+            }
         })
     });
     let w = ctx.weak();
@@ -204,7 +212,7 @@ fn section_set(ctx: &Ctx, section: &str, value: Value) {
     clear_messages(ctx);
     ctx.ui().global::<SettingsState>().set_loading(true);
     ctx.call(
-        "settings:saved",
+        &format!("settings:saved:{section}"),
         methods::CONFIG_SECTION_SET,
         json!({"section": section, "value": value}),
     );
@@ -302,6 +310,7 @@ fn pick_section(ctx: &Ctx, section: &str) {
     let ui = ctx.ui();
     let s = ui.global::<SettingsState>();
     s.set_section(section.into());
+    s.set_section_json_dirty(false);
     s.set_section_json(
         serde_json::to_string_pretty(&value)
             .unwrap_or_default()
@@ -495,22 +504,37 @@ fn apply_config(ctx: &Ctx, cfg: Value) {
         .cloned()
         .unwrap_or_default();
     let section = s.get_section().to_string();
+    let keep_draft = s.get_rules_dirty();
+    let keep_json = s.get_section_json_dirty();
     model(|m| {
         m.saved_rules = rules.clone();
-        m.rules = rules;
+        if !keep_draft {
+            m.rules = rules;
+        }
         m.config = cfg;
     });
     sync_rules(ctx);
-    if !section.is_empty() {
+    if keep_draft || keep_json {
+        s.set_notice_level("warning".into());
+        s.set_notice(
+            "Configuração recarregada. Suas alterações não salvas nas regras e no editor de seção foram mantidas; salve-as ou use “Descartar alterações” para voltar ao arquivo."
+                .into(),
+        );
+    }
+    if !section.is_empty() && !keep_json {
         pick_section(ctx, &section);
     }
 }
 
 /// Mensagem de sucesso de uma gravação, com avisos e reinício pendente.
-fn saved_notice(ctx: &Ctx, v: &Value) {
+fn saved_notice(ctx: &Ctx, section: &str, v: &Value) {
     let warnings = list(&v["warnings"]);
     let restart = list(&v["restart_required"]);
-    let mut msg = String::from("Salvo e recarregado pelo daemon.");
+    let mut msg = if section.is_empty() {
+        String::from("Salvo e recarregado pelo daemon.")
+    } else {
+        format!("Salvo e recarregado pelo daemon. Seção “{section}”.")
+    };
     if !warnings.is_empty() {
         msg.push_str(&format!(" Avisos: {}.", warnings.join("; ")));
     }
@@ -537,11 +561,20 @@ fn saved_notice(ctx: &Ctx, v: &Value) {
 pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
     let ui = ctx.ui();
     let s = ui.global::<SettingsState>();
+    let (action, saved_section) = action.split_once(':').unwrap_or((action, ""));
     match (action, result) {
         ("config", Ok(v)) => apply_config(ctx, v),
-        ("saved", Ok(v)) | ("rules_saved", Ok(v)) => {
+        ("saved" | "rules_saved", Ok(v)) => {
             s.set_loading(false);
-            saved_notice(ctx, &v);
+            if !saved_section.is_empty() && saved_section == s.get_section().as_str() {
+                s.set_section_json_dirty(false);
+            }
+            if action == "rules_saved" {
+                // O daemon aceitou exatamente este rascunho: ele deixa de estar pendente.
+                model(|m| m.saved_rules = m.rules.clone());
+                sync_rules(ctx);
+            }
+            saved_notice(ctx, saved_section, &v);
             // Relê para mostrar o que ficou gravado de fato.
             ctx.call("settings:config", methods::CONFIG_GET, json!({}));
         }
@@ -566,7 +599,13 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
                 "config" => "ler a configuração",
                 "preview" => "pré-visualizar",
                 "rules_saved" => "salvar as regras",
+                _ if !saved_section.is_empty() => "salvar a seção",
                 _ => "salvar",
+            };
+            let what = if saved_section.is_empty() {
+                what.to_string()
+            } else {
+                format!("{what} “{saved_section}”")
             };
             s.set_error(format!("Não foi possível {what}: {e}").into());
             ctx.play(Sfx::Error);

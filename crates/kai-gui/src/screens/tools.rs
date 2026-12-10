@@ -16,16 +16,31 @@ thread_local! {
     /// Seção `routing` como veio do último `config.get` (para preservar o que
     /// a tela não edita: regras e roteador por decisão).
     static LOADED: RefCell<Value> = const { RefCell::new(Value::Null) };
+    static SIMULATION: RefCell<Option<Simulation>> = const { RefCell::new(None) };
+}
+
+struct Simulation {
+    params: Value,
+    classifier: Value,
 }
 
 pub fn wire(ctx: &Rc<Ctx>) {
     LOADED.with(|l| *l.borrow_mut() = Value::Null);
+    SIMULATION.with(|s| s.borrow_mut().take());
     let ui = ctx.ui();
     let st = ui.global::<ToolsState>();
     let w = ctx.weak();
     st.on_refresh(move || with(&w, on_enter));
     let w = ctx.weak();
     st.on_explain(move || with(&w, explain));
+    let w = ctx.weak();
+    st.on_confirm_explain(move || with(&w, confirm_explain));
+    let w = ctx.weak();
+    st.on_invalidate_preview(move || {
+        with(&w, |c| {
+            c.ui().global::<ToolsState>().set_classifier("".into());
+        })
+    });
     let w = ctx.weak();
     st.on_save_routing(move || with(&w, save_routing));
     let w = ctx.weak();
@@ -77,12 +92,20 @@ fn chain_text(v: &Value) -> String {
 /// "provedor/modelo" por linha → `[{provider, model}]`. O modelo pode ter `/`.
 pub fn parse_chain(text: &str) -> Result<Vec<Value>, String> {
     let mut out = Vec::new();
-    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+    for (index, line) in text.lines().map(str::trim).enumerate() {
+        if line.is_empty() {
+            continue;
+        }
         match line.split_once('/') {
             Some((p, m)) if !p.trim().is_empty() && !m.trim().is_empty() => {
                 out.push(json!({"provider": p.trim(), "model": m.trim()}))
             }
-            _ => return Err(format!("Linha inválida: \"{line}\" — use provedor/modelo.")),
+            _ => {
+                return Err(format!(
+                    "Linha inválida ({}) — use provedor/modelo.",
+                    index + 1
+                ))
+            }
         }
     }
     Ok(out)
@@ -115,8 +138,16 @@ fn revert_routing(ctx: &Ctx) {
 fn save_routing(ctx: &Ctx) {
     let ui = ctx.ui();
     let st = ui.global::<ToolsState>();
+    if st.get_saving_routing() {
+        return;
+    }
     let parsed = parse_chain(&st.get_default_chain())
-        .and_then(|d| parse_chain(&st.get_local_chain()).map(|l| (d, l)));
+        .map_err(|e| format!("Cadeia padrão: {e}"))
+        .and_then(|d| {
+            parse_chain(&st.get_local_chain())
+                .map(|l| (d, l))
+                .map_err(|e| format!("Cadeia somente local: {e}"))
+        });
     let (default, local) = match parsed {
         Ok(x) => x,
         Err(e) => {
@@ -129,6 +160,8 @@ fn save_routing(ctx: &Ctx) {
     let decision = loaded.get("decision").cloned().unwrap_or(Value::Null);
     st.set_routing_error("".into());
     st.set_routing_notice("".into());
+    st.set_saving_routing(true);
+    st.set_classifier("".into());
     ctx.call(
         "tools:routing_saved",
         methods::CONFIG_SECTION_SET,
@@ -139,7 +172,7 @@ fn save_routing(ctx: &Ctx) {
     );
 }
 
-fn explain(ctx: &Ctx) {
+fn simulation_params(ctx: &Ctx) -> Value {
     let ui = ctx.ui();
     let st = ui.global::<ToolsState>();
     let mut params = json!({
@@ -150,7 +183,75 @@ fn explain(ctx: &Ctx) {
     if !task.trim().is_empty() {
         params["task_type"] = json!(task.trim());
     }
+    params
+}
+
+fn explain(ctx: &Ctx) {
+    let ui = ctx.ui();
+    let st = ui.global::<ToolsState>();
+    if st.get_explaining() || !st.get_classifier().is_empty() {
+        return;
+    }
+    let params = simulation_params(ctx);
+    st.set_classifier("".into());
+    st.set_explained(false);
     st.set_explain_error("".into());
+    st.set_explaining(true);
+    let local = params["local_only"] == true;
+    SIMULATION.with(|s| {
+        *s.borrow_mut() = Some(Simulation {
+            params,
+            classifier: Value::Null,
+        })
+    });
+    if local {
+        ctx.call("tools:simulation_status", methods::STATUS, json!({}));
+    } else {
+        preflight(ctx);
+    }
+}
+
+fn preflight(ctx: &Ctx) {
+    let params = SIMULATION.with(|s| {
+        s.borrow().as_ref().map(|s| {
+            let mut params = s.params.clone();
+            params.as_object_mut().unwrap().remove("prompt");
+            params["preflight"] = json!(true);
+            params
+        })
+    });
+    if let Some(params) = params {
+        ctx.call("tools:preflight", methods::ROUTING_EXPLAIN, params);
+    }
+}
+
+fn confirm_explain(ctx: &Ctx) {
+    let ui = ctx.ui();
+    let st = ui.global::<ToolsState>();
+    if st.get_explaining() || st.get_classifier().is_empty() {
+        return;
+    }
+    send_prompt(ctx);
+}
+
+fn send_prompt(ctx: &Ctx) {
+    let ui = ctx.ui();
+    let st = ui.global::<ToolsState>();
+    let params = SIMULATION.with(|s| s.borrow_mut().take());
+    let Some(sim) = params else { return };
+    st.set_classifier("".into());
+    if sim.params != simulation_params(ctx) {
+        st.set_explaining(false);
+        st.set_explain_error("A entrada mudou. Verifique o destino novamente.".into());
+        return;
+    }
+    let mut params = sim.params;
+    st.set_result_mode(if params["local_only"] == true {
+        "Simulação somente local".into()
+    } else {
+        "Simulação com configuração padrão".into()
+    });
+    params["expected_classifier"] = sim.classifier;
     st.set_explaining(true);
     ctx.call("tools:explain", methods::ROUTING_EXPLAIN, params);
 }
@@ -210,6 +311,49 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
             LOADED.with(|l| *l.borrow_mut() = routing.clone());
             load_routing(ctx, &routing);
         }
+        ("simulation_status", Ok(v)) if v["capabilities"]["local_only"] == true => preflight(ctx),
+        ("simulation_status", Ok(_)) => {
+            st.set_explaining(false);
+            st.set_explain_error("O daemon não confirmou suporte a somente local. Atualize o daemon; o prompt não foi enviado.".into());
+        }
+        ("preflight", Ok(v)) => {
+            let local = SIMULATION.with(|s| {
+                s.borrow()
+                    .as_ref()
+                    .is_some_and(|s| s.params["local_only"] == true)
+            });
+            let classifier = &v["classifier"];
+            let destination = classifier["provider"]
+                .as_str()
+                .zip(classifier["model"].as_str())
+                .filter(|(provider, model)| !provider.is_empty() && !model.is_empty());
+            if v["preflight"] != true
+                || !v.as_object().is_some_and(|v| v.contains_key("classifier"))
+                || (!classifier.is_null() && (destination.is_none() || local))
+            {
+                st.set_explaining(false);
+                st.set_explain_error("O daemon não confirmou o destino com segurança. Atualize o daemon; o prompt não foi enviado.".into());
+            } else if let Some((provider, model)) = destination {
+                let matches_draft = SIMULATION.with(|s| {
+                    s.borrow()
+                        .as_ref()
+                        .is_some_and(|s| s.params == simulation_params(ctx))
+                });
+                st.set_explaining(false);
+                if matches_draft {
+                    SIMULATION.with(|s| {
+                        if let Some(sim) = s.borrow_mut().as_mut() {
+                            sim.classifier = classifier.clone();
+                        }
+                    });
+                    st.set_classifier(format!("{provider}/{model}").into());
+                } else {
+                    st.set_explain_error("A entrada mudou. Verifique o destino novamente.".into());
+                }
+            } else {
+                send_prompt(ctx);
+            }
+        }
         ("explain", Ok(v)) => {
             st.set_explaining(false);
             st.set_route(v["route"].as_str().unwrap_or("").into());
@@ -231,25 +375,41 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
                 })
                 .unwrap_or_default();
             st.set_chain(if chain.is_empty() {
-                "(vazia)".into()
+                "Nenhuma rota viável".into()
             } else {
                 chain.join(" → ").into()
             });
-            let detail = match &v["detail"] {
-                Value::Null => String::new(),
-                Value::Object(m) if m.is_empty() => String::new(),
-                d => crate::fmt::short(&d.to_string(), 600),
+            let detail = if let Some(reason) = v["reason"].as_str().filter(|r| !r.is_empty()) {
+                reason.to_string()
+            } else {
+                match &v["detail"] {
+                    Value::Null => String::new(),
+                    Value::Object(m) if m.is_empty() => String::new(),
+                    d => d["reason"]
+                        .as_str()
+                        .map(String::from)
+                        .unwrap_or_else(|| crate::fmt::short(&d.to_string(), 600)),
+                }
             };
             st.set_detail(detail.into());
             st.set_explained(true);
         }
-        ("explain", Err(e)) => {
+        ("explain" | "preflight" | "simulation_status", Err(e)) => {
+            SIMULATION.with(|s| s.borrow_mut().take());
             st.set_explaining(false);
             st.set_explained(false);
-            st.set_explain_error(format!("Não foi possível explicar: {e}").into());
+            st.set_explain_error(
+                if action == "simulation_status" {
+                    format!("Não foi possível confirmar o suporte a somente local ({e}). O prompt não foi enviado; atualize o daemon.")
+                } else {
+                    format!("Não foi possível explicar: {e}")
+                }
+                .into(),
+            );
             ctx.play(Sfx::Error);
         }
         ("routing_saved", Ok(v)) => {
+            st.set_saving_routing(false);
             let list = |k: &str| -> Vec<String> {
                 v[k].as_array()
                     .map(|a| {
@@ -260,7 +420,7 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
                     })
                     .unwrap_or_default()
             };
-            let mut notes = vec!["Roteamento salvo e recarregado.".to_string()];
+            let mut notes = vec!["Roteamento salvo.".to_string()];
             let warnings = list("warnings");
             if !warnings.is_empty() {
                 notes.push(format!("Avisos: {}", warnings.join(" · ")));
@@ -276,6 +436,7 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
             ctx.call("tools:config", methods::CONFIG_GET, json!({}));
         }
         ("routing_saved", Err(e)) => {
+            st.set_saving_routing(false);
             st.set_routing_error(format!("O daemon recusou: {e}").into());
             ctx.play(Sfx::Error);
         }

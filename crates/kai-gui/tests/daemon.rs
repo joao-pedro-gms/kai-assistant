@@ -229,6 +229,9 @@ fn shutdown_error_is_shown() {
 #[test]
 fn disconnected_offers_to_start_the_daemon() {
     let h = H::new();
+    // Cenário de UX12 (já configurado): o primeiro uso offline abre o onboarding
+    // (UX08) e o conteúdo do Daemon fica oculto atrás do assistente.
+    h.ctx.prefs.borrow_mut().onboarding_done = true;
     h.fake.respond_with(daemon());
     h.ctx.handle(Inbound::Disconnected(
         "daemon inacessível em /run/kai.sock".into(),
@@ -245,15 +248,109 @@ fn disconnected_offers_to_start_the_daemon() {
     assert!(!exists(&h.ui, "Desligar o daemon"));
     press(&h.ui, "Iniciar o daemon");
     assert_eq!(
-        h.ui.global::<AppState>().get_conn_note(),
+        h.ui.global::<AppState>().get_conn_status(),
         "Iniciando o daemon…"
     );
-    h.settle();
-    let call = h.fake.last("local.start_daemon").unwrap();
-    assert_eq!(call.tag, "app:start_daemon");
-    assert!(h
+    // O pedido de partida não é sucesso: nada de toast afirmando que subiu.
+    assert!(!h
         .ui
         .global::<AppState>()
         .get_toast()
         .contains("Daemon iniciado"));
+    h.settle();
+    let call = h.fake.last("local.start_daemon").unwrap();
+    assert_eq!(call.tag, "app:start_daemon");
+    assert_eq!(
+        h.ui.global::<AppState>().get_conn_status(),
+        "Aguardando o socket do daemon…",
+        "partida enviada ≠ socket pronto"
+    );
+    h.ctx.handle(Inbound::Connected);
+    h.settle();
+    assert_eq!(h.ui.global::<AppState>().get_conn_status(), "Daemon pronto");
+}
+
+#[test]
+fn failed_start_names_the_socket_and_offers_a_new_try() {
+    let h = H::new();
+    h.fake.respond_with(|c| match c.method.as_str() {
+        "local.start_daemon" => Err(
+            "binário kai-daemon não encontrado. Socket esperado: /run/kai.sock. \
+             Inicie manualmente com `kai-daemon --socket /run/kai.sock`"
+                .into(),
+        ),
+        _ => daemon()(c),
+    });
+    h.ctx.handle(Inbound::Disconnected(
+        "daemon inacessível em /run/kai.sock".into(),
+    ));
+    h.ctx.navigate("daemon");
+    h.settle();
+    press(&h.ui, "Iniciar o daemon");
+    h.settle();
+    let app = h.ui.global::<AppState>();
+    assert_eq!(app.get_conn_status(), "Daemon indisponível");
+    assert!(app.get_conn_note().contains("kai-daemon --socket"));
+    assert!(!app.get_daemon_starting());
+    assert!(exists(&h.ui, "Iniciar o daemon"), "permite tentar de novo");
+}
+
+#[test]
+fn disconnect_during_shutdown_reports_recovery_not_early_success() {
+    let h = H::new();
+    h.fake.respond_with(daemon());
+    h.connect();
+    open(&h);
+    press(&h.ui, "Desligar o daemon");
+    press(&h.ui, "Confirmar desligamento");
+    h.settle();
+    assert!(st(&h).get_shutdown_requested());
+    assert!(
+        !st(&h).get_error().is_empty() || st(&h).get_shutdown_requested(),
+        "ainda não afirma desconexão"
+    );
+    h.ctx
+        .handle(Inbound::Disconnected("conexão encerrada".into()));
+    assert!(st(&h).get_shutdown_requested());
+    assert!(st(&h).get_unreachable_note().contains("a pedido"));
+    assert!(!st(&h).get_loading() && !st(&h).get_doctor_loading());
+}
+
+#[test]
+fn pending_phase_is_visible_and_disables_the_other_doctor_action() {
+    let h = H::new();
+    h.fake.respond_with(daemon());
+    h.connect();
+    open(&h);
+    h.fake.clear();
+    press(&h.ui, "Executar diagnóstico");
+    assert!(st(&h).get_doctor_loading());
+    assert!(exists(
+        &h.ui,
+        "Verificando instalação, socket, permissões e provedores…"
+    ));
+    let button =
+        i_slint_backend_testing::ElementHandle::find_by_accessible_label(&h.ui, "Verificando…")
+            .next()
+            .expect("rótulo de fase no botão");
+    assert_eq!(button.accessible_enabled(), Some(false));
+    h.settle();
+}
+
+#[test]
+fn long_diagnostic_json_is_selected_and_copied_from_the_screen() {
+    let h = H::new();
+    h.fake.respond_with(daemon());
+    h.connect();
+    open(&h);
+    press(&h.ui, "Mostrar JSON completo");
+    let code = i_slint_backend_testing::ElementHandle::find_by_accessible_label(
+        &h.ui,
+        "JSON do diagnóstico",
+    )
+    .find(|e| e.accessible_read_only() == Some(true))
+    .expect("caixa de texto do JSON");
+    assert!(code.size().width > 200.0);
+    press(&h.ui, "Selecionar tudo");
+    assert!(st(&h).get_doctor_json().contains("\"policy_rules\""));
 }
