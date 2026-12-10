@@ -115,9 +115,12 @@ fn entering_lists_providers_and_secret_state_without_values() {
     assert_eq!(row(&h, "local").key_state, "sem chave");
     assert!(row(&h, "velho").key_state.contains("literal"));
     assert_eq!(st(&h).get_config_path(), "/home/u/.config/kai/config.yaml");
-    // Só quem usa secret:// ganha campo de chave.
+    // Só quem usa secret:// ganha o controle de chave; o campo abre sob pedido.
+    assert!(!exists(&h.ui, "Nova chave de openai"));
+    assert!(!exists(&h.ui, "Definir chave de local"));
+    assert!(!exists(&h.ui, "Trocar chave de local"));
+    press(&h.ui, "Trocar chave de openai");
     assert!(exists(&h.ui, "Nova chave de openai"));
-    assert!(!exists(&h.ui, "Nova chave de local"));
 }
 
 #[test]
@@ -145,6 +148,7 @@ fn load_error_is_shown() {
 #[test]
 fn set_key_sends_value_only_to_secret_set_and_clears_field() {
     let (h, _) = open();
+    press(&h.ui, "Trocar chave de openai");
     h.fake.clear();
     type_into(&h.ui, "Nova chave de openai", SECRET);
     press(&h.ui, "Salvar chave de openai");
@@ -175,6 +179,7 @@ fn set_key_sends_value_only_to_secret_set_and_clears_field() {
 #[test]
 fn set_key_error_never_echoes_value() {
     let (h, over) = open();
+    press(&h.ui, "Trocar chave de openai");
     *over.borrow_mut() =
         Box::new(|c| (c.method == "secret.set").then(|| Err("secret-tool indisponível".into())));
     type_into(&h.ui, "Nova chave de openai", SECRET);
@@ -189,6 +194,7 @@ fn set_key_error_never_echoes_value() {
 #[test]
 fn empty_key_is_not_sent() {
     let (h, _) = open();
+    press(&h.ui, "Trocar chave de openai");
     h.fake.clear();
     press(&h.ui, "Salvar chave de openai");
     h.settle();
@@ -197,10 +203,18 @@ fn empty_key_is_not_sent() {
 }
 
 #[test]
-fn delete_key_calls_secret_delete_and_rechecks() {
+fn delete_key_needs_two_steps_then_rechecks() {
     let (h, _) = open();
+    press(&h.ui, "Trocar chave de openai");
     h.fake.clear();
     press(&h.ui, "Apagar chave de openai");
+    h.settle();
+    assert!(h.fake.last("secret.delete").is_none());
+    press(&h.ui, "Cancelar exclusão da chave de openai");
+    h.settle();
+    assert!(h.fake.last("secret.delete").is_none());
+    press(&h.ui, "Apagar chave de openai");
+    press(&h.ui, "Confirmar exclusão da chave de openai");
     h.settle();
     assert_eq!(
         h.fake.last("secret.delete").unwrap().params,

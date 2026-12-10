@@ -93,7 +93,7 @@ component Bubble inherits Rectangle {
     property <color> tone: msg.role == "error" ? Theme.danger
         : msg.role == "approval" ? Theme.warning
         : msg.role == "notice" ? Theme.text-3
-        : tool ? Theme.accent-2 : Theme.accent;
+        : tool ? Theme.text-2 : Theme.accent;
 
     accessible-role: AccessibleRole.list-item;
     accessible-label: msg.who + ": " + (msg.segs.length > 0 ? msg.segs[0].text : "");
@@ -112,11 +112,11 @@ component Bubble inherits Rectangle {
             Rectangle {
                 max-width: mine ? root.avail * 0.82 : root.avail;
                 border-radius: Theme.radius-l;
-                background: mine ? @linear-gradient(135deg, Theme.accent.with-alpha(0.9) 0%, Theme.accent-2.with-alpha(0.9) 100%)
+                background: mine ? Theme.accent.with-alpha(0.16)
                     : msg.role == "assistant" ? Theme.glass
                     : tone.with-alpha(0.08);
-                border-width: mine ? 0px : 1px;
-                border-color: mine ? transparent : msg.role == "assistant" ? Theme.glass-edge-2 : tone.with-alpha(0.22);
+                border-width: 1px;
+                border-color: mine ? Theme.accent.with-alpha(0.35) : msg.role == "assistant" ? Theme.glass-edge-2 : tone.with-alpha(0.22);
                 VerticalLayout {
                     padding: Theme.sp-3;
                     padding-left: Theme.sp-4;
@@ -127,12 +127,12 @@ component Bubble inherits Rectangle {
                         if seg.title != "" && seg.kind != "text": Text {
                             text: seg.title;
                             color: Theme.text;
-                            font-weight: 650;
+                            font-weight: 600;
                             wrap: word-wrap;
                         }
                         if seg.kind == "text": Text {
                             text: seg.text;
-                            color: mine ? Theme.on-accent : Theme.text;
+                            color: Theme.text;
                             font-size: tool ? Theme.fs-body - 1px : Theme.fs-body;
                             wrap: word-wrap;
                         }
@@ -164,7 +164,7 @@ component Bubble inherits Rectangle {
                                     text: seg.value;
                                     color: Theme.text;
                                     font-size: Theme.fs-display;
-                                    font-weight: 750;
+                                    font-weight: 600;
                                 }
                             }
                             if seg.delta != "": Badge {
@@ -186,7 +186,7 @@ component Bubble inherits Rectangle {
                                     for c in seg.columns: Text {
                                         text: c;
                                         color: Theme.text-2;
-                                        font-weight: 700;
+                                        font-weight: 600;
                                         font-size: Theme.fs-caption + 0.5px;
                                         horizontal-stretch: 1;
                                         overflow: elide;
@@ -252,7 +252,8 @@ export component ChatScreen inherits Rectangle {
             padding-left: Theme.sp-2;
             padding-right: Theme.sp-1;
             cross-axis-alignment: center;
-            ComboBox {
+            if ChatState.session-titles.length > 0: Caption { text: "Sessão"; wrap: no-wrap; }
+            if ChatState.session-titles.length > 0: ComboBox {
                 horizontal-stretch: 1;
                 max-width: 420px;
                 model: ChatState.session-titles;
@@ -260,10 +261,11 @@ export component ChatScreen inherits Rectangle {
                 accessible-label: "Sessão atual";
                 selected => { ChatState.pick-session(self.current-index); }
             }
+            if ChatState.session-titles.length == 0: Caption { text: "Nenhuma sessão salva"; wrap: no-wrap; }
             Rectangle { horizontal-stretch: 1; }
-            if ChatState.route-label != "": Badge { text: ChatState.route-label; tone: Theme.accent-2; }
+            if ChatState.route-label != "": Badge { text: ChatState.route-label; tone: Theme.text-2; }
             if ChatState.usage-label != "": Badge { text: ChatState.usage-label; tone: Theme.text-2; }
-            Btn {
+            if ChatState.controller-note != "": Btn {
                 text: "Assumir controle";
                 icon: Icons.hand;
                 has-icon: true;
@@ -288,12 +290,16 @@ export component ChatScreen inherits Rectangle {
             HorizontalLayout {
                 spacing: Theme.sp-2;
                 cross-axis-alignment: center;
-                ComboBox {
+                if ChatState.session-titles.length > 0: ComboBox {
                     horizontal-stretch: 1;
                     model: ChatState.session-titles;
                     current-index: ChatState.session-index;
                     accessible-label: "Sessão atual";
                     selected => { ChatState.pick-session(self.current-index); }
+                }
+                if ChatState.session-titles.length == 0: Caption {
+                    text: "Nenhuma sessão salva";
+                    horizontal-stretch: 1;
                 }
                 Btn {
                     text: "Nova conversa";
@@ -304,11 +310,12 @@ export component ChatScreen inherits Rectangle {
                     clicked => { ChatState.new-session(); }
                 }
             }
-            HorizontalLayout {
+            // Só existe com conteúdo: um layout vazio estica e esmaga as mensagens.
+            if ChatState.controller-note != "" || ChatState.route-label != "" || ChatState.usage-label != "": HorizontalLayout {
                 spacing: Theme.sp-2;
                 alignment: start;
                 cross-axis-alignment: center;
-                Btn {
+                if ChatState.controller-note != "": Btn {
                     text: "Assumir controle";
                     icon: Icons.hand;
                     has-icon: true;
@@ -317,7 +324,7 @@ export component ChatScreen inherits Rectangle {
                     tooltip: "Assumir o controle desta sessão a partir desta janela";
                     clicked => { ChatState.take-control(); }
                 }
-                if ChatState.route-label != "": Badge { text: ChatState.route-label; tone: Theme.accent-2; }
+                if ChatState.route-label != "": Badge { text: ChatState.route-label; tone: Theme.text-2; }
                 if ChatState.usage-label != "": Badge { text: ChatState.usage-label; tone: Theme.text-2; }
             }
         }
@@ -327,7 +334,7 @@ export component ChatScreen inherits Rectangle {
         Rectangle {
             vertical-stretch: 1;
             if ChatState.messages.length == 0: EmptyState {
-                icon: Icons.sparkles;
+                icon: Icons.chat;
                 title: ChatState.session-id == "" ? "Comece uma conversa" : "Nada por aqui ainda";
                 hint: "Peça uma tarefa. Ações sensíveis passam pela sua política e podem pedir aprovação.";
             }

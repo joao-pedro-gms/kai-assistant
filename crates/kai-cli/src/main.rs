@@ -145,6 +145,11 @@ enum Cmd {
         #[command(subcommand)]
         action: SecretAction,
     },
+    /// Projetos: pastas nomeadas; o ativo define o workspace (ADR-0017)
+    Project {
+        #[command(subcommand)]
+        action: ProjectAction,
+    },
     /// Relê o arquivo de configuração e aplica sem reiniciar
     Reload,
     /// Últimos registros de auditoria
@@ -152,6 +157,24 @@ enum Cmd {
         #[arg(long, default_value_t = 50)]
         limit: u64,
     },
+}
+
+#[derive(Subcommand)]
+enum ProjectAction {
+    /// Cadastra (ou atualiza) uma pasta como projeto
+    Add {
+        path: String,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Lista projetos e o ativo
+    List,
+    /// Ativa um projeto por nome ou pasta
+    Use { name: String },
+    /// Mostra um projeto (ou o ativo, sem nome)
+    Show { name: Option<String> },
+    /// Remove um projeto do cadastro
+    Remove { name: String },
 }
 
 #[derive(Subcommand)]
@@ -576,6 +599,7 @@ fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&v)?);
             Ok(())
         }
+        Cmd::Project { action } => project_cmd(action, socket, json),
         Cmd::Secret { action } => secret_cmd(action, socket, json),
         Cmd::Reload => {
             let c = connect(socket)?;
@@ -636,6 +660,121 @@ fn print_restart_required(v: &Value) {
         );
     }
 }
+
+fn project_cmd(action: ProjectAction, socket: Option<PathBuf>, json: bool) -> Result<()> {
+    let c = connect(socket)?;
+    match action {
+        ProjectAction::Add { path, name } => {
+            let v = c.call(methods::PROJECT_ADD, json!({"path": path, "name": name}))?;
+            print_json_or(&v, json, |v| {
+                println!(
+                    "projeto '{}' -> {}",
+                    v["project"]["name"].as_str().unwrap_or(""),
+                    v["project"]["path"].as_str().unwrap_or("")
+                );
+                print_warnings(v);
+            });
+        }
+        ProjectAction::List => {
+            let v = c.call(methods::PROJECT_LIST, json!({}))?;
+            print_json_or(&v, json, |v| {
+                let list = v["projects"].as_array().cloned().unwrap_or_default();
+                if list.is_empty() {
+                    println!("(nenhum projeto cadastrado; use `kai project add <pasta>`)");
+                }
+                for p in list {
+                    let active = if p["active"].as_bool().unwrap_or(false) { " (ativo)" } else { "" };
+                    println!(
+                        "{} -> {}{}",
+                        p["name"].as_str().unwrap_or(""),
+                        p["path"].as_str().unwrap_or(""),
+                        active
+                    );
+                }
+                println!("workspace: {}", v["workspace"].as_str().unwrap_or(""));
+            });
+        }
+        ProjectAction::Use { name } => {
+            let v = c.call(methods::PROJECT_USE, json!({"name": name}))?;
+            print_json_or(&v, json, |v| {
+                println!(
+                    "projeto ativo: {} (workspace {})",
+                    v["active_project"].as_str().unwrap_or(""),
+                    v["workspace"].as_str().unwrap_or("")
+                );
+                print_warnings(v);
+            });
+        }
+        ProjectAction::Show { name } => {
+            let v = c.call(methods::PROJECT_SHOW, json!({"name": name}))?;
+            print_json_or(&v, json, |v| {
+                println!(
+                    "{} -> {}{}",
+                    v["name"].as_str().unwrap_or(""),
+                    v["path"].as_str().unwrap_or(""),
+                    if v["active"].as_bool().unwrap_or(false) { " (ativo)" } else { "" }
+                );
+            });
+        }
+        ProjectAction::Remove { name } => {
+            let v = c.call(methods::PROJECT_REMOVE, json!({"name": name}))?;
+            print_json_or(&v, json, |v| {
+                println!("projeto '{}' removido", v["removed"].as_str().unwrap_or(&name));
+                print_warnings(v);
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Comando `/...` que o chat da CLI não conhece: palavra única, só letras e
+/// hífen depois da barra (um caminho colado como `/home/user/...` não cai
+/// aqui). Comandos conhecidos — inclusive os locais do chat e `/skill`,
+/// que o daemon expande — nunca são "desconhecidos".
+fn is_unknown_slash_command(input: &str) -> bool {
+    let Some(word) = input.split_whitespace().next() else {
+        return false;
+    };
+    let Some(cmd) = word.strip_prefix('/') else {
+        return false;
+    };
+    if cmd.is_empty()
+        || !cmd
+            .chars()
+            .all(|c| c.is_ascii_alphabetic() || c == '-')
+    {
+        return false;
+    }
+    !matches!(
+        word,
+        "/help"
+            | "/skills"
+            | "/projects"
+            | "/skill"
+            | "/approve"
+            | "/deny"
+            | "/cancel"
+            | "/exit"
+            | "/quit"
+            | "/attach"
+            | "/detach"
+            | "/approvals"
+    )
+}
+
+const CHAT_HELP: &str = r#"Comandos locais (não chamam o modelo):
+  /help                  esta ajuda
+  /skills                índice de skills (corpo sob demanda)
+  /projects              projetos e o ativo
+  /approve <id> [sempre|sessao], /deny <id>, /cancel
+  /attach <arquivo>, /detach, /approvals, /exit
+Resolvidos pelo daemon antes do envio:
+  /skill <nome> <resto...>   injeta o corpo da skill neste turno
+  @caminho/arquivo           anexa o arquivo delimitado (máx. 16 KiB)
+  @caminho/pasta             lista a pasta (1 nível, máx. 200 entradas)
+  @skill:<nome>              injeta o corpo da skill
+  @project:<nome>            lista a pasta do projeto
+  \@                         @ literal"#;
 
 fn secret_cmd(action: SecretAction, socket: Option<PathBuf>, json: bool) -> Result<()> {
     match action {
@@ -1170,7 +1309,7 @@ fn chat(socket: Option<PathBuf>, session: Option<String>, new: bool) -> Result<(
             format_turn_content(&t.role, &t.content)
         );
     }
-    println!("\nDigite sua mensagem. /approve <id> [sempre|sessao], /deny <id>, /cancel, /attach <arquivo>, /exit");
+    println!("\nDigite sua mensagem. /help para comandos; /approve <id> [sempre|sessao], /deny <id>, /cancel, /attach <arquivo>, /exit");
     let mut pending_attachments: Vec<Value> = Vec::new();
     let stdin = std::io::stdin();
     let mut line = String::new();
@@ -1259,12 +1398,73 @@ fn chat(socket: Option<PathBuf>, session: Option<String>, new: bool) -> Result<(
             }
             continue;
         }
+        if input == "/help" {
+            println!("\n{CHAT_HELP}");
+            continue;
+        }
+        if input == "/skills" {
+            match c.call(methods::SKILLS_LIST, json!({})) {
+                Ok(v) => {
+                    let list = v.as_array().cloned().unwrap_or_default();
+                    if list.is_empty() {
+                        println!("(nenhuma skill cadastrada)");
+                    }
+                    for sk in list {
+                        println!(
+                            "- {} (tarefa: {}): {}",
+                            sk["name"].as_str().unwrap_or(""),
+                            sk["task_type"].as_str().unwrap_or("geral"),
+                            sk["description"].as_str().unwrap_or("")
+                        );
+                    }
+                }
+                Err(e) => println!("falhou: {e}"),
+            }
+            continue;
+        }
+        if input == "/projects" {
+            match c.call(methods::PROJECT_LIST, json!({})) {
+                Ok(v) => {
+                    let list = v["projects"].as_array().cloned().unwrap_or_default();
+                    if list.is_empty() {
+                        println!("(nenhum projeto cadastrado; use `kai project add <pasta>`)");
+                    }
+                    for p in list {
+                        let active = if p["active"].as_bool().unwrap_or(false) { " (ativo)" } else { "" };
+                        println!(
+                            "{} -> {}{}",
+                            p["name"].as_str().unwrap_or(""),
+                            p["path"].as_str().unwrap_or(""),
+                            active
+                        );
+                    }
+                    println!("workspace: {}", v["workspace"].as_str().unwrap_or(""));
+                }
+                Err(e) => println!("falhou: {e}"),
+            }
+            continue;
+        }
+        if is_unknown_slash_command(&input) {
+            let word = input.split_whitespace().next().unwrap_or(&input);
+            println!(
+                "comando desconhecido: {word}. Disponíveis: /help, /skills, /projects, \
+                 /skill <nome> <resto>, /approve, /deny, /cancel, /attach, /detach, /approvals, /exit"
+            );
+            continue;
+        }
         let mut params = json!({"session_id": s.id, "prompt": input});
         if !pending_attachments.is_empty() {
             params["attachments"] = Value::Array(std::mem::take(&mut pending_attachments));
         }
         let run = c.call(methods::SESSION_SEND, params)?;
         let run_id = run["run_id"].as_str().unwrap_or("").to_string();
+        if run_id.is_empty() {
+            // Resposta local sem run (ex.: texto de ajuda de um daemon novo).
+            if let Some(text) = run["text"].as_str() {
+                println!("\n{text}");
+            }
+            continue;
+        }
         stream_events(&c, &s.id, &run_id)?;
     }
     Ok(())
@@ -1801,6 +2001,24 @@ fn truncate(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_slash_commands_are_local_only_for_bare_command_words() {
+        assert!(is_unknown_slash_command("/desconhecido agora"));
+        assert!(is_unknown_slash_command("/foo-bar"));
+        assert!(!is_unknown_slash_command("/help"));
+        assert!(!is_unknown_slash_command("/skills"));
+        assert!(!is_unknown_slash_command("/projects"));
+        assert!(!is_unknown_slash_command("/skill revisao corrija"));
+        assert!(!is_unknown_slash_command("/approve abc"));
+        assert!(!is_unknown_slash_command("/home/user/erro.log: falhou"));
+        assert!(!is_unknown_slash_command("texto comum /foo"));
+        assert!(Cli::try_parse_from(["kai", "project", "add", "src", "--name", "demo"]).is_ok());
+        assert!(Cli::try_parse_from(["kai", "project", "list"]).is_ok());
+        assert!(Cli::try_parse_from(["kai", "project", "use", "demo"]).is_ok());
+        assert!(Cli::try_parse_from(["kai", "project", "show"]).is_ok());
+        assert!(Cli::try_parse_from(["kai", "project", "remove", "demo"]).is_ok());
+    }
 
     #[test]
     fn secret_set_never_accepts_value_in_argv() {

@@ -1,5 +1,6 @@
 // Tela: Aprovações. Único lugar da GUI que decide uma Aprovação (spec 5.4).
 // Mostra a ferramenta e o resumo exato (comando/diff/domínio) vindos do daemon.
+// Sem "Negar sempre": o daemon só lembra regras de permissão.
 
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
@@ -29,7 +30,6 @@ export component ApprovalsScreen inherits Rectangle {
         padding: Theme.sp-4;
         spacing: Theme.sp-3;
         ScreenHeader {
-            title: "Aprovações";
             subtitle: "Ações que a política mandou perguntar. Nada aqui é decidido pelo modelo.";
             Btn {
                 text: "Atualizar";
@@ -49,6 +49,7 @@ export component ApprovalsScreen inherits Rectangle {
         if ApprovalsState.items.length > 0: ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
+                padding-right: Theme.sp-3;
                 spacing: Theme.sp-3;
                 for a in ApprovalsState.items: Card {
                     accessible-role: AccessibleRole.groupbox;
@@ -76,12 +77,6 @@ export component ApprovalsScreen inherits Rectangle {
                             clicked => { ApprovalsState.decide(a.id, "deny", "once"); }
                         }
                         Btn {
-                            text: "Negar sempre";
-                            kind: "ghost";
-                            tooltip: "Negar e lembrar a regra";
-                            clicked => { ApprovalsState.decide(a.id, "deny", "always"); }
-                        }
-                        Btn {
                             text: "Permitir nesta sessão";
                             tooltip: "Permitir esta ação e as iguais até o fim da sessão";
                             clicked => { ApprovalsState.decide(a.id, "approve", "session"); }
@@ -103,12 +98,6 @@ export component ApprovalsScreen inherits Rectangle {
                                 kind: "danger";
                                 tooltip: "Negar esta ação";
                                 clicked => { ApprovalsState.decide(a.id, "deny", "once"); }
-                            }
-                            Btn {
-                                text: "Negar sempre";
-                                kind: "ghost";
-                                tooltip: "Negar e lembrar a regra";
-                                clicked => { ApprovalsState.decide(a.id, "deny", "always"); }
                             }
                         }
                         HorizontalLayout {

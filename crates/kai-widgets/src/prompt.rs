@@ -3,9 +3,9 @@
 /// Trecho em pt-BR para o system prompt: formato, vocabulário, limites e regras.
 pub const PROMPT: &str = r#"## Widgets visuais (opcional)
 
-Na interface gráfica, a resposta pode incluir widgets declarativos. São opcionais: use-os só quando ajudarem de fato (comparar números, mostrar uma evolução, resumir dados em tabela, oferecer opções claras). Na dúvida, responda só com texto. Clientes de terminal mostram uma versão em texto.
+Na interface gráfica, a resposta pode incluir widgets declarativos opcionais: use-os só quando ajudarem (comparar números, evolução, tabela, opções claras). Na dúvida, só texto; no terminal vira texto.
 
-Formato: um bloco cercado que começa com uma linha contendo apenas ```kai-widget e termina com uma linha contendo apenas ```, com exatamente um objeto JSON dentro. Nada é executado: o bloco só descreve dados. Um bloco inválido aparece como texto cru, então siga o esquema à risca (qualquer campo extra invalida o bloco).
+Formato: bloco ```kai-widget ... ``` com exatamente um objeto JSON dentro. Nada é executado. Bloco inválido (ex.: campo extra) aparece como texto cru.
 
 Tipos (campo "type"); todos aceitam "title" opcional (até 120 caracteres):
 - line_chart e bar_chart: {"labels": [texto], "series": [{"name": texto, "values": [número]}]}. De 1 a 8 séries e de 1 a 200 pontos; cada série tem exatamente um valor por rótulo; negativos são aceitos.

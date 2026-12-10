@@ -159,6 +159,35 @@ fn explain(ctx: &Ctx) {
     ctx.call("tools:explain", methods::ROUTING_EXPLAIN, params);
 }
 
+/// Descrições das ferramentas nativas para a tela. O texto do daemon vai ao
+/// modelo e fica em inglês; ferramentas MCP e novas usam o que o daemon mandar.
+fn description_pt(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "fs.read" => "Lê um arquivo de texto do workspace",
+        "fs.list" => "Lista uma pasta do workspace",
+        "fs.search" => "Procura um trecho nos arquivos de texto do workspace",
+        "fs.write" => "Cria ou sobrescreve um arquivo de texto no workspace",
+        "shell.exec" => "Roda um comando no shell, dentro do workspace",
+        "http.get" => "Baixa uma URL e devolve o conteúdo como texto",
+        "media.image_generate" => "Gera uma imagem e salva no workspace",
+        "media.tts" => "Converte texto em fala e salva o áudio no workspace",
+        "media.transcribe" => "Transcreve um arquivo de áudio do workspace",
+        "media.describe_image" => "Descreve ou responde perguntas sobre uma imagem",
+        "media.listen" => "Responde perguntas sobre um arquivo de áudio",
+        "media.embed" => "Calcula embeddings de textos",
+        "media.decide" => "Responde perguntas de decisão tipadas sobre um estado",
+        "media.models" => "Lista os modelos de um provedor",
+        "media.rerank" => "Reordena documentos pela relevância para uma consulta",
+        "fs.edit" => "Substitui um trecho exato num arquivo do workspace",
+        "fs.glob" => "Procura caminhos por padrão (curinga) no workspace",
+        "skills.load" => "Carrega o corpo completo de uma skill pelo nome",
+        "agent.spawn" => "Delega uma tarefa delimitada a um subagente (1 nível)",
+        "headroom.retrieve" => "Recupera o original de uma saída comprimida",
+        "memory.write" => "Acrescenta uma nota à memória de longo prazo",
+        _ => return None,
+    })
+}
+
 pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
     let ui = ctx.ui();
     let st = ui.global::<ToolsState>();
@@ -172,7 +201,7 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
                     let (risk, level) = risk_of(&t.name);
                     ToolRow {
                         name: t.name.clone().into(),
-                        description: t.description.clone().into(),
+                        description: description_pt(&t.name).unwrap_or(&t.description).into(),
                         risk: risk.into(),
                         risk_level: level.into(),
                     }

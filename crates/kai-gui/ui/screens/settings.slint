@@ -152,7 +152,6 @@ export component SettingsScreen inherits Rectangle {
         padding: Theme.sp-4;
         spacing: Theme.sp-3;
         ScreenHeader {
-            title: "Configurações";
             subtitle: "Preferências desta interface e configuração do daemon.";
             Btn {
                 text: "Recarregar";
@@ -176,7 +175,7 @@ export component SettingsScreen inherits Rectangle {
 
                 // ---------------------------------------------- aparência e sons
                 Card {
-                    SectionTitle { text: "APARÊNCIA E SONS"; }
+                    SectionTitle { text: "Aparência e sons"; }
                     Caption { text: "Preferências locais desta interface; não alteram o daemon."; }
                     SwitchRow {
                         label: "Tema escuro";
@@ -186,7 +185,7 @@ export component SettingsScreen inherits Rectangle {
                     }
                     SwitchRow {
                         label: "Reduzir movimento";
-                        hint: "Desliga animações e o fundo em movimento.";
+                        hint: "Desliga as animações da interface.";
                         checked <=> SettingsState.reduce-motion;
                         toggled(on) => { SettingsState.set-reduce-motion(on); }
                     }
@@ -237,7 +236,7 @@ export component SettingsScreen inherits Rectangle {
 
                 // ---------------------------------------------------- workspace
                 Card {
-                    SectionTitle { text: "WORKSPACE"; }
+                    SectionTitle { text: "Workspace"; }
                     if SettingsState.config-path != "": KV { key: "Arquivo"; value: SettingsState.config-path; mono: true; }
                     if SettingsState.workspace-path != "": KV { key: "Em uso"; value: SettingsState.workspace-path; mono: true; }
                     Field {
@@ -258,7 +257,7 @@ export component SettingsScreen inherits Rectangle {
 
                 // ------------------------------------------------------- daemon
                 Card {
-                    SectionTitle { text: "DAEMON"; }
+SectionTitle { text: "Daemon"; }
                     Choice {
                         label: "Tempo limite de aprovação";
                         options: ["60 segundos", "180 segundos", "300 segundos", "600 segundos"];
@@ -284,7 +283,7 @@ export component SettingsScreen inherits Rectangle {
 
                 // ------------------------------------------------------ limites
                 Card {
-                    SectionTitle { text: "LIMITES DO AGENTE"; }
+SectionTitle { text: "Limites do agente"; }
                     Choice {
                         label: "Perfil de limites";
                         options: ["Conservador", "Equilibrado", "Estendido", "Personalizado (avançado)"];
@@ -335,7 +334,7 @@ export component SettingsScreen inherits Rectangle {
                 Card {
                     HorizontalLayout {
                         spacing: Theme.sp-2;
-                        SectionTitle { text: "REGRAS DA POLÍTICA"; vertical-alignment: center; horizontal-stretch: 1; }
+                        SectionTitle { text: "Regras da política"; vertical-alignment: center; horizontal-stretch: 1; }
                         if SettingsState.rules-dirty: Badge { text: "alterações não salvas"; tone: Theme.warning; }
                     }
                     Caption {
@@ -376,7 +375,7 @@ export component SettingsScreen inherits Rectangle {
                         }
                     }
 
-                    SectionTitle { text: "NOVA REGRA"; }
+                    SectionTitle { text: "Nova regra"; }
                     if !narrow: HorizontalLayout {
                         spacing: Theme.sp-3;
                         Field { label: "Ferramenta da regra"; placeholder: "ex.: shell.exec"; text <=> SettingsState.r-tool; }
@@ -430,7 +429,7 @@ export component SettingsScreen inherits Rectangle {
                         }
                     }
 
-                    SectionTitle { text: "PRÉ-VISUALIZAR O EFEITO"; }
+                    SectionTitle { text: "Pré-visualizar o efeito"; }
                     Caption { text: "Classifica uma ação de exemplo com as regras acima (inclusive as não salvas)."; }
                     Field { label: "Ferramenta a testar"; placeholder: "shell.exec, fs.write, web.fetch…"; text <=> SettingsState.p-tool; }
                     AreaField { label: "Argumentos (JSON)"; area-height: 64px; text <=> SettingsState.p-args; }
@@ -487,7 +486,7 @@ export component SettingsScreen inherits Rectangle {
 
                 // ----------------------------------------------- editor avançado
                 Card {
-                    SectionTitle { text: "EDITOR AVANÇADO DE SEÇÕES"; }
+                    SectionTitle { text: "Editor avançado de seções"; }
                     Caption {
                         text: "Edita uma seção inteira em JSON. O daemon valida tudo e recusa campos desconhecidos.";
                     }

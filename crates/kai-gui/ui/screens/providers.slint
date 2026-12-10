@@ -94,16 +94,18 @@ export global ProvidersState {
 
 component ProviderCard inherits Card {
     in property <ProviderRow> p;
+    // Tela muito estreita: ações só com ícone (tooltip e rótulo acessível ficam).
+    in property <bool> icons-only;
     accessible-role: AccessibleRole.groupbox;
     accessible-label: "Provedor " + p.name;
 
     HorizontalLayout {
         spacing: Theme.sp-2;
-        Body { text: p.name; font-weight: 650; vertical-alignment: center; horizontal-stretch: 0; }
+        Body { text: p.name; font-weight: 600; vertical-alignment: center; horizontal-stretch: 0; }
         Badge { text: p.kind; }
         Rectangle { horizontal-stretch: 1; }
         Btn {
-            text: "Testar";
+            text: root.icons-only ? "" : "Testar";
             tooltip: "Testar " + p.name;
             accessible-label: "Testar " + p.name;
             icon: Icons.play;
@@ -113,7 +115,7 @@ component ProviderCard inherits Card {
             clicked => { ProvidersState.test(p.name); }
         }
         Btn {
-            text: "Editar";
+            text: root.icons-only ? "" : "Editar";
             tooltip: "Editar " + p.name;
             accessible-label: "Editar " + p.name;
             icon: Icons.edit;
@@ -122,7 +124,7 @@ component ProviderCard inherits Card {
             clicked => { ProvidersState.edit(p.name); }
         }
         if !p.confirm-remove: Btn {
-            text: "Remover";
+            text: root.icons-only ? "" : "Remover";
             tooltip: "Remover " + p.name;
             accessible-label: "Remover " + p.name;
             kind: "ghost";
@@ -174,11 +176,26 @@ component ProviderCard inherits Card {
         }
     }
 
-    if p.secret-name != "": HorizontalLayout {
+    // Estado ligado ao nome: se a linha for reaproveitada para outro provedor,
+    // o campo e a confirmação não passam junto.
+    property <string> key-open-for;
+    property <string> confirm-key-for;
+
+    if p.secret-name != "" && key-open-for != p.name: HorizontalLayout {
+        alignment: start;
+        Btn {
+            text: p.key-ok ? "Trocar chave" : "Definir chave";
+            accessible-label: self.text + " de " + p.name;
+            icon: Icons.key;
+            has-icon: true;
+            compact: true;
+            clicked => { root.key-open-for = p.name; }
+        }
+    }
+
+    if p.secret-name != "" && key-open-for == p.name: VerticalLayout {
         spacing: Theme.sp-2;
-        alignment: stretch;
         key := Field {
-            horizontal-stretch: 1;
             label: "Nova chave de " + p.name;
             placeholder: "cole a chave (vai direto ao chaveiro)";
             secret: true;
@@ -187,13 +204,33 @@ component ProviderCard inherits Card {
                 self.clear-input();
             }
         }
-        VerticalLayout {
+        HorizontalLayout {
+            spacing: Theme.sp-2;
             alignment: end;
+            Btn {
+                text: "Fechar";
+                accessible-label: "Fechar campo da chave de " + p.name;
+                kind: "ghost";
+                compact: true;
+                clicked => {
+                    key.clear-input();
+                    root.confirm-key-for = "";
+                    root.key-open-for = "";
+                }
+            }
+            if p.key-ok && root.confirm-key-for != p.name: Btn {
+                text: "Apagar chave";
+                tooltip: "Apagar chave de " + p.name;
+                accessible-label: "Apagar chave de " + p.name;
+                kind: "danger";
+                compact: true;
+                clicked => { root.confirm-key-for = p.name; }
+            }
             Btn {
                 text: "Salvar chave";
                 tooltip: "Salvar chave de " + p.name;
                 accessible-label: "Salvar chave de " + p.name;
-                icon: Icons.key;
+                icon: Icons.check;
                 has-icon: true;
                 kind: "primary";
                 compact: true;
@@ -203,16 +240,36 @@ component ProviderCard inherits Card {
                 }
             }
         }
-        VerticalLayout {
-            alignment: end;
-            Btn {
-                text: "Apagar chave";
-                tooltip: "Apagar chave de " + p.name;
-                accessible-label: "Apagar chave de " + p.name;
-                kind: "danger";
-                compact: true;
-                enabled: p.key-ok;
-                clicked => { ProvidersState.delete-key(p.secret-name); }
+        if root.confirm-key-for == p.name: Rectangle {
+            border-radius: Theme.radius-m;
+            background: Theme.danger.with-alpha(0.10);
+            border-width: 1px;
+            border-color: Theme.danger.with-alpha(0.3);
+            VerticalLayout {
+                padding: Theme.sp-3;
+                spacing: Theme.sp-2;
+                Body { text: "Apagar a chave de " + p.name + " do chaveiro? Não dá para desfazer."; }
+                HorizontalLayout {
+                    spacing: Theme.sp-2;
+                    alignment: end;
+                    Btn {
+                        text: "Cancelar";
+                        accessible-label: "Cancelar exclusão da chave de " + p.name;
+                        kind: "ghost";
+                        compact: true;
+                        clicked => { root.confirm-key-for = ""; }
+                    }
+                    Btn {
+                        text: "Apagar de vez";
+                        accessible-label: "Confirmar exclusão da chave de " + p.name;
+                        kind: "danger";
+                        compact: true;
+                        clicked => {
+                            root.confirm-key-for = "";
+                            ProvidersState.delete-key(p.secret-name);
+                        }
+                    }
+                }
             }
         }
     }
@@ -221,7 +278,7 @@ component ProviderCard inherits Card {
 component Editor inherits Card {
     accessible-role: AccessibleRole.groupbox;
     accessible-label: "Editor de provedor";
-    SectionTitle { text: ProvidersState.is-new ? "NOVO PROVEDOR" : "EDITAR " + ProvidersState.f-name; }
+    SectionTitle { text: ProvidersState.is-new ? "Novo provedor" : "Editar " + ProvidersState.f-name; }
     Field {
         label: "Nome";
         placeholder: "ex.: openai";
@@ -385,7 +442,6 @@ export component ProvidersScreen inherits Rectangle {
         padding: Theme.sp-4;
         spacing: Theme.sp-3;
         ScreenHeader {
-            title: "Provedores";
             subtitle: ProvidersState.config-path != ""
                 ? "Gravado pelo daemon em " + ProvidersState.config-path
                 : "Modelos e chaves usados pelo daemon.";
@@ -437,12 +493,15 @@ export component ProvidersScreen inherits Rectangle {
         ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
+                padding-right: Theme.sp-3;
                 spacing: Theme.sp-3;
+                // Um cartão só não deve esticar até a altura da janela.
+                alignment: start;
 
                 if ProvidersState.adding: Card {
                     accessible-role: AccessibleRole.groupbox;
                     accessible-label: "Presets de provedor";
-                    SectionTitle { text: "ADICIONAR A PARTIR DE UM PRESET"; }
+                    SectionTitle { text: "Adicionar a partir de um preset"; }
                     for pr in ProvidersState.presets: HorizontalLayout {
                         spacing: Theme.sp-2;
                         VerticalLayout {
@@ -483,7 +542,7 @@ export component ProvidersScreen inherits Rectangle {
                     hint: "Conecte ao daemon ou adicione um provedor a partir de um preset.";
                 }
 
-                for p in ProvidersState.items: ProviderCard { p: p; }
+                for p in ProvidersState.items: ProviderCard { p: p; icons-only: root.width < 440px; }
             }
         }
     }
