@@ -1398,7 +1398,7 @@ fn chat(socket: Option<PathBuf>, session: Option<String>, new: bool) -> Result<(
             }
             continue;
         }
-        if input == "/help" {
+        if input.split_whitespace().next() == Some("/help") {
             println!("\n{CHAT_HELP}");
             continue;
         }
