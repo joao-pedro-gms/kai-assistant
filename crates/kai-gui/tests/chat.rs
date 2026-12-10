@@ -314,7 +314,7 @@ fn composer_model_options_come_from_configured_providers() {
 }
 
 #[test]
-fn profile_is_sent_but_model_and_effort_are_not_invented() {
+fn composer_selections_are_sent_when_picked_and_absent_by_default() {
     let h = H::new();
     h.fake.respond_with(|c| {
         if c.method == "provider.list" {
@@ -325,23 +325,32 @@ fn profile_is_sent_but_model_and_effort_are_not_invented() {
     });
     h.connect();
     let st = chat(&h);
+    // Padrão: nenhum campo opcional no turno (comportamento de sempre).
+    st.set_draft("padrao".into());
+    press(&h.ui, "Enviar mensagem");
+    h.settle();
+    let params = h.fake.last("session.send").unwrap().params;
+    assert!(params.get("profile").is_none(), "{params}");
+    assert!(params.get("model").is_none(), "{params}");
+    assert!(params.get("reasoning_effort").is_none(), "{params}");
+    // Busy agora: sai do estado via evento de fim de run para poder reenviar.
+    h.event(
+        "s1",
+        "run.finished",
+        json!({"run_id": "r1", "status": "completed", "text": "ok"}),
+    );
+    // Escolhidos: profile, model "provedor/modelo" e reasoning_effort vão juntos.
     st.invoke_model_picked(1);
     st.invoke_effort_picked(2);
     st.invoke_profile_picked(1);
-    // A interface avisa que modelo/esforço ainda não são aceitos por turno.
-    assert!(
-        st.get_selection_note().contains("session.send"),
-        "{}",
-        st.get_selection_note()
-    );
     st.set_draft("oi".into());
     press(&h.ui, "Enviar mensagem");
     h.settle();
     let params = h.fake.last("session.send").unwrap().params;
     assert_eq!(params["profile"], "job");
-    assert!(params.get("model").is_none(), "{params}");
+    assert_eq!(params["model"], "openai/gpt-x");
+    assert_eq!(params["reasoning_effort"], "medium");
     assert!(params.get("effort").is_none(), "{params}");
-    assert!(params.get("reasoning_effort").is_none(), "{params}");
 }
 
 #[test]

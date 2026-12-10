@@ -58,12 +58,11 @@ export global ChatState {
 
     // Seletores do compositor. Modelo: opções montadas pelo host a partir de
     // provider.list (a primeira é o roteamento padrão). Esforço e perfil têm
-    // listas fixas; só o perfil é aceito hoje por session.send.
+    // listas fixas. Não-padrão vira campo opcional do turno no session.send.
     in property <[string]> model-options: ["Padrão (roteamento)"];
     in-out property <int> model-index: 0;
     in-out property <int> effort-index: 0;
     in-out property <int> profile-index: 0;
-    in property <string> selection-note;
     // Skills conhecidas (skills.list): escolher insere "@skill:<nome> " no rascunho.
     in property <[string]> skill-names: ["(nenhuma skill listada)"];
     in-out property <int> skill-index: 0;
@@ -391,7 +390,6 @@ export component ChatScreen inherits Rectangle {
                         }
                     }
                 }
-                if ChatState.selection-note != "": Caption { text: ChatState.selection-note; }
                 if !narrow: HorizontalLayout {
                     spacing: Theme.sp-2;
                     Choice {

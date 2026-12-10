@@ -47,12 +47,11 @@ pub struct Model {
     pub attachments: Vec<(String, String)>,
     /// Mensagens cujos widgets já foram respondidos.
     pub answered: HashSet<usize>,
-    /// Valores dos modelos escolhíveis (paralelo aos rótulos da tela).
-    /// Índice 0 = roteamento padrão (""), útil quando o daemon aceitar
-    /// modelo por turno; hoje `session.send` não tem esse campo.
+    /// Valores dos modelos escolhíveis (paralelo aos rótulos da tela), no
+    /// formato "provedor/modelo" que o `session.send` aceita. Índice 0 = "".
     pub model_values: Vec<String>,
-    /// Seleção do compositor guardada nesta janela. Só o perfil é enviado
-    /// (o daemon aceita `profile`); modelo/esforço não são inventados no fio.
+    /// Seleção do compositor; cada campo não-padrão vira parâmetro do turno
+    /// (`profile`, `model`, `reasoning_effort`). Índice 0 = ausente.
     pub picked_model: usize,
     pub picked_effort: usize,
     pub picked_profile: usize,
@@ -148,21 +147,18 @@ pub fn wire(ctx: &Rc<Ctx>) {
     st.on_model_picked(move |i| {
         with(&w, |c| {
             c.chat.borrow_mut().picked_model = i.max(0) as usize;
-            sync_selection_note(c);
         })
     });
     let w = ctx.weak();
     st.on_effort_picked(move |i| {
         with(&w, |c| {
             c.chat.borrow_mut().picked_effort = i.max(0) as usize;
-            sync_selection_note(c);
         })
     });
     let w = ctx.weak();
     st.on_profile_picked(move |i| {
         with(&w, |c| {
             c.chat.borrow_mut().picked_profile = i.max(0) as usize;
-            sync_selection_note(c);
         })
     });
     let w = ctx.weak();
@@ -191,12 +187,6 @@ pub fn wire(ctx: &Rc<Ctx>) {
         })
     });
 }
-
-/// Método de listagem de skills. Ainda não há constante em `kai-protocol`
-/// nem handler no daemon neste base (existe no binário mais novo, onde a CLI
-/// o usa); por isso a string literal e o erro degradam para um aviso na
-/// conversa em vez de quebrar o envio.
-const SKILLS_LIST: &str = "skills.list";
 
 /// Nomes (e descrições) de uma resposta de `skills.list`, em qualquer um dos
 /// formatos plausíveis: lista de objetos {name|id, description|task}, lista
@@ -274,21 +264,6 @@ fn show_skills(ctx: &Ctx, v: &Value, visible: bool) {
     }
 }
 
-/// Aviso visível quando modelo/esforço fogem do padrão: ficam só na
-/// interface, porque `session.send` hoje aceita apenas `profile`
-/// (ver `submit`). Não fingimos que o daemon recebeu a escolha.
-fn sync_selection_note(ctx: &Ctx) {
-    let m = ctx.chat.borrow();
-    let note = if m.picked_model > 0 || m.picked_effort > 0 {
-        "Modelo/esforço escolhidos ficam guardados nesta janela: o daemon ainda não aceita esses campos por turno (session.send só aceita o perfil)."
-    } else {
-        ""
-    };
-    ctx.ui()
-        .global::<ChatState>()
-        .set_selection_note(note.into());
-}
-
 /// Abre uma sessão pelo id (usado também pela tela de Sessões).
 pub fn open_session(ctx: &Ctx, id: &str) {
     ctx.call(
@@ -302,9 +277,8 @@ pub fn on_connected(ctx: &Ctx) {
     ctx.call("chat:sessions", methods::SESSION_LIST, json!({}));
     // Modelos configurados dos provedores, para o seletor do compositor.
     ctx.call("chat:providers", methods::PROVIDER_LIST, json!({}));
-    // Skills conhecidas, para o seletor "@skill:" (falha silenciosa: o
-    // daemon deste base ainda não expõe skills.list).
-    ctx.call("chat:skills_prefetch", SKILLS_LIST, json!({}));
+    // Skills conhecidas, para o seletor "@skill:" (falha silenciosa).
+    ctx.call("chat:skills_prefetch", methods::SKILLS_LIST, json!({}));
 }
 
 /// Recarrega a lista de sessões (após criar/renomear em outra tela).
@@ -322,7 +296,7 @@ pub fn send(ctx: &Ctx, text: &str) {
     // "/skills" é comando local da janela (como na CLI): lista as skills do
     // daemon na própria conversa, sem gastar um turno do modelo.
     if prompt.eq_ignore_ascii_case("/skills") {
-        ctx.call("chat:skills", SKILLS_LIST, json!({}));
+        ctx.call("chat:skills", methods::SKILLS_LIST, json!({}));
         ctx.ui().global::<ChatState>().set_draft("".into());
         return;
     }
@@ -354,13 +328,32 @@ fn submit(ctx: &Ctx, sid: &str, prompt: &str) {
     if !attachments.is_empty() {
         params["attachments"] = Value::Array(attachments);
     }
-    // O perfil é o único dos três seletores que o daemon aceita hoje
-    // (session.send lê "profile": job|mcp|interactive). Modelo e esforço
-    // continuam só guardados na janela (picked_model/picked_effort).
-    match ctx.chat.borrow().picked_profile {
-        1 => params["profile"] = json!("job"),
-        2 => params["profile"] = json!("mcp"),
-        _ => {}
+    // Os três seletores do compositor viram campos opcionais do turno
+    // (session.send os lê de forma aditiva): perfil, modelo
+    // "provedor/modelo" e esforço. Padrão (índice 0) = campo ausente.
+    {
+        let m = ctx.chat.borrow();
+        match m.picked_profile {
+            1 => params["profile"] = json!("job"),
+            2 => params["profile"] = json!("mcp"),
+            _ => {}
+        }
+        if m.picked_model > 0 {
+            if let Some(model) = m.model_values.get(m.picked_model) {
+                if !model.is_empty() {
+                    params["model"] = json!(model);
+                }
+            }
+        }
+        let effort = match m.picked_effort {
+            1 => "low",
+            2 => "medium",
+            3 => "high",
+            _ => "",
+        };
+        if !effort.is_empty() {
+            params["reasoning_effort"] = json!(effort);
+        }
     }
     {
         let mut m = ctx.chat.borrow_mut();
@@ -503,7 +496,13 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
                     } else {
                         format!("{name} · {model}")
                     });
-                    values.push(model.to_string());
+                    // Valor do turno: "provedor/modelo" (o daemon separa no
+                    // primeiro '/'; o modelo pode conter '/' também).
+                    values.push(if name.is_empty() {
+                        model.to_string()
+                    } else {
+                        format!("{name}/{model}")
+                    });
                 }
             }
             let mut m = ctx.chat.borrow_mut();
@@ -516,12 +515,11 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
             let st = ui.global::<ChatState>();
             st.set_model_options(strings(labels));
             st.set_model_index(ctx.chat.borrow().picked_model as i32);
-            sync_selection_note(ctx);
         }
         ("skills", Ok(v)) => show_skills(ctx, &v, true),
         ("skills_prefetch", Ok(v)) => show_skills(ctx, &v, false),
         ("skills", Err(e)) => {
-            // Daemon sem o método (este base): aviso visível, sem turno gasto.
+            // Falha ao listar: aviso visível na conversa, sem turno gasto.
             ctx.chat.borrow_mut().msgs.push(ChatMsg::new(
                 "notice",
                 format!("Não foi possível listar as skills: {e}"),
