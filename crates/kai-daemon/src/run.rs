@@ -316,6 +316,9 @@ impl RunHost {
             .collect();
         let mut child_cfg = self.live.agent_cfg.clone();
         child_cfg.max_steps = max_steps;
+        // O teto da delegação prevalece sobre o modo dinâmico: o filho
+        // nunca estende além dos `max_steps` pedidos pelo pai.
+        child_cfg.hard_max_steps = child_cfg.hard_max_steps.min(max_steps);
         let input = TurnInput {
             system: self.app.system_prompt(Profile::Job),
             history: Vec::new(),
@@ -368,7 +371,7 @@ impl RunHost {
         }
         self.event(
             "agent.spawn_finished",
-            json!({"run_id": self.run_id, "child_session": child_sid, "child_run": child_run_id, "steps": outcome.steps, "status": if outcome.error.is_some() { "failed" } else { "completed" }}),
+            json!({"run_id": self.run_id, "child_session": child_sid, "child_run": child_run_id, "steps": outcome.steps, "status": if outcome.cancelled { "cancelled" } else if outcome.error.is_some() { "failed" } else { "completed" }}),
         );
 
         let text: String = outcome.text.chars().take(4000).collect();
@@ -530,7 +533,7 @@ impl TurnHost for RunHost {
             } => {
                 let mut clipped = output;
                 if clipped.len() > 8000 {
-                    clipped.truncate(8000);
+                    truncate_to_boundary(&mut clipped, 8000);
                     clipped.push_str("\n[... truncado ...]");
                 }
                 self.event(
@@ -560,6 +563,25 @@ impl TurnHost for RunHost {
             }
             AgentEvent::Notice(msg) => {
                 self.event("notice", json!({"run_id": self.run_id, "message": msg}));
+            }
+            AgentEvent::LimitsExtended {
+                reason,
+                step,
+                spent,
+                steps_limit,
+                budget_limit,
+            } => {
+                self.event(
+                    "limits.extended",
+                    json!({
+                        "run_id": self.run_id,
+                        "reason": reason,
+                        "step": step,
+                        "spent": spent,
+                        "steps_limit": steps_limit,
+                        "budget_limit": budget_limit,
+                    }),
+                );
             }
             AgentEvent::Usage { input, output } => {
                 self.event(
@@ -822,7 +844,7 @@ impl TurnHost for RunHost {
         if let Some(id) = self.current_action.take() {
             let mut clipped = out.content.clone();
             if clipped.len() > 4000 {
-                clipped.truncate(4000);
+                truncate_to_boundary(&mut clipped, 4000);
             }
             let mut st = self.app.store.lock().unwrap();
             let _ = st.finish_action(&id, if out.is_error { "error" } else { "ok" }, &clipped);
@@ -881,4 +903,33 @@ pub fn decide(app: &App, approval_id: &str, decision: &str, scope: &str, by: &st
 /// Resolve a `Decision` for display (unused by the loop, useful for the TUI).
 pub fn explain(decision: &Decision) -> String {
     format!("{:?}: {}", decision.verdict, decision.reason)
+}
+
+/// Trunca em `max` bytes sem partir um caractere UTF-8 (`String::truncate`
+/// entraria em pânico se `max` caísse no meio de um caractere).
+fn truncate_to_boundary(s: &mut String, max: usize) {
+    if s.len() <= max {
+        return;
+    }
+    let mut end = max;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::truncate_to_boundary;
+
+    #[test]
+    fn truncate_respects_utf8_boundary() {
+        // 'ç' ocupa 2 bytes: 8000 ímpar cairia no meio do caractere.
+        let mut s = "a".repeat(7999) + "ççç";
+        truncate_to_boundary(&mut s, 8000);
+        assert_eq!(s.len(), 7999);
+        let mut short = "abc".to_string();
+        truncate_to_boundary(&mut short, 8000);
+        assert_eq!(short, "abc");
+    }
 }
