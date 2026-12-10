@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 //! kAI daemon library surface, exposed so integration tests can run the real
 //! server against a temporary socket and database.
 
