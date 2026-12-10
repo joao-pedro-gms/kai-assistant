@@ -220,6 +220,14 @@ pub mod methods {
     pub const SECRET_STATUS: &str = "secret.status";
     pub const DAEMON_RELOAD: &str = "daemon.reload";
     pub const AUDIT_LIST: &str = "audit.list";
+    // ---- projetos por pasta (ADR-0017) ----
+    pub const PROJECT_LIST: &str = "project.list";
+    pub const PROJECT_ADD: &str = "project.add";
+    pub const PROJECT_USE: &str = "project.use";
+    pub const PROJECT_SHOW: &str = "project.show";
+    pub const PROJECT_REMOVE: &str = "project.remove";
+    /// Índice de skills (nome/tarefa/descrição truncada), sem corpos.
+    pub const SKILLS_LIST: &str = "skills.list";
 
     /// Every method the daemon answers, for parity checks in clients and tests.
     pub const ALL: &[&str] = &[
@@ -272,6 +280,12 @@ pub mod methods {
         SECRET_STATUS,
         DAEMON_RELOAD,
         AUDIT_LIST,
+        PROJECT_LIST,
+        PROJECT_ADD,
+        PROJECT_USE,
+        PROJECT_SHOW,
+        PROJECT_REMOVE,
+        SKILLS_LIST,
     ];
 }
 

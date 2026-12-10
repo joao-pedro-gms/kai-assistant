@@ -5,19 +5,18 @@ import { Theme } from "../theme.slint";
 import { Icons } from "../icons.slint";
 import { LineEdit, TextEdit, Switch, ComboBox } from "std-widgets.slint";
 
-// Superfície de vidro. `blur` só nas superfícies de topo (orçamento de blur:
-// barra lateral, cabeçalho, compositor e diálogos — no máximo 4 por tela).
+// Superfície de vidro: só navegação, compositor e camadas sobrepostas.
 export component Glass inherits Rectangle {
     in property <bool> blur: false;
     in property <bool> strong: false;
     in property <length> radius: Theme.radius-l;
     border-radius: radius;
-    background: strong ? Theme.glass-strong : Theme.glass;
+    background: strong ? Theme.glass-strong : Theme.glass-nav;
     backdrop-blur: blur ? Theme.blur : 0px;
     border-width: 1px;
     border-color: Theme.glass-edge-2;
-    drop-shadow-blur: blur ? 32px : 14px;
-    drop-shadow-offset-y: blur ? 12px : 4px;
+    drop-shadow-blur: strong ? 24px : 0px;
+    drop-shadow-offset-y: strong ? 8px : 0px;
     drop-shadow-color: Theme.glass-shadow;
     inner-shadow-color: Theme.glass-edge;
     inner-shadow-blur: 1.5px;
@@ -25,7 +24,8 @@ export component Glass inherits Rectangle {
     animate background { duration: Theme.normal; }
 }
 
-// Botão principal da interface. `kind`: primary | secondary | ghost | danger.
+// Botão principal da interface. `kind`: primary | secondary | ghost | danger |
+// selected (opção escolhida num grupo; não parece a ação principal).
 export component Btn inherits Rectangle {
     in property <string> text;
     in property <image> icon;
@@ -40,8 +40,8 @@ export component Btn inherits Rectangle {
         : kind == "primary" ? Theme.on-accent
         : kind == "danger" ? Theme.danger
         : Theme.text;
-    property <brush> base: kind == "primary"
-        ? @linear-gradient(135deg, Theme.accent 0%, Theme.accent-2 100%)
+    property <brush> base: kind == "primary" ? Theme.accent
+        : kind == "selected" ? Theme.accent.with-alpha(0.16)
         : kind == "danger" ? Theme.danger.with-alpha(0.12)
         : kind == "ghost" ? transparent
         : Theme.glass-hover;
@@ -54,16 +54,15 @@ export component Btn inherits Rectangle {
     forward-focus: focus;
 
     min-height: compact ? 30px : 38px;
-    min-width: compact ? 30px : 38px;
+    // Nunca encolhe abaixo do próprio conteúdo (o texto vazava do botão).
+    min-width: max(compact ? 30px : 38px, content.preferred-width);
     horizontal-stretch: 0;
     border-radius: compact ? Theme.radius-s : Theme.radius-m;
     background: base;
     opacity: enabled ? 1.0 : 0.55;
-    border-width: kind == "secondary" || kind == "ghost" ? 1px : 0px;
-    border-color: kind == "ghost" ? transparent : Theme.glass-edge-2;
-    drop-shadow-blur: kind == "primary" && enabled ? 16px : 0px;
-    drop-shadow-offset-y: 4px;
-    drop-shadow-color: Theme.accent.with-alpha(0.35);
+    border-width: kind == "primary" || kind == "danger" ? 0px : 1px;
+    border-color: kind == "ghost" ? transparent
+        : kind == "selected" ? Theme.accent : Theme.glass-edge-2;
     transform-scale: 1.0;
 
     focus := FocusScope {
@@ -81,7 +80,7 @@ export component Btn inherits Rectangle {
         animate background { duration: Theme.fast; }
     }
 
-    HorizontalLayout {
+    content := HorizontalLayout {
         padding-left: compact ? 8px : (text == "" ? 9px : 14px);
         padding-right: compact ? 8px : (text == "" ? 9px : 16px);
         spacing: 8px;
@@ -97,7 +96,7 @@ export component Btn inherits Rectangle {
             text: root.text;
             color: fg;
             font-size: compact ? Theme.fs-caption + 1px : Theme.fs-body;
-            font-weight: kind == "primary" ? 650 : 550;
+            font-weight: kind == "primary" || kind == "selected" ? 600 : 500;
             vertical-alignment: center;
         }
     }
@@ -131,10 +130,8 @@ export component Badge inherits Rectangle {
     accessible-role: AccessibleRole.text;
     accessible-label: text;
     height: 22px;
-    border-radius: 11px;
-    background: tone.with-alpha(0.16);
-    border-width: 1px;
-    border-color: tone.with-alpha(0.28);
+    border-radius: 6px;
+    background: tone.with-alpha(0.12);
     HorizontalLayout {
         padding-left: 9px;
         padding-right: 9px;
@@ -155,8 +152,6 @@ export component Dot inherits Rectangle {
     height: 9px;
     border-radius: 4.5px;
     background: tone;
-    drop-shadow-blur: 8px;
-    drop-shadow-color: tone.with-alpha(0.7);
     property <float> phase: pulse && !Theme.reduce-motion ? Math.sin(animation-tick() / 1ms * 0.36deg) : 0;
     opacity: 0.75 + 0.25 * phase;
 }
@@ -164,7 +159,7 @@ export component Dot inherits Rectangle {
 export component Title inherits Text {
     color: Theme.text;
     font-size: Theme.fs-headline;
-    font-weight: 700;
+    font-weight: 600;
     accessible-role: AccessibleRole.text;
     wrap: word-wrap;
 }
@@ -194,31 +189,33 @@ export component Mono inherits Text {
     wrap: word-wrap;
 }
 
-// Cabeçalho de tela: título, subtítulo e ações à direita (via @children).
+// Cabeçalho de tela: descrição e ações à direita (via @children). O nome da
+// tela já está na barra superior.
 export component ScreenHeader inherits HorizontalLayout {
-    in property <string> title;
     in property <string> subtitle;
     spacing: Theme.sp-3;
     alignment: stretch;
     VerticalLayout {
         horizontal-stretch: 1;
-        spacing: 2px;
-        Title { text: root.title; }
+        alignment: center;
         if subtitle != "": Subtitle { text: root.subtitle; }
     }
-    @children
+    HorizontalLayout {
+        horizontal-stretch: 0;
+        spacing: Theme.sp-2;
+        alignment: end;
+        cross-axis-alignment: start;
+        @children
+    }
 }
 
-// Cartão de conteúdo dentro de uma tela (sem blur; o vidro de fundo já tem).
+// Cartão de conteúdo dentro de uma tela: superfície plana.
 export component Card inherits Rectangle {
     in property <length> pad: Theme.sp-4;
     border-radius: Theme.radius-l;
     background: Theme.glass;
     border-width: 1px;
     border-color: Theme.glass-edge-2;
-    inner-shadow-color: Theme.glass-edge;
-    inner-shadow-blur: 1px;
-    inner-shadow-offset-y: 1px;
     VerticalLayout {
         padding: root.pad;
         spacing: Theme.sp-3;
@@ -228,9 +225,8 @@ export component Card inherits Rectangle {
 
 export component SectionTitle inherits Text {
     color: Theme.text-2;
-    font-size: Theme.fs-caption + 0.5px;
-    font-weight: 700;
-    letter-spacing: 0.6px;
+    font-size: Theme.fs-body - 1px;
+    font-weight: 600;
     accessible-role: AccessibleRole.text;
 }
 
@@ -328,12 +324,14 @@ export component EmptyState inherits VerticalLayout {
     alignment: center;
     spacing: Theme.sp-2;
     padding: Theme.sp-6;
-    Image {
-        source: root.icon;
-        colorize: Theme.text-3;
-        width: 40px;
-        height: 40px;
-        x: (parent.width - self.width) / 2;
+    Rectangle {
+        height: 32px;
+        Image {
+            source: root.icon;
+            colorize: Theme.text-3;
+            width: 32px;
+            height: 32px;
+        }
     }
     Text {
         text: root.title;

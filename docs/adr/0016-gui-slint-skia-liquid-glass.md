@@ -53,3 +53,20 @@ Consequences: o build baixa binários pré-compilados do Skia (rede no build; bi
 `ratatui` subiu para 0.30 por conflito de `unicode-width` com o compilador do Slint; gravar
 config pela GUI reescreve o YAML via serde e perde comentários (o original fica em `.bak`);
 `kai-motion` fica restrito à TUI; sem `pw-play`/`paplay`/`aplay` a GUI fica muda sem erro.
+
+## Emenda (2026-12-09): vidro contido
+
+Uma crítica de design das telas renderizadas mostrou que o vidro em toda superfície, sobre um
+fundo de formas coloridas, derrubava o contraste (abaixo de WCAG 1.4.3) e disputava atenção com
+o conteúdo, em especial com as Aprovações.
+
+Decisão:
+- Translúcido e desfocado só na **navegação, no compositor e nas camadas sobrepostas**; cartões
+  e página são planos e opacos. O fundo animado saiu.
+- Paleta grafite neutra com **um único destaque**; texto e cores de estado atingem 4,5:1 nos
+  dois temas (coberto por `tests/design.rs`).
+- Opção escolhida num grupo usa o botão `selected`, distinto da ação principal.
+- Sem botão "Negar sempre": o daemon só lembra regras de permissão, então o botão prometia o que
+  não fazia. Negação permanente se faz por regra em Configurações.
+
+Isto substitui o item G3 e a seção 5.1 da spec no que diz respeito a fundo e cartões.

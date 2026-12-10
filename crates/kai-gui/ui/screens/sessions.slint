@@ -135,7 +135,7 @@ component SessionList inherits VerticalLayout {
                         HorizontalLayout {
                             spacing: Theme.sp-2;
                             Body { text: s.title; font-weight: 600; wrap: no-wrap; overflow: elide; horizontal-stretch: 1; }
-                            if s.profile != "interactive": Badge { text: s.profile; tone: Theme.accent-2; }
+                            if s.profile != "interactive": Badge { text: s.profile; tone: Theme.text-2; }
                         }
                         Caption { text: s.meta; }
                         Caption { text: s.cwd; font-family: Theme.mono; wrap: no-wrap; overflow: elide; }
@@ -177,7 +177,7 @@ component SessionDetails inherits ScrollView {
                     text: SessionsState.detail-loading && SessionsState.detail-title == "" ? "Carregando…" : SessionsState.detail-title;
                     color: Theme.text;
                     font-size: Theme.fs-title;
-                    font-weight: 700;
+                    font-weight: 600;
                     wrap: word-wrap;
                     horizontal-stretch: 1;
                     vertical-alignment: center;
@@ -228,7 +228,7 @@ component SessionDetails inherits ScrollView {
 
         Card {
             HorizontalLayout {
-                SectionTitle { text: "APROVAÇÕES PENDENTES (" + SessionsState.approvals.length + ")"; horizontal-stretch: 1; vertical-alignment: center; }
+                SectionTitle { text: "Aprovações pendentes (" + SessionsState.approvals.length + ")"; horizontal-stretch: 1; vertical-alignment: center; }
                 if SessionsState.approvals.length > 0: Btn {
                     text: "Ver aprovações pendentes";
                     icon: Icons.shield;
@@ -247,7 +247,7 @@ component SessionDetails inherits ScrollView {
         }
 
         Card {
-            SectionTitle { text: "AÇÕES RECENTES (" + SessionsState.actions.length + ")"; }
+            SectionTitle { text: "Ações recentes (" + SessionsState.actions.length + ")"; }
             if SessionsState.actions.length == 0: Caption { text: "Nenhuma ação registrada."; }
             for a in SessionsState.actions: VerticalLayout {
                 spacing: 2px;
@@ -261,7 +261,7 @@ component SessionDetails inherits ScrollView {
         }
 
         Card {
-            SectionTitle { text: "TURNOS (" + SessionsState.turns.length + ")"; }
+            SectionTitle { text: "Turnos (" + SessionsState.turns.length + ")"; }
             if SessionsState.turns.length == 0: Caption { text: "Esta sessão ainda não tem mensagens."; }
             for t in SessionsState.turns: VerticalLayout {
                 spacing: 2px;
@@ -280,7 +280,6 @@ export component SessionsScreen inherits Rectangle {
         padding: Theme.sp-4;
         spacing: Theme.sp-3;
         ScreenHeader {
-            title: "Sessões";
             subtitle: "Conversas guardadas pelo daemon. Abra, renomeie ou crie uma nova.";
             Btn {
                 text: "Atualizar";

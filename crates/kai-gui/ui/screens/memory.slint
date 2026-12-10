@@ -35,7 +35,6 @@ export component MemoryScreen inherits Rectangle {
         padding: Theme.sp-4;
         spacing: Theme.sp-3;
         ScreenHeader {
-            title: "Memória";
             subtitle: "Notas em Markdown que o kAI consulta. Para adicionar ou remover, edite os arquivos e reindexe.";
             Btn {
                 text: "Reindexar memória";
@@ -106,7 +105,7 @@ export component MemoryScreen inherits Rectangle {
                     HorizontalLayout {
                         spacing: Theme.sp-2;
                         Mono { text: h.origin; color: Theme.text-2; horizontal-stretch: 1; vertical-alignment: center; }
-                        Badge { text: h.via; tone: Theme.accent-2; }
+                        Badge { text: h.via; tone: Theme.text-2; }
                         IconBtn {
                             icon: Icons.attach;
                             label: "Abrir arquivo do resultado " + (i + 1);

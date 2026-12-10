@@ -13,9 +13,9 @@ export global Theme {
 
     // ---- raios ----
     out property <length> radius-s: 8px;
-    out property <length> radius-m: 14px;
-    out property <length> radius-l: 22px;
-    out property <length> radius-xl: 30px;
+    out property <length> radius-m: 10px;
+    out property <length> radius-l: 12px;
+    out property <length> radius-xl: 16px;
 
     // ---- espaçamentos ----
     out property <length> sp-1: 4px;
@@ -34,34 +34,32 @@ export global Theme {
     out property <string> font: "Inter";
     out property <string> mono: "JetBrains Mono";
 
-    // ---- cores base ----
-    out property <color> accent: dark ? #7aa7ff : #2f6bff;
-    out property <color> accent-2: dark ? #b78cff : #8a4dff;
-    out property <color> on-accent: #ffffff;
-    out property <color> success: dark ? #5fd39a : #1f9d61;
-    out property <color> warning: dark ? #ffc46b : #c27a00;
-    out property <color> danger: dark ? #ff7a85 : #d43546;
+    // ---- cores base (grafite neutro + um único destaque; AA nos dois temas) ----
+    out property <color> accent: dark ? #7aa7ff : #2559d6;
+    out property <color> on-accent: dark ? #0b1530 : #ffffff;
+    out property <color> success: dark ? #5fd39a : #12704a;
+    out property <color> warning: dark ? #ffc46b : #825200;
+    out property <color> danger: dark ? #ff7a85 : #b42334;
 
-    out property <color> text: dark ? #f3f5fb : #12151f;
-    out property <color> text-2: dark ? #f3f5fbb3 : #12151fa8;
-    out property <color> text-3: dark ? #f3f5fb73 : #12151f70;
+    out property <color> text: dark ? #eceef2 : #16181d;
+    out property <color> text-2: dark ? #eceef2c4 : #16181dcc;
+    out property <color> text-3: dark ? #eceef299 : #16181dad;
 
-    // ---- vidro ----
-    out property <color> glass: dark ? #1b1f2d8c : #ffffff9c;
-    out property <color> glass-strong: dark ? #20253acc : #ffffffd6;
-    out property <color> glass-hover: dark ? #ffffff14 : #0000000d;
-    out property <color> glass-press: dark ? #ffffff22 : #00000018;
-    out property <color> glass-edge: dark ? #ffffff2e : #ffffffcc;
-    out property <color> glass-edge-2: dark ? #ffffff0d : #00000012;
-    out property <color> glass-shadow: dark ? #00000080 : #2a3a6a30;
-    out property <color> separator: dark ? #ffffff17 : #0000001a;
-    out property <color> field: dark ? #0000003d : #ffffff99;
+    // ---- superfícies ----
+    // `glass` é o cartão (plano). Translúcido e desfocado só na navegação, no
+    // compositor e em camadas sobrepostas (ADR-0016, emenda).
+    out property <color> glass: dark ? #1b1d21 : #ffffff;
+    out property <color> glass-nav: dark ? #1d2024cc : #ffffffcc;
+    out property <color> glass-strong: dark ? #222529f2 : #fffffff2;
+    out property <color> glass-hover: dark ? #ffffff0f : #0000000a;
+    out property <color> glass-press: dark ? #ffffff1c : #00000016;
+    out property <color> glass-edge: dark ? #ffffff17 : #ffffffcc;
+    out property <color> glass-edge-2: dark ? #ffffff14 : #00000017;
+    out property <color> glass-shadow: dark ? #00000066 : #0000001f;
+    out property <color> separator: dark ? #ffffff14 : #00000017;
+    out property <color> field: dark ? #00000030 : #ffffffcc;
     out property <length> blur: 18px;
 
-    // ---- fundo (o blur precisa de algo colorido por trás) ----
-    out property <color> bg-1: dark ? #0b0e18 : #eef2fb;
-    out property <color> bg-2: dark ? #10162b : #f7f2ff;
-    out property <color> blob-1: dark ? #3b5bff66 : #7aa2ff70;
-    out property <color> blob-2: dark ? #b04dff4d : #d49bff66;
-    out property <color> blob-3: dark ? #00c2a83d : #6fe3cf5c;
+    // ---- fundo ----
+    out property <color> bg-1: dark ? #131417 : #f3f4f6;
 }

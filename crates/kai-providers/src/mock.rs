@@ -167,6 +167,28 @@ impl Provider for MockProvider {
                 stop: StopReason::ToolCalls,
             });
         }
+        if let Some(task) = trimmed.strip_prefix("SPAWN:") {
+            let args = json!({"task": task.trim(), "max_steps": 3});
+            return Ok(Completion {
+                blocks: vec![Block::tool_call("agent.spawn", "mock_call_spawn", args)],
+                usage: Usage {
+                    input: estimate_request(req),
+                    output: 8,
+                },
+                stop: StopReason::ToolCalls,
+            });
+        }
+        if let Some(name) = trimmed.strip_prefix("SKILLLOAD:") {
+            let args = json!({"name": name.trim()});
+            return Ok(Completion {
+                blocks: vec![Block::tool_call("skills.load", "mock_call_skill", args)],
+                usage: Usage {
+                    input: estimate_request(req),
+                    output: 8,
+                },
+                stop: StopReason::ToolCalls,
+            });
+        }
         if let Some(rest) = trimmed.strip_prefix("WRITE:") {
             let (path, content) = rest.split_once("::").unwrap_or((rest, ""));
             let args = json!({"path": path.trim(), "content": content});

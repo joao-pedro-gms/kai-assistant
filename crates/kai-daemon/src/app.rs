@@ -363,26 +363,17 @@ impl App {
         }
         let skills = self.skills.lock().unwrap().clone();
         if !skills.is_empty() {
-            out.push_str("\n## Skills disponíveis\n");
-            let mut budget = 4000usize;
+            // Índice apenas (ADR-0017): o corpo completo entra sob demanda
+            // via `skills.load`, `@skill:<nome>` ou `/skill <nome>`.
+            out.push_str("\n## Skills disponíveis (índice)\n");
             for s in &skills {
-                let block = format!(
-                    "- {} (tarefa: {}): {}\n{}\n",
-                    s.name,
-                    if s.task_type.is_empty() {
-                        "geral"
-                    } else {
-                        &s.task_type
-                    },
-                    s.description,
-                    s.instructions
-                );
-                if block.len() > budget {
-                    break;
-                }
-                budget -= block.len();
-                out.push_str(&block);
+                out.push_str(&crate::compose::skill_index_line(s));
+                out.push('\n');
             }
+            out.push_str(
+                "Corpos de skills não estão acima: carregue com skills.load {\"name\": \"<nome>\"} \
+                 quando uma tarefa casar com o índice. Não invente instruções de skill não carregada.\n",
+            );
         }
         if self.ponytail.is_active() || self.headroom_mode != HeadroomMode::Off {
             out.push('\n');
