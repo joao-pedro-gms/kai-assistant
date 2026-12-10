@@ -129,10 +129,30 @@ pub mod paths {
         if let Some(v) = std::env::var_os("KAI_CONFIG_DIR") {
             return PathBuf::from(v);
         }
+        xdg_config_home().join("kai")
+    }
+
+    /// Base XDG config directory (`$XDG_CONFIG_HOME` or `~/.config`).
+    pub fn xdg_config_home() -> PathBuf {
         std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home().join(".config"))
-            .join("kai")
+    }
+
+    /// Global Agent Skills directory (Claude Code, Codex, skills.sh and
+    /// OpenCode's `~/.agents/skills` convention).
+    pub fn agents_skills_dir() -> PathBuf {
+        home().join(".agents").join("skills")
+    }
+
+    /// OpenCode's global Agent Skills directory.
+    pub fn opencode_skills_dir() -> PathBuf {
+        xdg_config_home().join("opencode").join("skills")
+    }
+
+    /// Claude Code's global Agent Skills directory.
+    pub fn claude_skills_dir() -> PathBuf {
+        home().join(".claude").join("skills")
     }
 
     pub fn data_dir() -> PathBuf {

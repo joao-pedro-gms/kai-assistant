@@ -1,7 +1,7 @@
 use crate::config::{mcp_configs, Config, HeadroomMode};
 use anyhow::{Context, Result};
 use kai_core::{AgentConfig, Profile, ToolSpec};
-use kai_memory::{chunk_markdown, load_skills, markdown_files, Skill};
+use kai_memory::{chunk_markdown, load_skills_from, markdown_files, Skill};
 use kai_policy::PolicyContext;
 use kai_protocol::{EventEnvelope, Frame};
 use kai_providers::{
@@ -365,12 +365,16 @@ impl App {
             out.push('\n');
         }
         let skills = self.skills.lock().unwrap().clone();
-        if !skills.is_empty() {
+        // Skills marcadas com `disable-model-invocation` (Claude Code) ficam
+        // fora do índice automático: o modelo não as descobre sozinho, mas
+        // `@skill:<nome>`/`/skill <nome>`/`skills.load` continuam valendo.
+        let indexed: Vec<&Skill> = skills.iter().filter(|s| s.auto_indexed()).collect();
+        if !indexed.is_empty() {
             // Índice apenas (ADR-0017): o corpo completo entra sob demanda
             // via `skills.load`, `@skill:<nome>` ou `/skill <nome>`.
             out.push_str("\n## Skills disponíveis (índice)\n");
             let mut budget = 4000usize;
-            for s in &skills {
+            for s in indexed {
                 let line = crate::compose::skill_index_line(s);
                 if line.len() + 1 > budget {
                     break;
@@ -458,7 +462,7 @@ impl App {
                 chunks.extend(chunk_markdown(&path, &text, 1200));
             }
         }
-        let skills = load_skills(&self.cfg().skills_dir());
+        let skills = load_skills_from(&self.cfg().skills_dirs());
         let mut indexed: Vec<(i64, String)> = Vec::new();
         {
             let mut st = self.store.lock().unwrap();
@@ -515,7 +519,9 @@ impl App {
         for dir in self.cfg().memory_dirs() {
             push_files(&dir);
         }
-        push_files(&self.cfg().skills_dir());
+        for dir in self.cfg().skills_dirs() {
+            push_files(&dir);
+        }
         parts.join("\n")
     }
 

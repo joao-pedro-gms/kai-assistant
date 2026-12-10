@@ -412,12 +412,36 @@ impl Config {
         }
     }
 
+    /// Single skills directory where installers write (`kai tokens
+    /// ponytail-install`). Discovery uses [`Config::skills_dirs`].
     pub fn skills_dir(&self) -> PathBuf {
         self.memory
             .skills_dir
             .as_ref()
             .map(|d| expand_home(d.as_str()))
             .unwrap_or_else(kai_client::paths::skills_dir)
+    }
+
+    /// Every root scanned for declarative skills, highest precedence first:
+    ///
+    /// 1. `<workspace>/.claude/skills` (project, Claude layout)
+    /// 2. `<workspace>/.agents/skills` (project, Agent Skills layout)
+    /// 3. `memory.skills_dir` (or `~/.config/kai/skills` when unset)
+    /// 4. `~/.agents/skills`
+    /// 5. `~/.config/opencode/skills`
+    /// 6. `~/.claude/skills`
+    ///
+    /// On a name collision the first root wins. Roots are deduplicated by
+    /// canonical path, so a project root that is also `~/.claude/skills`
+    /// (workspace == `~`) is scanned once. Missing roots are kept: the loader
+    /// ignores them, and the watcher notices when they appear later.
+    pub fn skills_dirs(&self) -> Vec<PathBuf> {
+        let defaults = [
+            kai_client::paths::agents_skills_dir(),
+            kai_client::paths::opencode_skills_dir(),
+            kai_client::paths::claude_skills_dir(),
+        ];
+        compose_skill_roots(&self.workspace_path(), &self.skills_dir(), &defaults)
     }
 
     /// Fall back to "first provider" when routing is not configured, so a
@@ -495,6 +519,25 @@ impl HeadroomMode {
     }
 }
 
+/// Build the ordered, deduplicated skill roots. Kept free of environment and
+/// filesystem reads beyond `canonicalize`, so it is unit-testable.
+fn compose_skill_roots(workspace: &Path, configured: &Path, defaults: &[PathBuf]) -> Vec<PathBuf> {
+    let mut roots = Vec::with_capacity(3 + defaults.len());
+    roots.push(workspace.join(".claude").join("skills"));
+    roots.push(workspace.join(".agents").join("skills"));
+    roots.push(configured.to_path_buf());
+    roots.extend(defaults.iter().cloned());
+
+    let mut seen = std::collections::HashSet::new();
+    roots.retain(|p| {
+        // Canonicalize when possible; for a missing root fall back to the
+        // lexical path so it still appears (and is loaded as empty).
+        let key = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+        seen.insert(key)
+    });
+    roots
+}
+
 pub fn expand_home(raw: &str) -> PathBuf {
     if raw == "~" {
         return kai_client::paths::home();
@@ -515,4 +558,71 @@ pub fn mcp_configs(cfg: &Config) -> Vec<kai_mcp::McpServerConfig> {
             env: m.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod skill_roots_tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("kai-skills-roots-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn skill_roots_follow_precedence_and_dedup_canonically() {
+        let base = temp_dir("order");
+        let ws = base.join("projeto");
+        let cfg = base.join("configurado");
+        let d1 = base.join("agents");
+        let d2 = base.join("opencode");
+        let d3 = base.join("claude");
+        for p in [&ws, &cfg, &d1, &d2, &d3] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+
+        let roots = compose_skill_roots(
+            &ws,
+            &cfg,
+            &[d1.clone(), d1.join("."), d2.clone(), d3.clone()],
+        );
+
+        // ws/.claude, ws/.agents, config, then defaults; d1/./ collapses to d1.
+        assert_eq!(
+            roots,
+            vec![
+                ws.join(".claude/skills"),
+                ws.join(".agents/skills"),
+                cfg.clone(),
+                d1.clone(),
+                d2.clone(),
+                d3.clone(),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn configured_root_duplicating_project_root_is_kept_once() {
+        let base = temp_dir("dup");
+        let ws = base.join("projeto");
+        std::fs::create_dir_all(&ws).unwrap();
+        let project = ws.join(".claude/skills");
+        std::fs::create_dir_all(&project).unwrap();
+
+        let roots = compose_skill_roots(&ws, &project, &[]);
+        assert_eq!(roots.iter().filter(|p| **p == project).count(), 1);
+        assert_eq!(roots[0], project);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn missing_roots_are_kept_for_late_creation() {
+        let ws = PathBuf::from("/nao/existe/kai-teste");
+        let roots = compose_skill_roots(&ws, Path::new("/tambem/nao/existe"), &[]);
+        assert_eq!(roots.len(), 3);
+    }
 }

@@ -210,6 +210,12 @@ memory:
   dirs:
     - ~/.local/share/kai/memory
     - ~/projetos/meu-repo/docs
+  # Diretório principal (onde `kai tokens ponytail-install` grava). A descoberta
+  # também varre, nesta ordem de precedência: <workspace>/.claude/skills,
+  # <workspace>/.agents/skills, este diretório, ~/.agents/skills,
+  # ~/.config/opencode/skills e ~/.claude/skills. Em colisão de nome, a
+  # primeira raiz vence. Skills com `disable-model-invocation: true` ficam
+  # fora do índice automático, mas seguem acessíveis via @skill:/skill.
   skills_dir: ~/.config/kai/skills
   watch_secs: 10
   # Busca híbrida: FTS5 + embeddings (+ rerank opcional). Sem isto, só FTS5.
