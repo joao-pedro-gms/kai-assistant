@@ -66,6 +66,9 @@ fn agent_config(cfg: &Config) -> AgentConfig {
         budget_tokens: cfg.limits.budget_tokens,
         max_repeats: cfg.limits.max_repeats,
         keep_after_compaction: cfg.limits.keep_after_compaction,
+        dynamic_limits: cfg.limits.dynamic_limits,
+        hard_max_steps: cfg.limits.hard_max_steps,
+        hard_budget_tokens: cfg.limits.hard_budget_tokens,
     }
 }
 

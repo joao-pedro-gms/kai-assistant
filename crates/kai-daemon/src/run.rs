@@ -338,6 +338,9 @@ impl RunHost {
             .collect();
         let mut child_cfg = self.live.agent_cfg.clone();
         child_cfg.max_steps = max_steps;
+        // O teto da delegação prevalece sobre o modo dinâmico: o filho
+        // nunca estende além dos `max_steps` pedidos pelo pai.
+        child_cfg.hard_max_steps = child_cfg.hard_max_steps.min(max_steps);
         let input = TurnInput {
             system: self.app.system_prompt(Profile::Job),
             history: Vec::new(),
@@ -589,6 +592,25 @@ impl TurnHost for RunHost {
             }
             AgentEvent::Notice(msg) => {
                 self.event("notice", json!({"run_id": self.run_id, "message": msg}));
+            }
+            AgentEvent::LimitsExtended {
+                reason,
+                step,
+                spent,
+                steps_limit,
+                budget_limit,
+            } => {
+                self.event(
+                    "limits.extended",
+                    json!({
+                        "run_id": self.run_id,
+                        "reason": reason,
+                        "step": step,
+                        "spent": spent,
+                        "steps_limit": steps_limit,
+                        "budget_limit": budget_limit,
+                    }),
+                );
             }
             AgentEvent::Usage { input, output } => {
                 self.event(
