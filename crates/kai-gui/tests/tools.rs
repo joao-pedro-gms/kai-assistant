@@ -37,7 +37,20 @@ fn open() -> (H, Over) {
                 {"name": "shell.exec", "description": "Executa um comando", "schema": {}},
                 {"name": "mcp:git:status", "description": "Status do git", "schema": {}}
             ])),
-            "config.get" => Ok(json!({"providers": [], "routing": routing()})),
+            "config.get" => Ok(json!({
+                "providers": [
+                    {"name": "openai", "kind": "openai", "model": "gpt-x",
+                     "models": [{"id": "gpt-x"}, {"id": "gpt-y"}]},
+                    {"name": "openrouter", "kind": "openrouter", "model": "anthropic/claude-y",
+                     "models": [{"id": "anthropic/claude-y"}]},
+                    {"name": "local", "kind": "ollama", "model": "llama", "models": []},
+                ],
+                "routing": routing()
+            })),
+            "media.models" => Ok(json!({
+                "provider": "openrouter", "count": 2,
+                "models": [{"id": "typesafe/jev-0"}, {"id": "anthropic/claude-y"}]
+            })),
             "routing.explain" => Ok(json!({
                 "route": "rules", "source": "rules", "confidence": 0.75,
                 "chain": [{"provider": "openai", "model": "gpt-x"},
@@ -50,9 +63,10 @@ fn open() -> (H, Over) {
             _ => daemon_with_session()(c),
         }
     });
-    // Janela alta: os testes só alcançam o que está dentro da área visível.
+    // Janela alta: os testes só alcançam o que está dentro da área visível
+    // (as quatro seções do roteamento passam de uma tela).
     h.ui.window()
-        .set_size(slint::LogicalSize::new(1300.0, 1600.0));
+        .set_size(slint::LogicalSize::new(1300.0, 5200.0));
     h.connect();
     h.ctx.navigate("tools");
     h.settle();
@@ -179,9 +193,11 @@ fn save_routing_sends_whole_section_preserving_rules() {
                {"provider": "openai", "model": "gpt-x"}])
     );
     assert_eq!(p["value"]["local_only"], json!([]));
-    // Regras e decisão vêm do config.get, intactas.
+    // Regras vêm do config.get, intactas; a decisão sai do estado da tela
+    // (desligada e sem categorias, como estava).
     assert_eq!(p["value"]["rules"], routing()["rules"]);
-    assert!(p["value"]["decision"].is_null());
+    assert_eq!(p["value"]["decision"]["enabled"], false);
+    assert_eq!(p["value"]["decision"]["routes"], json!([]));
     // Recarrega depois de salvar.
     assert!(h.fake.methods().contains(&"config.get".to_string()));
 }
@@ -232,14 +248,150 @@ fn revert_routing_restores_loaded_text() {
 }
 
 #[test]
+fn risk_covers_new_tools_like_the_policy() {
+    let (h, over) = open();
+    *over.borrow_mut() = Box::new(|c| {
+        (c.method == "tool.list").then(|| {
+            Ok(json!([
+                {"name": "fs.edit", "description": "edita", "schema": {}},
+                {"name": "fs.glob", "description": "busca", "schema": {}},
+                {"name": "skills.load", "description": "skill", "schema": {}},
+                {"name": "agent.spawn", "description": "delega", "schema": {}}
+            ]))
+        })
+    });
+    press(&h.ui, "Atualizar");
+    h.settle();
+    let tools: Vec<_> = st(&h).get_tools().iter().collect();
+    assert_eq!(tools[0].risk_level, "medium");
+    assert!(tools[0].risk.contains("escrita"));
+    assert_eq!(tools[1].risk_level, "low");
+    assert_eq!(tools[2].risk_level, "low");
+    // agent.spawn é Shell na política do daemon.
+    assert_eq!(tools[3].risk_level, "high");
+}
+
+#[test]
+fn category_flow_builds_decision_route_and_saves() {
+    let (h, _) = open();
+    let s = st(&h);
+    // Dropdowns vêm dos provedores/modelos declarados do config.get.
+    let providers: Vec<String> = s.get_provider_options().iter().map(|v| v.to_string()).collect();
+    assert_eq!(providers, vec!["openai", "openrouter", "local"]);
+    // Cria categoria pela seção 2: nome, descrição e cadeia montada.
+    type_into(&h.ui, "Nome da categoria", "codigo");
+    type_into(&h.ui, "Descrição da categoria", "editar código e rodar testes");
+    s.set_chain_provider_value("openai".into());
+    s.set_chain_model_index(1);
+    s.set_chain_model_value("gpt-y".into());
+    press(&h.ui, "Adicionar modelo à cadeia");
+    h.settle();
+    press(&h.ui, "Salvar categoria");
+    h.settle();
+    let cats: Vec<_> = s.get_categories().iter().collect();
+    assert_eq!(cats.len(), 1);
+    assert_eq!(cats[0].name, "codigo");
+    assert!(cats[0].detail.contains("openai/gpt-y"), "{}", cats[0].detail);
+    assert_eq!(s.get_category_error(), "");
+
+    // Liga o julgador com preset de confiança e salva a seção inteira.
+    s.set_decision_enabled(true);
+    s.set_decision_provider_value("openai".into());
+    s.set_decision_model_value("gpt-x".into());
+    s.set_decision_confidence_index(0);
+    h.fake.clear();
+    press(&h.ui, "Salvar roteamento");
+    h.settle();
+    let p = h.fake.last("config.section_set").expect("section_set").params;
+    assert_eq!(p["value"]["decision"]["enabled"], true);
+    assert_eq!(p["value"]["decision"]["provider"], "openai");
+    assert_eq!(p["value"]["decision"]["model"], "gpt-x");
+    assert_eq!(p["value"]["decision"]["min_confidence"], 0.8);
+    assert_eq!(p["value"]["decision"]["cache_secs"], 300);
+    assert!(p["value"]["decision"]["fallback_route"].is_null());
+    let routes = p["value"]["decision"]["routes"].as_array().unwrap();
+    assert_eq!(routes.len(), 1);
+    assert_eq!(routes[0]["name"], "codigo");
+    assert_eq!(routes[0]["description"], "editar código e rodar testes");
+    assert_eq!(
+        routes[0]["chain"],
+        json!([{"provider": "openai", "model": "gpt-y"}])
+    );
+}
+
+#[test]
+fn category_validation_duplicate_and_empty_chain() {
+    let (h, _) = open();
+    let s = st(&h);
+    // Sem cadeia: recusa local com mensagem clara.
+    type_into(&h.ui, "Nome da categoria", "chat");
+    type_into(&h.ui, "Descrição da categoria", "conversa simples");
+    press(&h.ui, "Salvar categoria");
+    h.settle();
+    assert!(s.get_category_error().contains("ao menos um modelo"), "{}", s.get_category_error());
+    assert_eq!(s.get_categories().iter().count(), 0);
+
+    s.set_chain_provider_value("local".into());
+    s.set_chain_model_value("llama".into());
+    press(&h.ui, "Adicionar modelo à cadeia");
+    press(&h.ui, "Salvar categoria");
+    h.settle();
+    assert_eq!(s.get_categories().iter().count(), 1);
+
+    // Duplicada (outra caixa conta igual).
+    press(&h.ui, "Nova categoria");
+    type_into(&h.ui, "Nome da categoria", "CHAT");
+    type_into(&h.ui, "Descrição da categoria", "outra conversa");
+    press(&h.ui, "Adicionar modelo à cadeia");
+    press(&h.ui, "Salvar categoria");
+    h.settle();
+    assert!(s.get_category_error().contains("Já existe"), "{}", s.get_category_error());
+    assert_eq!(s.get_categories().iter().count(), 1);
+}
+
+#[test]
+fn fetch_decision_models_populates_dropdown() {
+    let (h, _) = open();
+    let s = st(&h);
+    s.set_decision_provider_value("openrouter".into());
+    press(&h.ui, "Buscar modelos de decisão");
+    h.settle();
+    let p = h.fake.last("media.models").expect("media.models").params;
+    assert_eq!(p["provider"], "openrouter");
+    assert_eq!(p["modality"], "decisions");
+    let models: Vec<String> = s
+        .get_decision_model_options()
+        .iter()
+        .map(|v| v.to_string())
+        .collect();
+    assert!(models.contains(&"typesafe/jev-0".to_string()), "{models:?}");
+    assert!(s.get_models_hint().contains("2 modelo"), "{}", s.get_models_hint());
+}
+
+#[test]
+fn explain_sends_modality_flags() {
+    let (h, _) = open();
+    type_into(&h.ui, "Prompt para simular", "descreva esta imagem");
+    toggle(&h, "Tem imagem de entrada");
+    press(&h.ui, "Explicar rota");
+    h.settle();
+    let p = h.fake.last("routing.explain").unwrap().params;
+    assert_eq!(p["needs_vision"], true);
+    assert_eq!(p["needs_tools"], true);
+    assert_eq!(p["needs_audio_input"], false);
+}
+
+#[test]
 fn narrow_layout_keeps_every_control() {
     let (h, _) = open();
     h.ui.window()
-        .set_size(slint::LogicalSize::new(600.0, 2400.0));
+        .set_size(slint::LogicalSize::new(600.0, 6400.0));
     for label in [
         "Explicar rota",
         "Salvar roteamento",
         "Cadeia padrão",
+        "Nome da categoria",
+        "Salvar categoria",
         "Ferramentas disponíveis",
     ] {
         assert!(common::exists(&h.ui, label), "{label}");

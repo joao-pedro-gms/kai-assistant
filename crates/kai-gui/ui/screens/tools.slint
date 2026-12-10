@@ -1,11 +1,18 @@
 // Tela: Ferramentas e roteamento. Lista as ferramentas do daemon (tool.list)
-// com a classe de risco, simula a rota de um prompt (routing.explain) e edita
-// as cadeias de roteamento (config.section_set, seção routing).
+// com a classe de risco e monta o roteamento em seções:
+//   1. cadeias padrão/local (texto provedor/modelo por linha);
+//   2. categorias próprias (rotas nomeadas com descrição para o julgador,
+//      guardas opcionais e cadeia montada por dropdowns);
+//   3. modelo julgador (decisão): provedor/modelo, confiança e cache por
+//      presets, rota de reserva entre as categorias;
+//   4. pré-visualização com routing.explain.
+// A gravação é sempre via daemon (config.section_set, seção routing) e nunca
+// inclui segredo — chaves continuam `secret://` nos provedores.
 
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { Icons } from "../icons.slint";
-import { Btn, Badge, Caption, Body, Mono, Card, ScreenHeader, SectionTitle, Field, AreaField, ToggleRow, KV, EmptyState, Banner } from "../components/base.slint";
+import { Btn, Badge, Caption, Body, Mono, Card, ScreenHeader, SectionTitle, Field, AreaField, ToggleRow, Choice, KV, EmptyState, Banner } from "../components/base.slint";
 
 export struct ToolRow {
     name: string,
@@ -16,15 +23,32 @@ export struct ToolRow {
     risk-level: string,
 }
 
+export struct CategoryRow {
+    name: string,
+    // Descrição + cadeia + guardas, numa linha só para a lista.
+    detail: string,
+    editing: bool,
+}
+
+export struct ChainRow {
+    label: string,
+    // "principal" na primeira etapa, "reserva N" nas demais.
+    role: string,
+}
+
 export global ToolsState {
     in property <[ToolRow]> tools;
     in property <string> error;
     in property <bool> loading;
 
-    // Simulação de rota.
+    // Simulação de rota (pré-visualização).
     in-out property <string> prompt;
     in-out property <string> task-type;
     in-out property <bool> local-only;
+    in-out property <bool> needs-tools: true;
+    in-out property <bool> needs-vision;
+    in-out property <bool> needs-audio;
+    in-out property <bool> needs-image-output;
     in property <bool> explaining;
     in property <bool> explained;
     in property <string> route;
@@ -34,17 +58,75 @@ export global ToolsState {
     in property <string> detail;
     in property <string> explain-error;
 
-    // Edição das cadeias (uma "provedor/modelo" por linha).
+    // Seção 1: cadeias padrão e somente local (uma "provedor/modelo" por linha).
     in-out property <string> default-chain;
     in-out property <string> local-chain;
     in property <string> routing-note;
     in property <string> routing-error;
     in property <string> routing-notice;
 
+    // Provedores configurados (dropdowns) e modelos conhecidos por provedor.
+    in property <[string]> provider-options;
+    in property <string> models-hint;
+
+    // Seção 2: editor de categoria (a criação e a edição usam o mesmo form).
+    in property <[CategoryRow]> categories;
+    in property <int> editing-index: -1;
+    in-out property <string> cat-name;
+    in-out property <string> cat-description;
+    in-out property <string> cat-task-type;
+    in-out property <int> cat-needs-tools-index: 0;
+    in-out property <string> cat-needs-tools-value: "Indiferente";
+    in-out property <bool> cat-local-only;
+    in-out property <bool> cat-vision;
+    in-out property <bool> cat-audio;
+    in-out property <bool> cat-image-output;
+    in property <string> category-error;
+
+    // Construtor da cadeia da categoria em edição.
+    in property <[ChainRow]> editor-chain;
+    in-out property <int> chain-provider-index: 0;
+    in-out property <string> chain-provider-value;
+    in property <[string]> chain-model-options;
+    in-out property <int> chain-model-index: 0;
+    in-out property <string> chain-model-value;
+    in-out property <bool> chain-manual;
+    in-out property <string> chain-model-manual;
+
+    // Seção 3: modelo julgador (decisão).
+    in-out property <bool> decision-enabled;
+    in-out property <int> decision-provider-index: 0;
+    in-out property <string> decision-provider-value;
+    in property <[string]> decision-model-options;
+    in-out property <int> decision-model-index: 0;
+    in-out property <string> decision-model-value;
+    in-out property <bool> decision-manual;
+    in-out property <string> decision-model-manual;
+    in-out property <int> decision-confidence-index: 1;
+    in-out property <string> decision-confidence-value: "Equilibrada (0,55)";
+    in-out property <string> decision-confidence-custom;
+    in-out property <int> decision-cache-index: 2;
+    in-out property <string> decision-cache-value: "Padrão (5 min)";
+    in-out property <string> decision-cache-custom;
+    in property <[string]> fallback-options;
+    in-out property <int> fallback-index: 0;
+    in-out property <string> fallback-value;
+
     callback refresh();
     callback explain();
     callback save-routing();
     callback revert-routing();
+    callback new-category();
+    callback save-category();
+    callback remove-category();
+    callback edit-category(int);
+    callback add-chain-entry();
+    callback move-chain-entry(int, int);
+    callback remove-chain-entry(int);
+    callback fetch-chain-models();
+    callback fetch-decision-models();
+    callback chain-provider-picked();
+    callback decision-provider-picked();
 }
 
 component ToolsList inherits Card {
@@ -77,8 +159,9 @@ component ToolsList inherits Card {
 
 component ExplainCard inherits Card {
     accessible-role: AccessibleRole.groupbox;
-    accessible-label: "Simular rota";
-    SectionTitle { text: "Simular rota"; }
+    accessible-label: "Pré-visualizar rota";
+    SectionTitle { text: "4 · Pré-visualizar a rota"; }
+    Caption { text: "Digite um exemplo e veja qual rota/cadeia o daemon usaria, com a fonte e a confiança."; }
     Field {
         label: "Prompt para simular";
         placeholder: "ex.: resuma este PDF";
@@ -94,6 +177,26 @@ component ExplainCard inherits Card {
         label: "Somente local";
         hint: "Restringe a provedores locais (cadeia local_only).";
         checked <=> ToolsState.local-only;
+    }
+    ToggleRow {
+        label: "Precisa de ferramentas";
+        hint: "O turno vai chamar ferramentas (guardas needs_tools).";
+        checked <=> ToolsState.needs-tools;
+    }
+    ToggleRow {
+        label: "Tem imagem de entrada";
+        hint: "O turno carrega uma imagem (guarda needs_vision).";
+        checked <=> ToolsState.needs-vision;
+    }
+    ToggleRow {
+        label: "Tem áudio de entrada";
+        hint: "O turno carrega áudio (guarda needs_audio_input).";
+        checked <=> ToolsState.needs-audio;
+    }
+    ToggleRow {
+        label: "Quer imagem de saída";
+        hint: "O turno pede geração de imagem (guarda needs_image_output).";
+        checked <=> ToolsState.needs-image-output;
     }
     HorizontalLayout {
         alignment: end;
@@ -118,44 +221,288 @@ component ExplainCard inherits Card {
     }
 }
 
-component RoutingCard inherits Card {
+component SaveRow inherits HorizontalLayout {
+    spacing: Theme.sp-2;
+    alignment: end;
+    Btn {
+        text: "Desfazer";
+        accessible-label: "Desfazer alterações do roteamento";
+        tooltip: "Desfazer alterações do roteamento";
+        kind: "ghost";
+        clicked => { ToolsState.revert-routing(); }
+    }
+    Btn {
+        text: "Salvar roteamento";
+        icon: Icons.check;
+        has-icon: true;
+        kind: "primary";
+        clicked => { ToolsState.save-routing(); }
+    }
+}
+
+component ChainsCard inherits Card {
     accessible-role: AccessibleRole.groupbox;
-    accessible-label: "Cadeias de roteamento";
-    SectionTitle { text: "Cadeias de roteamento"; }
-    Caption { text: "Uma entrada por linha, no formato provedor/modelo, em ordem de preferência."; }
+    accessible-label: "Cadeias padrão e local";
+    SectionTitle { text: "1 · Cadeias padrão e local"; }
+    Caption { text: "Uma entrada por linha, no formato provedor/modelo, em ordem de preferência (a primeira é a principal; as outras são reservas). Usadas quando nenhuma categoria é escolhida."; }
     AreaField {
         label: "Cadeia padrão";
         placeholder: "openai/gpt-4o-mini";
-        area-height: 84px;
+        area-height: 64px;
         text <=> ToolsState.default-chain;
     }
     AreaField {
         label: "Cadeia somente local";
         placeholder: "ollama/llama3.2";
-        area-height: 64px;
+        area-height: 48px;
         text <=> ToolsState.local-chain;
     }
     if ToolsState.routing-note != "": Caption { text: ToolsState.routing-note; }
     Banner { text: ToolsState.routing-error; }
     Banner { text: ToolsState.routing-notice; level: "info"; }
+    SaveRow { }
+}
+
+component CategoriesCard inherits Card {
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: "Categorias próprias";
+    SectionTitle { text: "2 · Categorias próprias"; }
+    Caption { text: "Cada categoria é uma rota nomeada: o modelo julgador lê a descrição e escolhe a que combina com o pedido. A cadeia de cada uma é montada abaixo, modelo por modelo."; }
+    if ToolsState.categories.length == 0: Caption { text: "Nenhuma categoria criada ainda. Use o formulário abaixo para criar a primeira."; }
+    for c[idx] in ToolsState.categories: HorizontalLayout {
+        spacing: Theme.sp-2;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 1px;
+            HorizontalLayout {
+                spacing: Theme.sp-2;
+                Body { text: c.name; font-weight: 600; }
+                if c.editing: Badge { text: "editando"; tone: Theme.accent; }
+            }
+            Caption { text: c.detail; wrap: word-wrap; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Btn {
+                text: "Editar";
+                tooltip: "Editar a categoria " + c.name;
+                compact: true;
+                kind: "ghost";
+                clicked => { ToolsState.edit-category(idx); }
+            }
+        }
+    }
+    Banner { text: ToolsState.category-error; }
+    SectionTitle { text: ToolsState.editing-index >= 0 ? "Editar categoria" : "Nova categoria"; }
+    Field {
+        label: "Nome da categoria";
+        placeholder: "ex.: codigo";
+        text <=> ToolsState.cat-name;
+    }
+    AreaField {
+        label: "Descrição da categoria";
+        placeholder: "Descreva em linguagem natural quando esta categoria deve ser usada (o julgador lê isto).";
+        area-height: 56px;
+        text <=> ToolsState.cat-description;
+    }
+    Field {
+        label: "Tipo de tarefa (opcional)";
+        placeholder: "vazio = qualquer tipo (ex.: code)";
+        text <=> ToolsState.cat-task-type;
+    }
+    Choice {
+        label: "Ferramentas exigidas pela categoria";
+        options: ["Indiferente", "Somente com ferramentas", "Somente sem ferramentas"];
+        index <=> ToolsState.cat-needs-tools-index;
+        value <=> ToolsState.cat-needs-tools-value;
+    }
+    ToggleRow {
+        label: "Restringir a turno somente local";
+        hint: "Esta categoria só participa de turnos somente locais.";
+        checked <=> ToolsState.cat-local-only;
+    }
+    ToggleRow {
+        label: "Exige imagem de entrada";
+        checked <=> ToolsState.cat-vision;
+    }
+    ToggleRow {
+        label: "Exige áudio de entrada";
+        checked <=> ToolsState.cat-audio;
+    }
+    ToggleRow {
+        label: "Exige imagem de saída";
+        checked <=> ToolsState.cat-image-output;
+    }
+    SectionTitle { text: "Cadeia desta categoria (principal → reservas)"; }
+    if ToolsState.editor-chain.length == 0: Caption { text: "Nenhum modelo na cadeia ainda — escolha provedor e modelo abaixo e adicione."; }
+    for e[eidx] in ToolsState.editor-chain: HorizontalLayout {
+        spacing: Theme.sp-2;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 1px;
+            Mono { text: e.label; }
+            Caption { text: e.role; }
+        }
+        Btn {
+            text: "Subir";
+            tooltip: "Mover esta etapa para cima";
+            compact: true;
+            kind: "ghost";
+            clicked => { ToolsState.move-chain-entry(eidx, -1); }
+        }
+        Btn {
+            text: "Descer";
+            tooltip: "Mover esta etapa para baixo";
+            compact: true;
+            kind: "ghost";
+            clicked => { ToolsState.move-chain-entry(eidx, 1); }
+        }
+        Btn {
+            text: "Remover etapa";
+            tooltip: "Remover esta etapa da cadeia";
+            compact: true;
+            kind: "ghost";
+            clicked => { ToolsState.remove-chain-entry(eidx); }
+        }
+    }
+    Choice {
+        label: "Provedor da etapa";
+        options: ToolsState.provider-options;
+        index <=> ToolsState.chain-provider-index;
+        value <=> ToolsState.chain-provider-value;
+        picked => { ToolsState.chain-provider-picked(); }
+    }
+    Choice {
+        label: "Modelo da etapa";
+        options: ToolsState.chain-model-options;
+        index <=> ToolsState.chain-model-index;
+        value <=> ToolsState.chain-model-value;
+    }
+    ToggleRow {
+        label: "Digitar modelo da etapa manualmente";
+        hint: "Para modelos que não aparecem na lista do provedor.";
+        checked <=> ToolsState.chain-manual;
+    }
+    if ToolsState.chain-manual: Field {
+        label: "Modelo da etapa (manual)";
+        placeholder: "ex.: anthropic/claude-sonnet-4.5";
+        text <=> ToolsState.chain-model-manual;
+    }
+    HorizontalLayout {
+        spacing: Theme.sp-2;
+        Btn {
+            text: "Buscar modelos do provedor";
+            icon: Icons.refresh;
+            has-icon: true;
+            compact: true;
+            clicked => { ToolsState.fetch-chain-models(); }
+        }
+        Btn {
+            text: "Adicionar modelo à cadeia";
+            icon: Icons.check;
+            has-icon: true;
+            kind: "primary";
+            clicked => { ToolsState.add-chain-entry(); }
+        }
+    }
+    if ToolsState.models-hint != "": Caption { text: ToolsState.models-hint; }
     HorizontalLayout {
         spacing: Theme.sp-2;
         alignment: end;
         Btn {
-            text: "Desfazer";
-            accessible-label: "Desfazer alterações do roteamento";
-            tooltip: "Desfazer alterações do roteamento";
+            text: "Nova categoria";
+            tooltip: "Limpa o formulário para criar outra categoria";
             kind: "ghost";
-            clicked => { ToolsState.revert-routing(); }
+            clicked => { ToolsState.new-category(); }
+        }
+        if ToolsState.editing-index >= 0: Btn {
+            text: "Remover categoria";
+            kind: "danger";
+            clicked => { ToolsState.remove-category(); }
         }
         Btn {
-            text: "Salvar roteamento";
+            text: "Salvar categoria";
             icon: Icons.check;
             has-icon: true;
             kind: "primary";
-            clicked => { ToolsState.save-routing(); }
+            clicked => { ToolsState.save-category(); }
         }
     }
+}
+
+component JudgeCard inherits Card {
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: "Modelo julgador";
+    SectionTitle { text: "3 · Modelo julgador (decisão)"; }
+    Caption { text: "Um modelo capaz de responder perguntas de decisão escolhe a categoria de cada turno. Se ele falhar ou tiver pouca confiança, valem as cadeias/regras da seção 1."; }
+    ToggleRow {
+        label: "Ativar roteamento por decisão";
+        hint: "Desligado, as categorias são guardadas mas quem decide são as regras.";
+        checked <=> ToolsState.decision-enabled;
+    }
+    Choice {
+        label: "Provedor do julgador";
+        options: ToolsState.provider-options;
+        index <=> ToolsState.decision-provider-index;
+        value <=> ToolsState.decision-provider-value;
+        picked => { ToolsState.decision-provider-picked(); }
+    }
+    Choice {
+        label: "Modelo do julgador";
+        options: ToolsState.decision-model-options;
+        index <=> ToolsState.decision-model-index;
+        value <=> ToolsState.decision-model-value;
+    }
+    ToggleRow {
+        label: "Digitar modelo do julgador manualmente";
+        hint: "Ex.: no OpenRouter, modelos com modalidade decisions (typesafe/jev-*).";
+        checked <=> ToolsState.decision-manual;
+    }
+    if ToolsState.decision-manual: Field {
+        label: "Modelo do julgador (manual)";
+        placeholder: "ex.: typesafe/jev-0";
+        text <=> ToolsState.decision-model-manual;
+    }
+    HorizontalLayout {
+        spacing: Theme.sp-2;
+        Btn {
+            text: "Buscar modelos de decisão";
+            icon: Icons.refresh;
+            has-icon: true;
+            compact: true;
+            clicked => { ToolsState.fetch-decision-models(); }
+        }
+    }
+    Choice {
+        label: "Confiança mínima";
+        options: ["Alta (0,80)", "Equilibrada (0,55)", "Baixa (0,35)", "Personalizada"];
+        index <=> ToolsState.decision-confidence-index;
+        value <=> ToolsState.decision-confidence-value;
+    }
+    if ToolsState.decision-confidence-index == 3: Field {
+        label: "Confiança mínima (personalizada)";
+        placeholder: "0 a 1, ex.: 0,65";
+        text <=> ToolsState.decision-confidence-custom;
+    }
+    Choice {
+        label: "Cache da decisão";
+        options: ["Desligado", "Curto (1 min)", "Padrão (5 min)", "Longo (30 min)", "Personalizado"];
+        index <=> ToolsState.decision-cache-index;
+        value <=> ToolsState.decision-cache-value;
+    }
+    if ToolsState.decision-cache-index == 4: Field {
+        label: "Cache (segundos, personalizado)";
+        placeholder: "ex.: 600";
+        text <=> ToolsState.decision-cache-custom;
+    }
+    Choice {
+        label: "Rota de reserva";
+        options: ToolsState.fallback-options;
+        index <=> ToolsState.fallback-index;
+        value <=> ToolsState.fallback-value;
+    }
+    Caption { text: "Usada quando o julgador não consegue decidir; “padrão” volta às cadeias/regras da seção 1."; }
+    SaveRow { }
 }
 
 export component ToolsScreen inherits Rectangle {
@@ -190,8 +537,10 @@ export component ToolsScreen inherits Rectangle {
                 VerticalLayout {
                     padding-right: Theme.sp-3;
                     spacing: Theme.sp-3;
+                    ChainsCard { }
+                    CategoriesCard { }
+                    JudgeCard { }
                     ExplainCard { }
-                    RoutingCard { }
                     Rectangle { vertical-stretch: 1; }
                 }
             }
@@ -201,8 +550,10 @@ export component ToolsScreen inherits Rectangle {
             VerticalLayout {
                 padding-right: Theme.sp-3;
                 spacing: Theme.sp-3;
+                ChainsCard { }
+                CategoriesCard { }
+                JudgeCard { }
                 ExplainCard { }
-                RoutingCard { }
                 ToolsList { }
             }
         }
