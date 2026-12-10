@@ -18,6 +18,7 @@ pub mod local;
 pub mod prefs;
 pub mod screens;
 pub mod sound;
+pub mod tray;
 
 use backend::{Backend, Call, Inbound};
 use serde_json::{json, Value};
@@ -107,6 +108,42 @@ impl Ctx {
         self.prefs.borrow().save();
     }
 
+    /// Ações pedidas pela bandeja, já na thread da interface.
+    pub fn tray_action(&self, action: tray::Action) {
+        match action {
+            tray::Action::ToggleWindow => {
+                let ui = self.ui();
+                let window = ui.window();
+                let result = if window.is_visible() {
+                    window.hide()
+                } else {
+                    window.show()
+                };
+                self.window_note(result, "alternar a janela");
+            }
+            tray::Action::OpenDaemon => {
+                let ui = self.ui();
+                let window = ui.window();
+                let _ = window.set_minimized(false);
+                if !window.is_visible() {
+                    self.window_note(window.show(), "mostrar a janela");
+                }
+                self.navigate("daemon");
+            }
+            tray::Action::Quit => {
+                let _ = slint::quit_event_loop();
+            }
+        }
+    }
+
+    /// O backend pode recusar ocultar/mostrar (ex.: plataforma sem suporte):
+    /// avisamos uma vez e a GUI continua utilizável.
+    fn window_note(&self, result: Result<(), slint::PlatformError>, what: &str) {
+        if let Err(err) = result {
+            eprintln!("kai-gui: backend não permite {what}: {err}");
+        }
+    }
+
     /// Aplica tema e movimento das preferências à interface (ao vivo).
     pub fn apply_prefs(&self) {
         let ui = self.ui();
@@ -122,6 +159,7 @@ impl Ctx {
         match inbound {
             Inbound::Connected => {
                 self.connected.set(true);
+                tray::set_daemon_connected(true);
                 let ui = self.ui();
                 let st = ui.global::<AppState>();
                 st.set_connected(true);
@@ -131,6 +169,7 @@ impl Ctx {
             }
             Inbound::Disconnected(note) => {
                 self.connected.set(false);
+                tray::set_daemon_connected(false);
                 let ui = self.ui();
                 let st = ui.global::<AppState>();
                 st.set_connected(false);
@@ -226,10 +265,20 @@ pub fn run_app(
     let ctx = Ctx::new(&ui, Box::new(backend), audio::player(), prefs);
     wire(&ctx);
     CTX.with(|c| *c.borrow_mut() = Some(ctx.clone()));
+    tray::start(|action| {
+        let _ = slint::invoke_from_event_loop(move || {
+            CTX.with(|c| {
+                if let Some(ctx) = c.borrow().as_ref() {
+                    ctx.tray_action(action);
+                }
+            });
+        });
+    });
     if let Some(g) = gallery {
         gallery::run(ctx.clone(), g);
     }
     ui.run()?;
+    tray::shutdown();
     CTX.with(|c| *c.borrow_mut() = None);
     Ok(())
 }

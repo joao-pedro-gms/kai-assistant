@@ -21,6 +21,9 @@ serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 png = "0.18"
+# Bandeja StatusNotifierItem (KDE/freedesktop). API blocking: o serviço D-Bus
+# roda em thread própria e a GUI fala com ele por canal.
+ksni = { version = "0.3.8", features = ["blocking"] }
 
 [build-dependencies]
 slint-build.workspace = true
