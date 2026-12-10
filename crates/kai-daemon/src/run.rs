@@ -348,7 +348,7 @@ impl TurnHost for RunHost {
             } => {
                 let mut clipped = output;
                 if clipped.len() > 8000 {
-                    clipped.truncate(8000);
+                    truncate_to_boundary(&mut clipped, 8000);
                     clipped.push_str("\n[... truncado ...]");
                 }
                 self.event(
@@ -622,7 +622,7 @@ impl TurnHost for RunHost {
         if let Some(id) = self.current_action.take() {
             let mut clipped = out.content.clone();
             if clipped.len() > 4000 {
-                clipped.truncate(4000);
+                truncate_to_boundary(&mut clipped, 4000);
             }
             let mut st = self.app.store.lock().unwrap();
             let _ = st.finish_action(&id, if out.is_error { "error" } else { "ok" }, &clipped);
@@ -681,4 +681,33 @@ pub fn decide(app: &App, approval_id: &str, decision: &str, scope: &str, by: &st
 /// Resolve a `Decision` for display (unused by the loop, useful for the TUI).
 pub fn explain(decision: &Decision) -> String {
     format!("{:?}: {}", decision.verdict, decision.reason)
+}
+
+/// Trunca em `max` bytes sem partir um caractere UTF-8 (`String::truncate`
+/// entraria em pânico se `max` caísse no meio de um caractere).
+fn truncate_to_boundary(s: &mut String, max: usize) {
+    if s.len() <= max {
+        return;
+    }
+    let mut end = max;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::truncate_to_boundary;
+
+    #[test]
+    fn truncate_respects_utf8_boundary() {
+        // 'ç' ocupa 2 bytes: 8000 ímpar cairia no meio do caractere.
+        let mut s = "a".repeat(7999) + "ççç";
+        truncate_to_boundary(&mut s, 8000);
+        assert_eq!(s.len(), 7999);
+        let mut short = "abc".to_string();
+        truncate_to_boundary(&mut short, 8000);
+        assert_eq!(short, "abc");
+    }
 }
