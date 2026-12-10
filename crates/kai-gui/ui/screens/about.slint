@@ -5,7 +5,7 @@ import { ScrollView, AboutSlint } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { Icons } from "../icons.slint";
 import { AppState } from "../globals.slint";
-import { Btn, Caption, Body, Card, ScreenHeader, SectionTitle } from "../components/base.slint";
+import { Btn, Caption, Body, Card, ScreenHeader, SectionTitle, KV } from "../components/base.slint";
 
 export global AboutState {
     in property <string> repo: "https://github.com/joao-pedro-gms/kai-assistant";
@@ -30,7 +30,6 @@ export component AboutScreen inherits Rectangle {
         padding: Theme.sp-4;
         spacing: Theme.sp-3;
         ScreenHeader {
-            title: "Sobre";
             subtitle: "Assistente local com daemon, CLI, TUI e esta interface.";
         }
         ScrollView {
@@ -43,6 +42,7 @@ export component AboutScreen inherits Rectangle {
                         spacing: Theme.sp-4;
                         Image {
                             source: Icons.logo;
+                            colorize: Theme.accent;
                             width: 56px;
                             height: 56px;
                             accessible-role: AccessibleRole.image;
@@ -55,7 +55,7 @@ export component AboutScreen inherits Rectangle {
                                 text: "kAI Assistant";
                                 color: Theme.text;
                                 font-size: Theme.fs-headline;
-                                font-weight: 700;
+                                font-weight: 600;
                             }
                             Body {
                                 text: AppState.version != "" ? "Versão " + AppState.version
@@ -75,7 +75,14 @@ export component AboutScreen inherits Rectangle {
                     }
                 }
                 Card {
-                    SectionTitle { text: "FEITO COM SLINT"; }
+                    SectionTitle { text: "Atalhos de teclado"; }
+                    KV { key: "Ctrl+N"; value: "Nova conversa"; }
+                    KV { key: "Ctrl+,"; value: "Configurações"; }
+                    KV { key: "Ctrl+1 a Ctrl+6"; value: "Conversa, Aprovações, Sessões, Jobs, Memória, Mídia"; }
+                    KV { key: "Ctrl+7 a Ctrl+9"; value: "Provedores, Ferramentas, Tokens"; }
+                }
+                Card {
+                    SectionTitle { text: "Feito com Slint"; }
                     Caption {
                         text: "A interface usa o toolkit Slint sob a licença royalty-free, que pede este selo na tela Sobre.";
                     }

@@ -313,9 +313,21 @@ fn status_and_doctor_expose_runtime_truth() {
     assert!(d["socket_exists"].as_bool().unwrap_or(false));
 }
 
+fn write_skill(h: &Harness, body: &str) {
+    std::fs::write(
+        h.dir.join("skills/revisao.md"),
+        format!(
+            "---\nname: revisao\ndescription: Revisa código em busca de defeitos.\ntask_type: coding\n---\n{body}"
+        ),
+    )
+    .unwrap();
+    h._app.reindex_memory().unwrap();
+}
+
 #[test]
 fn interactive_system_prompt_teaches_widgets_but_jobs_do_not() {
     let h = setup("widgets_prompt");
+    write_skill(&h, "CORPO_SECRETO_DA_SKILL_123");
     let app = h._app.clone();
     let interactive = app.system_prompt(kai_core::Profile::Interactive);
     assert!(
@@ -328,4 +340,196 @@ fn interactive_system_prompt_teaches_widgets_but_jobs_do_not() {
         !job.contains("kai-widget"),
         "jobs não têm interface gráfica"
     );
+    // Fase 2/ADR-0017: só o índice da skill no prompt — o corpo NÃO entra.
+    for prompt in [&interactive, &job] {
+        assert!(prompt.contains("revisao"), "índice da skill ausente");
+        assert!(prompt.contains("(índice)"), "cabeçalho do índice ausente");
+        assert!(prompt.contains("skills.load"), "instrução de carga sob demanda ausente");
+        assert!(
+            !prompt.contains("CORPO_SECRETO_DA_SKILL_123"),
+            "corpo da skill vazou para o system prompt"
+        );
+        // Invariantes que o corte de verbosidade não pode perder.
+        assert!(prompt.contains("nunca finja ter executado"), "invariante: só via ferramentas");
+        assert!(prompt.contains("chaveiro"), "invariante: nunca pedir segredo em texto");
+        assert!(prompt.contains("idioma do usuário"), "invariante: idioma do usuário");
+        assert!(prompt.contains("caminhos reais"), "invariante: citar caminhos reais");
+        assert!(prompt.contains("Sem permissão para expandir privilégios"), "invariante: sem sudo/root");
+        assert!(prompt.contains("Workspace: "), "linha dinâmica do workspace");
+    }
+}
+
+#[test]
+fn at_file_expansion_reaches_the_model() {
+    let h = setup("expand_at");
+    std::fs::create_dir_all(h.dir.join("ws/notas")).unwrap();
+    std::fs::write(h.dir.join("ws/notas/a.txt"), "MARCA_DO_ARQUIVO_7").unwrap();
+    let s = h.session();
+    h.send(&s.id, "resuma @notas/a.txt");
+    let events = h.drive(&s.id, None);
+    let text = events.last().unwrap().payload["text"].as_str().unwrap_or("");
+    assert!(text.contains("MARCA_DO_ARQUIVO_7"), "modelo não viu o arquivo: {text}");
+    assert!(text.contains("<<<@arquivo notas/a.txt"), "{text}");
+    // E-mail não vira referência.
+    let s2 = h.session();
+    h.send(&s2.id, "escreva para a@exemplo.com");
+    let events2 = h.drive(&s2.id, None);
+    let text2 = events2.last().unwrap().payload["text"].as_str().unwrap_or("");
+    assert!(text2.contains("a@exemplo.com"), "{text2}");
+    assert!(!text2.contains("<<<@arquivo"), "{text2}");
+}
+
+#[test]
+fn slash_and_at_skill_inject_body_unknown_is_explicit() {
+    let h = setup("expand_skill");
+    write_skill(&h, "CORPO_DA_SKILL_ABC");
+    let s = h.session();
+    h.send(&s.id, "/skill revisao revise isto");
+    let events = h.drive(&s.id, None);
+    let text = events.last().unwrap().payload["text"].as_str().unwrap_or("");
+    assert!(text.contains("CORPO_DA_SKILL_ABC"), "{text}");
+    assert!(text.contains("revise isto"), "{text}");
+
+    let s2 = h.session();
+    h.send(&s2.id, "use @skill:inexistente nisto");
+    let events2 = h.drive(&s2.id, None);
+    let text2 = events2.last().unwrap().payload["text"].as_str().unwrap_or("");
+    assert!(text2.contains("skill desconhecida"), "{text2}");
+    assert!(text2.contains("revisao"), "{text2}");
+}
+
+#[test]
+fn skills_load_tool_returns_the_body() {
+    let h = setup("skills_load");
+    write_skill(&h, "CORPO_VIA_FERRAMENTA_9");
+    let s = h.session();
+    h.send(&s.id, "SKILLLOAD: revisao");
+    let events = h.drive(&s.id, None);
+    let result = events.iter().find(|e| e.kind == "tool.result").expect("tool.result");
+    assert_eq!(result.payload["tool"], "skills.load");
+    assert!(
+        result.payload["output"].as_str().unwrap_or("").contains("CORPO_VIA_FERRAMENTA_9"),
+        "{result:?}"
+    );
+    // Desconhecida: erro claro listando nomes, sem derrubar a run.
+    let s2 = h.session();
+    h.send(&s2.id, "SKILLLOAD: zzz");
+    let events2 = h.drive(&s2.id, None);
+    let result2 = events2.iter().find(|e| e.kind == "tool.result").expect("tool.result");
+    let out2 = result2.payload["output"].as_str().unwrap_or("");
+    assert!(out2.contains("desconhecida") && out2.contains("revisao"), "{out2}");
+    assert_eq!(result2.payload["is_error"], true);
+}
+
+fn subagent_sessions(h: &Harness) -> Vec<SessionInfo> {
+    let v = h.call(methods::SESSION_LIST, json!({}));
+    let all: Vec<SessionInfo> = serde_json::from_value(v).unwrap_or_default();
+    all.into_iter().filter(|s| s.title.starts_with("subagente:")).collect()
+}
+
+fn last_assistant_text(h: &Harness, sid: &str) -> String {
+    let got = h.call(methods::SESSION_GET, json!({"session_id": sid}));
+    got["turns"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .rev()
+        .find(|t| t["role"] == "assistant")
+        .and_then(|t| t["content"].as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+#[test]
+fn agent_spawn_delegates_and_returns_only_final_text() {
+    let h = setup("spawn_ok");
+    let s = h.session();
+    h.send(&s.id, "SPAWN: resuma o projeto em uma frase");
+    let events = h.drive(&s.id, Some(true));
+    let result = events.iter().find(|e| e.kind == "tool.result").expect("tool.result");
+    assert_eq!(result.payload["tool"], "agent.spawn");
+    let out = result.payload["output"].as_str().unwrap_or("");
+    assert!(out.contains("Recebi: resuma o projeto"), "pai incorporou o texto do filho: {out}");
+    assert!(out.contains("[subagente sessão="), "{out}");
+
+    let children = subagent_sessions(&h);
+    assert_eq!(children.len(), 1, "uma sessão de subagente registrada");
+    let child_text = last_assistant_text(&h, &children[0].id);
+    assert!(child_text.contains("Recebi: resuma o projeto"), "{child_text}");
+    // O spawn no pai foi auditado.
+    let audit = h.call(methods::AUDIT_LIST, json!({"limit": 50}));
+    let audit_text = serde_json::to_string(&audit).unwrap();
+    assert!(audit_text.contains("agent.spawn"), "{audit_text}");
+}
+
+#[test]
+fn agent_spawn_depth_one_cannot_delegate_again() {
+    let h = setup("spawn_depth");
+    let s = h.session();
+    h.send(&s.id, "SPAWN: SPAWN: tente delegar de novo");
+    let events = h.drive(&s.id, Some(true));
+    // O filho tentou agent.spawn e foi recusado em runtime; o mock então
+    // responde que a ação não foi executada — e nenhum neto nasce.
+    let children = subagent_sessions(&h);
+    assert_eq!(children.len(), 1, "sem sessões-netas: {children:?}");
+    let child_text = last_assistant_text(&h, &children[0].id);
+    assert!(child_text.contains("não foi executada"), "{child_text}");
+    let result_text: Vec<String> = events
+        .iter()
+        .filter(|e| e.kind == "tool.result")
+        .map(|e| e.payload["output"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert!(result_text.iter().any(|t| t.contains("[subagente sessão=")));
+}
+
+#[test]
+fn project_add_use_switches_workspace_and_persists() {
+    let h = setup("project_rpc");
+    let proj_dir = h.dir.join("proj");
+    std::fs::create_dir_all(proj_dir.join("notas")).unwrap();
+    std::fs::write(proj_dir.join("notas/b.txt"), "DENTRO_DO_PROJETO").unwrap();
+    let cfg_path = h.dir.join("config.yaml");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "workspace: {}\nproviders:\n  - name: mock\n    kind: mock\n    model: mock\nmemory:\n  dirs:\n    - {}\n  skills_dir: {}\n  watch_secs: 3600\n",
+            h.dir.join("ws").display(),
+            h.dir.join("memory").display(),
+            h.dir.join("skills").display()
+        ),
+    )
+    .unwrap();
+    h._app.set_config_path(cfg_path.clone());
+
+    let added = h.call(
+        methods::PROJECT_ADD,
+        json!({"path": proj_dir.display().to_string(), "name": "demo"}),
+    );
+    assert_eq!(added["project"]["name"], "demo");
+    let listed = h.call(methods::PROJECT_LIST, json!({}));
+    assert_eq!(listed["projects"].as_array().unwrap().len(), 1);
+
+    let used = h.call(methods::PROJECT_USE, json!({"name": "demo"}));
+    assert_eq!(used["active_project"], "demo");
+    let expected_ws = proj_dir.canonicalize().unwrap();
+    assert_eq!(h._app.workspace(), expected_ws);
+    let on_disk = std::fs::read_to_string(&cfg_path).unwrap();
+    assert!(on_disk.contains("active_project: demo"), "{on_disk}");
+
+    // O workspace novo vale já: @project:demo expande a pasta do projeto e
+    // o system prompt passa a citar o workspace ativo.
+    let s = h.session();
+    h.send(&s.id, "veja @project:demo");
+    let events = h.drive(&s.id, None);
+    let text = events.last().unwrap().payload["text"].as_str().unwrap_or("");
+    assert!(text.contains("notas/"), "{text}");
+    assert!(
+        h._app
+            .system_prompt(kai_core::Profile::Interactive)
+            .contains(&format!("Workspace: {}", expected_ws.display()))
+    );
+
+    let removed = h.call(methods::PROJECT_REMOVE, json!({"name": "demo"}));
+    assert_eq!(removed["removed"], "demo");
+    assert!(removed["active_project"].is_null(), "{removed}");
 }

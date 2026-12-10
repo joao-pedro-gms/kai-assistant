@@ -9,6 +9,13 @@ use std::path::{Path, PathBuf};
 #[serde(default)]
 pub struct Config {
     pub workspace: Option<String>,
+    /// Pastas nomeadas (`kai project add`); ver ADR-0017.
+    #[serde(default)]
+    pub projects: Vec<ProjectCfg>,
+    /// Nome do projeto ativo: quando casa com `projects`, ele define o
+    /// workspace efetivo no lugar de `workspace`.
+    #[serde(default)]
+    pub active_project: Option<String>,
     pub daemon: DaemonCfg,
     pub providers: Vec<ProviderCfg>,
     pub routing: RoutingCfg,
@@ -25,6 +32,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             workspace: None,
+            projects: vec![],
+            active_project: None,
             daemon: DaemonCfg::default(),
             providers: vec![ProviderCfg {
                 name: "mock".into(),
@@ -301,6 +310,13 @@ impl Default for MemoryCfg {
     }
 }
 
+/// Uma pasta nomeada que pode virar o workspace ativo (`kai project use`).
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ProjectCfg {
+    pub name: String,
+    pub path: String,
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct McpCfg {
@@ -345,10 +361,26 @@ impl Config {
     }
 
     pub fn workspace_path(&self) -> PathBuf {
+        if let Some(p) = self.active_project_path() {
+            return p;
+        }
         match &self.workspace {
             Some(w) => expand_home(w),
             None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         }
+    }
+
+    /// Caminho do projeto ativo, se houver um nome que casa em `projects`.
+    pub fn active_project_path(&self) -> Option<PathBuf> {
+        let name = self.active_project.as_deref()?;
+        self.project_path(name)
+    }
+
+    pub fn project_path(&self, name: &str) -> Option<PathBuf> {
+        self.projects
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| expand_home(&p.path))
     }
 
     pub fn socket_path(&self) -> PathBuf {

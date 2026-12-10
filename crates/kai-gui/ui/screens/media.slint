@@ -69,7 +69,7 @@ export global MediaState {
 
 component OpBtn inherits Btn {
     in property <int> op;
-    kind: MediaState.op == root.op ? "primary" : "secondary";
+    kind: MediaState.op == root.op ? "selected" : "secondary";
     compact: true;
     horizontal-stretch: 1;
     clicked => { MediaState.op = root.op; }
@@ -121,12 +121,11 @@ export component MediaScreen inherits Rectangle {
             padding: Theme.sp-4;
             spacing: Theme.sp-3;
             ScreenHeader {
-                title: "Mídia";
                 subtitle: "Imagem, voz, transcrição, visão, embeddings, decisões e modelos — direto pelo daemon.";
             }
 
             Card {
-                SectionTitle { text: "OPERAÇÃO"; }
+                SectionTitle { text: "Operação"; }
                 GridLayout {
                     spacing: Theme.sp-2;
                     Row {
@@ -149,7 +148,7 @@ export component MediaScreen inherits Rectangle {
             }
 
             Card {
-                SectionTitle { text: "PARÂMETROS"; }
+                SectionTitle { text: "Parâmetros"; }
                 HorizontalLayout {
                     spacing: Theme.sp-2;
                     Field {
@@ -274,7 +273,7 @@ export component MediaScreen inherits Rectangle {
                 accessible-label: "Resultado";
                 HorizontalLayout {
                     spacing: Theme.sp-2;
-                    SectionTitle { text: "RESULTADO"; horizontal-stretch: 1; vertical-alignment: center; }
+                    SectionTitle { text: "Resultado"; horizontal-stretch: 1; vertical-alignment: center; }
                     if r.file != "": Btn {
                         text: "Abrir arquivo gerado";
                         icon: Icons.media;

@@ -1,4 +1,4 @@
-// Janela principal: fundo vivo, navegação adaptativa, barra superior e telas.
+// Janela principal: navegação adaptativa, barra superior, telas e atalhos.
 
 // Fontes embutidas (SIL OFL 1.1; licenças em ui/fonts/).
 import "fonts/Inter-Regular.ttf";
@@ -35,36 +35,6 @@ export { ChatState, ApprovalsState, SessionsState, JobsState, MemoryState, Provi
 export { ToolsState, TokensState, MediaState, DaemonState, AuditState, SettingsState }
 export { AboutState, OnboardingState }
 
-// Fundo: gradiente + formas coloridas lentas, para o vidro ter o que desfocar.
-component Backdrop inherits Rectangle {
-    background: @linear-gradient(160deg, Theme.bg-1 0%, Theme.bg-2 100%);
-    property <float> t: Theme.reduce-motion ? 0 : animation-tick() / 1ms / 26000;
-    Rectangle {
-        width: max(parent.width, parent.height) * 0.75;
-        height: self.width;
-        x: parent.width * (0.05 + 0.04 * Math.sin(t * 360deg)) - self.width * 0.3;
-        y: -self.height * 0.35 + parent.height * 0.03 * Math.cos(t * 360deg);
-        border-radius: self.width / 2;
-        background: @radial-gradient(circle, Theme.blob-1 0%, transparent 70%);
-    }
-    Rectangle {
-        width: max(parent.width, parent.height) * 0.7;
-        height: self.width;
-        x: parent.width * (0.62 + 0.05 * Math.cos(t * 360deg * 0.8));
-        y: parent.height * (0.35 + 0.04 * Math.sin(t * 360deg * 0.8)) - self.height * 0.2;
-        border-radius: self.width / 2;
-        background: @radial-gradient(circle, Theme.blob-2 0%, transparent 70%);
-    }
-    Rectangle {
-        width: max(parent.width, parent.height) * 0.55;
-        height: self.width;
-        x: parent.width * 0.25;
-        y: parent.height * (0.72 + 0.05 * Math.sin(t * 360deg * 1.3));
-        border-radius: self.width / 2;
-        background: @radial-gradient(circle, Theme.blob-3 0%, transparent 70%);
-    }
-}
-
 export component AppWindow inherits Window {
     title: "kAI Assistant";
     icon: Icons.logo;
@@ -75,6 +45,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-1;
     default-font-size: Theme.fs-body;
     default-font-family: Theme.font;
+    forward-focus: shortcuts;
 
     // Classe de largura atual, exposta para testes e para o host.
     out property <int> layout-class: Breakpoints.class(root.width);
@@ -110,7 +81,23 @@ export component AppWindow inherits Window {
         AppState.nav-open = false;
     }
 
-    Backdrop { }
+    // Atalhos globais. Ctrl+1…9 segue a ordem da navegação.
+    shortcuts := FocusScope {
+    capture-key-pressed(e) => {
+        if (!e.modifiers.control || AppState.onboarding-open) { return reject; }
+        if (e.text == "n") { root.go("chat"); ChatState.new-session(); return accept; }
+        if (e.text == ",") { root.go("settings"); return accept; }
+        if (e.text == "1") { root.go("chat"); return accept; }
+        if (e.text == "2") { root.go("approvals"); return accept; }
+        if (e.text == "3") { root.go("sessions"); return accept; }
+        if (e.text == "4") { root.go("jobs"); return accept; }
+        if (e.text == "5") { root.go("memory"); return accept; }
+        if (e.text == "6") { root.go("media"); return accept; }
+        if (e.text == "7") { root.go("providers"); return accept; }
+        if (e.text == "8") { root.go("tools"); return accept; }
+        if (e.text == "9") { root.go("tokens"); return accept; }
+        return reject;
+    }
 
     // Navegação embutida no layout.
     docked := Glass {
@@ -140,10 +127,13 @@ export component AppWindow inherits Window {
         VerticalLayout {
             spacing: Theme.sp-2;
             // Barra superior
-            Glass {
-                height: 54px;
-                blur: true;
-                radius: Theme.radius-l;
+            Rectangle {
+                height: 48px;
+                Rectangle {
+                    y: parent.height - self.height;
+                    height: 1px;
+                    background: Theme.separator;
+                }
                 HorizontalLayout {
                     padding-left: Theme.sp-2;
                     padding-right: Theme.sp-3;
@@ -166,7 +156,7 @@ export component AppWindow inherits Window {
                             : "Sobre";
                         color: Theme.text;
                         font-size: Theme.fs-title;
-                        font-weight: 650;
+                        font-weight: 600;
                         vertical-alignment: center;
                         overflow: elide;
                     }
@@ -301,5 +291,6 @@ export component AppWindow inherits Window {
             x: (root.width - self.width) / 2;
             y: (root.height - self.height) / 2;
         }
+    }
     }
 }
