@@ -188,6 +188,96 @@ fn validate_config(cfg: &Config) -> Result<()> {
             bail!("active_project aponta para projeto inexistente: {active}");
         }
     }
+    validate_routing(&cfg.routing, &cfg.providers)?;
+    Ok(())
+}
+
+/// Validação das cadeias e das categorias (rotas de decisão) em português
+/// claro, para a GUI poder mostrar o erro sem traduzir. Cadeia vazia só é
+/// recusada nas categorias: `default` vazia cai no primeiro provedor
+/// (`effective_route`) e regra vazia é ignorada pelo roteador — comportamento
+/// histórico preservado.
+fn validate_routing(routing: &RoutingCfg, providers: &[ProviderCfg]) -> Result<()> {
+    fn check_chain(
+        chain: &[kai_providers::RouteTarget],
+        providers: &[ProviderCfg],
+        onde: &str,
+    ) -> Result<()> {
+        for t in chain {
+            let provider = t.provider.trim();
+            let model = t.model.trim();
+            if provider.is_empty() {
+                bail!("{onde}: provedor vazio na cadeia (use provedor/modelo)");
+            }
+            if model.is_empty() {
+                bail!("{onde}: modelo vazio para o provedor '{provider}'");
+            }
+            let Some(cfg) = providers.iter().find(|p| p.name == provider) else {
+                bail!(
+                    "{onde}: provedor '{provider}' não está configurado \
+                     (configure-o em Provedores ou corrija a cadeia)"
+                );
+            };
+            // Modelo só é conferido contra a lista quando o provedor declara
+            // modelos; sem declaração, quem sabe a catálogo é o endpoint.
+            if !cfg.models.is_empty()
+                && cfg.model.as_deref() != Some(model)
+                && !cfg.models.iter().any(|m| m.id == model)
+            {
+                bail!(
+                    "{onde}: modelo '{model}' não está entre os modelos declarados \
+                     do provedor '{provider}' (use um deles ou declare-o no provedor)"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    check_chain(&routing.default, providers, "cadeia padrão")?;
+    check_chain(&routing.local_only, providers, "cadeia somente local")?;
+    for (i, rule) in routing.rules.iter().enumerate() {
+        check_chain(&rule.chain, providers, &format!("regra {}", i + 1))?;
+    }
+    if let Some(d) = &routing.decision {
+        if !(0.0..=1.0).contains(&d.min_confidence) {
+            bail!(
+                "routing.decision: confiança mínima inválida ({}) — use um valor entre 0 e 1",
+                d.min_confidence
+            );
+        }
+        let judge = d.provider.trim();
+        if !judge.is_empty() && !providers.iter().any(|p| p.name == judge) {
+            bail!(
+                "routing.decision: provedor do modelo julgador '{judge}' não está \
+                 configurado (configure-o em Provedores ou corrija em Roteamento)"
+            );
+        }
+        let mut seen = std::collections::HashSet::new();
+        for r in &d.routes {
+            let name = r.name.trim();
+            if name.is_empty() {
+                bail!("categoria de roteamento sem nome (toda categoria precisa de um nome)");
+            }
+            if !seen.insert(name.to_lowercase()) {
+                bail!("categoria duplicada: '{name}' já existe — renomeie uma delas");
+            }
+            if r.chain.is_empty() {
+                bail!(
+                    "categoria '{name}' está sem modelos: adicione ao menos um \
+                     provedor/modelo à cadeia dela"
+                );
+            }
+            check_chain(&r.chain, providers, &format!("categoria '{name}'"))?;
+        }
+        if let Some(fb) = d.fallback_route.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if !d.routes.iter().any(|r| r.name.trim() == fb) {
+                bail!(
+                    "rota de reserva '{fb}' não existe entre as categorias \
+                     (escolha uma categoria criada ou deixe o padrão)"
+                );
+            }
+        }
+    }
     Ok(())
 }
 
@@ -700,7 +790,12 @@ pub fn section_set(app: &App, p: &Value, actor: &str) -> Result<Value> {
         "media" => check_strict::<MediaCfg>("media", &value)?,
         "memory" => check_strict::<MemoryCfg>("memory", &value)?,
         "token_opt" => check_strict::<TokenOptCfg>("token_opt", &value)?,
-        "routing" => check_strict::<RoutingCfg>("routing", &value)?,
+        "routing" => {
+            check_strict::<RoutingCfg>("routing", &value)?;
+            let parsed: RoutingCfg = serde_json::from_value(value.clone())
+                .map_err(|e| anyhow!("valor inválido para routing: {e}"))?;
+            validate_routing(&parsed, &app.cfg().providers)?;
+        }
         "daemon" => {
             check_strict::<DaemonCfg>("daemon", &value)?;
             if let Some(sock) = value.get("socket") {

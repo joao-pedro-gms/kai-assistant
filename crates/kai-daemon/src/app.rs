@@ -766,8 +766,10 @@ impl App {
                     "enabled": self.registry().decision.enabled,
                     "provider": self.registry().decision.provider,
                     "model": self.registry().decision.model,
+                    "instructions": self.registry().decision.instructions,
                     "min_confidence": self.registry().decision.min_confidence,
                     "cache_secs": self.registry().decision.cache_secs,
+                    "fallback_route": self.registry().decision.fallback_route,
                     "routes": self.registry().decision.routes.iter().map(|r| serde_json::json!({
                         "name": r.name, "description": r.description, "chain": r.chain,
                         "guards": {
@@ -898,8 +900,11 @@ fn build_registry(cfg: &Config, warnings: &mut Vec<String>) -> Registry {
                         .into(),
                 );
             }
-            reg.decision = decision;
         }
+        // Mesmo desligado, o registry guarda as rotas configuradas para que
+        // doctor/config.get mostrem o que a tela de roteamento salvou;
+        // `route_turn` continua ignorando quando `enabled` é falso.
+        reg.decision = decision;
     }
     reg
 }
