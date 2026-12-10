@@ -283,6 +283,152 @@ fn approval_request_updates_badge_and_plays_sound() {
 }
 
 #[test]
+fn composer_model_options_come_from_configured_providers() {
+    let h = H::new();
+    h.fake.respond_with(|c| {
+        if c.method == "provider.list" {
+            Ok(json!([
+                {"name": "openai", "kind": "openai", "model": "gpt-x"},
+                {"name": "local", "kind": "ollama", "model": null},
+                {"name": "or", "kind": "openrouter", "model": "or/free"}
+            ]))
+        } else {
+            daemon_with_session()(c)
+        }
+    });
+    h.connect();
+    let opts: Vec<String> = chat(&h)
+        .get_model_options()
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(
+        opts,
+        vec![
+            "Padrão (roteamento)".to_string(),
+            "openai · gpt-x".to_string(),
+            "or · or/free".to_string()
+        ]
+    );
+    assert!(h.fake.last("provider.list").is_some());
+}
+
+#[test]
+fn composer_selections_are_sent_when_picked_and_absent_by_default() {
+    let h = H::new();
+    h.fake.respond_with(|c| {
+        if c.method == "provider.list" {
+            Ok(json!([{"name": "openai", "kind": "openai", "model": "gpt-x"}]))
+        } else {
+            daemon_with_session()(c)
+        }
+    });
+    h.connect();
+    let st = chat(&h);
+    // Padrão: nenhum campo opcional no turno (comportamento de sempre).
+    st.set_draft("padrao".into());
+    press(&h.ui, "Enviar mensagem");
+    h.settle();
+    let params = h.fake.last("session.send").unwrap().params;
+    assert!(params.get("profile").is_none(), "{params}");
+    assert!(params.get("model").is_none(), "{params}");
+    assert!(params.get("reasoning_effort").is_none(), "{params}");
+    // Busy agora: sai do estado via evento de fim de run para poder reenviar.
+    h.event(
+        "s1",
+        "run.finished",
+        json!({"run_id": "r1", "status": "completed", "text": "ok"}),
+    );
+    // Escolhidos: profile, model "provedor/modelo" e reasoning_effort vão juntos.
+    st.invoke_model_picked(1);
+    st.invoke_effort_picked(2);
+    st.invoke_profile_picked(1);
+    st.set_draft("oi".into());
+    press(&h.ui, "Enviar mensagem");
+    h.settle();
+    let params = h.fake.last("session.send").unwrap().params;
+    assert_eq!(params["profile"], "job");
+    assert_eq!(params["model"], "openai/gpt-x");
+    assert_eq!(params["reasoning_effort"], "medium");
+    assert!(params.get("effort").is_none(), "{params}");
+}
+
+#[test]
+fn slash_skills_lists_locally_instead_of_sending_a_turn() {
+    let h = H::new();
+    h.fake.respond_with(|c| {
+        if c.method == "skills.list" {
+            Ok(json!({"skills": [
+                {"name": "slint", "description": "UI Slint"},
+                {"name": "revisao", "task": "revisar PR"}
+            ]}))
+        } else {
+            daemon_with_session()(c)
+        }
+    });
+    h.connect();
+    h.fake.clear();
+    chat(&h).set_draft("/skills".into());
+    press(&h.ui, "Enviar mensagem");
+    h.settle();
+    assert!(h.fake.last("skills.list").is_some());
+    assert!(h.fake.last("session.send").is_none(), "não gastou turno");
+    assert_eq!(chat(&h).get_draft(), "");
+    let all = texts(&h);
+    let notice = all
+        .iter()
+        .find(|(role, _)| role == "notice")
+        .expect("aviso");
+    assert!(notice.1.contains("slint"), "{}", notice.1);
+    assert!(notice.1.contains("revisao"), "{}", notice.1);
+    // O seletor @skill: foi populado a partir da mesma resposta.
+    let opts: Vec<String> = chat(&h)
+        .get_skill_names()
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(
+        opts,
+        vec![
+            "(inserir skill…)".to_string(),
+            "slint".into(),
+            "revisao".into()
+        ]
+    );
+    // Escolher uma insere "@skill:<nome> " no rascunho e volta ao índice 0.
+    chat(&h).invoke_skill_picked(2);
+    assert_eq!(chat(&h).get_draft(), "@skill:revisao ");
+    assert_eq!(chat(&h).get_skill_index(), 0);
+}
+
+#[test]
+fn slash_skills_without_daemon_support_shows_notice_not_turn() {
+    let h = H::new();
+    h.fake.respond_with(|c| {
+        if c.method == "skills.list" {
+            Err("método desconhecido: skills.list".into())
+        } else {
+            daemon_with_session()(c)
+        }
+    });
+    h.connect();
+    // A busca em segundo plano falhou em silêncio: nada na conversa, sem erro.
+    assert!(texts(&h).iter().all(|(role, _)| role != "notice"));
+    assert_eq!(chat(&h).get_error(), "");
+    h.fake.clear();
+    chat(&h).set_draft("/skills".into());
+    press(&h.ui, "Enviar mensagem");
+    h.settle();
+    assert!(h.fake.last("session.send").is_none());
+    let all = texts(&h);
+    assert!(
+        all.iter()
+            .any(|(role, t)| role == "notice" && t.contains("skills.list")),
+        "{all:?}"
+    );
+}
+
+#[test]
 fn sounds_respect_the_preference() {
     let h = H::new();
     h.fake.respond_with(daemon_with_session());

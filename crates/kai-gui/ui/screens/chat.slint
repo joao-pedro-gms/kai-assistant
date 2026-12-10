@@ -5,7 +5,7 @@ import { ScrollView, ComboBox, TextEdit } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { Icons } from "../icons.slint";
 import { AppState } from "../globals.slint";
-import { Glass, Btn, IconBtn, Badge, Caption, Body, Mono, EmptyState, Banner, Dot } from "../components/base.slint";
+import { Glass, Btn, IconBtn, Badge, Caption, Body, Mono, EmptyState, Banner, Dot, Choice } from "../components/base.slint";
 
 export struct TableRow {
     cells: [string],
@@ -56,6 +56,21 @@ export global ChatState {
     in-out property <string> draft;
     in property <int> scroll-token; // muda a cada mensagem nova → rola para o fim
 
+    // Seletores do compositor. Modelo: opções montadas pelo host a partir de
+    // provider.list (a primeira é o roteamento padrão). Esforço e perfil têm
+    // listas fixas. Não-padrão vira campo opcional do turno no session.send.
+    in property <[string]> model-options: ["Padrão (roteamento)"];
+    in-out property <int> model-index: 0;
+    in-out property <int> effort-index: 0;
+    in-out property <int> profile-index: 0;
+    // Skills conhecidas (skills.list): escolher insere "@skill:<nome> " no rascunho.
+    in property <[string]> skill-names: ["(nenhuma skill listada)"];
+    in-out property <int> skill-index: 0;
+
+    callback skill-picked(int);
+    callback model-picked(int);
+    callback effort-picked(int);
+    callback profile-picked(int);
     callback send(string);
     callback cancel();
     callback new-session();
@@ -372,6 +387,69 @@ export component ChatScreen inherits Rectangle {
                                 compact: true;
                                 clicked => { ChatState.remove-attachment(ai); }
                             }
+                        }
+                    }
+                }
+                if !narrow: HorizontalLayout {
+                    spacing: Theme.sp-2;
+                    Choice {
+                        label: "Modelo";
+                        horizontal-stretch: 3;
+                        options: ChatState.model-options;
+                        index <=> ChatState.model-index;
+                        picked(i) => { ChatState.model-picked(i); }
+                    }
+                    Choice {
+                        label: "Esforço";
+                        horizontal-stretch: 2;
+                        options: ["Padrão", "Baixo", "Médio", "Alto"];
+                        index <=> ChatState.effort-index;
+                        picked(i) => { ChatState.effort-picked(i); }
+                    }
+                    Choice {
+                        label: "Perfil do agente";
+                        horizontal-stretch: 2;
+                        options: ["Interativo (padrão)", "Job", "MCP"];
+                        index <=> ChatState.profile-index;
+                        picked(i) => { ChatState.profile-picked(i); }
+                    }
+                    Choice {
+                        label: "Skill (@skill:)";
+                        horizontal-stretch: 2;
+                        options: ChatState.skill-names;
+                        index <=> ChatState.skill-index;
+                        picked(i) => { ChatState.skill-picked(i); }
+                    }
+                }
+                if narrow: VerticalLayout {
+                    spacing: Theme.sp-1;
+                    Choice {
+                        label: "Skill (@skill:)";
+                        options: ChatState.skill-names;
+                        index <=> ChatState.skill-index;
+                        picked(i) => { ChatState.skill-picked(i); }
+                    }
+                    Choice {
+                        label: "Modelo";
+                        options: ChatState.model-options;
+                        index <=> ChatState.model-index;
+                        picked(i) => { ChatState.model-picked(i); }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.sp-2;
+                        Choice {
+                            label: "Esforço";
+                            horizontal-stretch: 1;
+                            options: ["Padrão", "Baixo", "Médio", "Alto"];
+                            index <=> ChatState.effort-index;
+                            picked(i) => { ChatState.effort-picked(i); }
+                        }
+                        Choice {
+                            label: "Perfil do agente";
+                            horizontal-stretch: 1;
+                            options: ["Interativo (padrão)", "Job", "MCP"];
+                            index <=> ChatState.profile-index;
+                            picked(i) => { ChatState.profile-picked(i); }
                         }
                     }
                 }

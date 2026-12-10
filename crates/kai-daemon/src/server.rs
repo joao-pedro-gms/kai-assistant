@@ -198,6 +198,12 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
                 st.set_controller(&sid, &controller)?;
             }
             let attachments = parse_attachments(app, p)?;
+            // Override por turno (opcionais, aditivos): `model` no formato
+            // "provedor/modelo" (o modelo pode conter '/'; o provedor é o
+            // primeiro segmento) e `reasoning_effort` low|medium|high.
+            // Sem eles, o turno segue o roteamento padrão como sempre.
+            let model_override = parse_model_override(p, &app.registry().names())?;
+            let reasoning_effort = parse_reasoning_effort(p)?;
             let run_id = run::spawn_run(
                 app.clone(),
                 sid.clone(),
@@ -205,6 +211,8 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
                 profile,
                 format!("client:{conn}"),
                 attachments,
+                model_override,
+                reasoning_effort,
             )?;
             if method == methods::ASK {
                 let text = wait_for_run(app, &sid, &run_id, 300)?;
@@ -489,6 +497,58 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
     }
 }
 
+/// Override de modelo por turno: `model` = `"provedor/modelo"` (o modelo
+/// pode conter `/`, ex.: `openrouter/openai/gpt-4o-mini`; o provedor é o
+/// primeiro segmento). Valida formato e existência do provedor; a lista de
+/// disponíveis só tem nomes (nada de segredo). Ausente/vazio = sem override.
+fn parse_model_override(p: &Value, available: &[String]) -> Result<Option<(String, String)>> {
+    let Some(raw) = p_str(p, "model") else {
+        return Ok(None);
+    };
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let Some((provider, model)) = raw.split_once('/') else {
+        return Err(anyhow!(
+            "parâmetro 'model' inválido: use provedor/modelo (ex.: openai/gpt-4o-mini)"
+        ));
+    };
+    let (provider, model) = (provider.trim(), model.trim());
+    if provider.is_empty() || model.is_empty() {
+        return Err(anyhow!(
+            "parâmetro 'model' inválido: use provedor/modelo (ex.: openai/gpt-4o-mini)"
+        ));
+    }
+    if !available.iter().any(|n| n == provider) {
+        return Err(anyhow!(
+            "provedor '{provider}' não configurado (disponíveis: {})",
+            available.join(", ")
+        ));
+    }
+    Ok(Some((provider.to_string(), model.to_string())))
+}
+
+/// Esforço de raciocínio por turno: `low|medium|high` (aceita os rótulos em
+/// português da interface). Vira `reasoning_effort` do `ChatRequest`.
+fn parse_reasoning_effort(p: &Value) -> Result<Option<String>> {
+    let Some(raw) = p_str(p, "reasoning_effort") else {
+        return Ok(None);
+    };
+    let effort = match raw.trim().to_lowercase().as_str() {
+        "" => return Ok(None),
+        "low" | "baixo" => "low",
+        "medium" | "medio" | "médio" => "medium",
+        "high" | "alto" => "high",
+        _ => {
+            return Err(anyhow!(
+                "parâmetro 'reasoning_effort' inválido: use low, medium ou high"
+            ))
+        }
+    };
+    Ok(Some(effort.to_string()))
+}
+
 fn parse_attachments(app: &Arc<App>, p: &Value) -> Result<Vec<Block>> {
     let mut out = Vec::new();
     let Some(arr) = p.get("attachments").and_then(|a| a.as_array()) else {
@@ -580,3 +640,73 @@ fn wait_for_run(app: &Arc<App>, session: &str, run_id: &str, timeout_secs: u64) 
 // Keep the DTOs referenced so a serialization change breaks the build here too.
 #[allow(dead_code)]
 fn _wire_types(_: SessionInfo, _: TurnInfo, _: ApprovalInfo, _: RunInfo, _: EventEnvelope) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn available() -> Vec<String> {
+        vec!["openai".into(), "openrouter".into(), "mock".into()]
+    }
+
+    #[test]
+    fn model_override_absent_or_empty_is_none() {
+        assert_eq!(
+            parse_model_override(&json!({}), &available()).unwrap(),
+            None
+        );
+        assert_eq!(
+            parse_model_override(&json!({"model": "  "}), &available()).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn model_override_splits_provider_from_model_with_slashes() {
+        let got = parse_model_override(
+            &json!({"model": "openrouter/openai/gpt-4o-mini"}),
+            &available(),
+        )
+        .unwrap();
+        assert_eq!(
+            got,
+            Some(("openrouter".into(), "openai/gpt-4o-mini".into()))
+        );
+    }
+
+    #[test]
+    fn model_override_rejects_bad_format_and_unknown_provider() {
+        let e = parse_model_override(&json!({"model": "gpt-4o-mini"}), &available())
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("provedor/modelo"), "{e}");
+        let e = parse_model_override(&json!({"model": "anthropic/claude"}), &available())
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("anthropic"), "{e}");
+        assert!(e.contains("openai"), "{e}"); // lista os disponíveis (só nomes)
+    }
+
+    #[test]
+    fn reasoning_effort_accepts_en_and_pt_and_rejects_rest() {
+        assert_eq!(parse_reasoning_effort(&json!({})).unwrap(), None);
+        for (raw, want) in [
+            ("low", "low"),
+            ("baixo", "low"),
+            ("medium", "medium"),
+            ("médio", "medium"),
+            ("ALTO", "high"),
+        ] {
+            assert_eq!(
+                parse_reasoning_effort(&json!({"reasoning_effort": raw})).unwrap(),
+                Some(want.to_string()),
+                "{raw}"
+            );
+        }
+        let e = parse_reasoning_effort(&json!({"reasoning_effort": "turbo"}))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("reasoning_effort"), "{e}");
+    }
+}

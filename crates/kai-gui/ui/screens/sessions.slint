@@ -116,6 +116,10 @@ component SessionList inherits VerticalLayout {
             padding-right: Theme.sp-2;
             for s in SessionsState.items: Rectangle {
                 property <bool> selected: s.id == SessionsState.selected-id;
+                // Altura pelo conteúdo: sem isto o layout vertical estica o
+                // cartão para preencher a viewport da rolagem (vazio gigante).
+                vertical-stretch: 0;
+                height: card-lay.preferred-height;
                 border-radius: Theme.radius-m;
                 background: selected ? Theme.accent.with-alpha(0.12) : touch.has-hover ? Theme.glass-hover : Theme.glass;
                 border-width: 1px;
@@ -126,8 +130,10 @@ component SessionList inherits VerticalLayout {
                     mouse-cursor: pointer;
                     clicked => { SessionsState.details(s.id); }
                 }
-                HorizontalLayout {
-                    padding: Theme.sp-3;
+                card-lay := HorizontalLayout {
+                    padding: Theme.sp-2;
+                    padding-left: Theme.sp-3;
+                    padding-right: Theme.sp-3;
                     spacing: Theme.sp-2;
                     VerticalLayout {
                         horizontal-stretch: 1;
@@ -137,7 +143,6 @@ component SessionList inherits VerticalLayout {
                             Body { text: s.title; font-weight: 600; wrap: no-wrap; overflow: elide; horizontal-stretch: 1; }
                             if s.profile != "interactive": Badge { text: s.profile; tone: Theme.text-2; }
                         }
-                        Caption { text: s.meta; }
                         Caption { text: s.cwd; font-family: Theme.mono; wrap: no-wrap; overflow: elide; }
                     }
                     VerticalLayout {

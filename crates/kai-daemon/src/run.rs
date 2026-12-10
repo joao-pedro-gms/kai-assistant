@@ -19,6 +19,10 @@ pub fn spawn_run(
     profile: Profile,
     provenance: String,
     attachments: Vec<Block>,
+    // `(provedor, modelo)` pedidos pelo cliente para este turno, se houver.
+    model_override: Option<(String, String)>,
+    // Esforço de raciocínio por turno (`low`/`medium`/`high`), se houver.
+    reasoning_effort: Option<String>,
 ) -> Result<String> {
     {
         let st = app.store.lock().unwrap();
@@ -49,7 +53,9 @@ pub fn spawn_run(
     app.emit(
         &session_id,
         "run.started",
-        json!({"run_id": run_id, "profile": format!("{profile:?}"), "prompt": prompt}),
+        json!({"run_id": run_id, "profile": format!("{profile:?}"), "prompt": prompt,
+               "model": model_override.as_ref().map(|(p, m)| format!("{p}/{m}")),
+               "reasoning_effort": reasoning_effort.as_ref()}),
     );
     let cancel = Arc::new(AtomicBool::new(false));
     app.runs
@@ -68,6 +74,8 @@ pub fn spawn_run(
             provenance,
             cancel,
             attachments,
+            model_override,
+            reasoning_effort,
         );
     });
     Ok(run_id)
@@ -83,6 +91,8 @@ fn execute_run(
     provenance: String,
     cancel: Arc<AtomicBool>,
     attachments: Vec<Block>,
+    model_override: Option<(String, String)>,
+    reasoning_effort: Option<String>,
 ) {
     // A Run inteira usa esta visão da configuração, mesmo que haja reload no meio.
     let live = app.live();
@@ -130,6 +140,8 @@ fn execute_run(
             needs_image_output: false,
         },
         policy,
+        model_override,
+        reasoning_effort,
     };
     let mut host = RunHost {
         app: app.clone(),
@@ -335,6 +347,9 @@ impl RunHost {
                 needs_image_output: false,
             },
             policy: self.app.policy_context(Profile::Job, Some(&child_sid)),
+            // Subagente roda na rota padrão, sem herdar o override do pai.
+            model_override: None,
+            reasoning_effort: None,
         };
         let mut child_host = RunHost {
             app: self.app.clone(),

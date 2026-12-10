@@ -234,12 +234,15 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
             let keep = kinds.contains(&current);
             let mut opts: Vec<SharedString> = vec![ALL_KINDS.into()];
             opts.extend(kinds.into_iter().map(SharedString::from));
-            st.set_kinds(ModelRc::new(VecModel::from(opts)));
-            st.set_kind(if keep {
-                current.into()
+            let chosen = if keep {
+                current.clone()
             } else {
-                ALL_KINDS.into()
-            });
+                ALL_KINDS.to_string()
+            };
+            let pos = opts.iter().position(|o| o.as_str() == chosen).unwrap_or(0);
+            st.set_kinds(ModelRc::new(VecModel::from(opts)));
+            st.set_kind(chosen.into());
+            st.set_kind_index(pos as i32);
             DATA.with(|d| {
                 let mut d = d.borrow_mut();
                 d.all = all;

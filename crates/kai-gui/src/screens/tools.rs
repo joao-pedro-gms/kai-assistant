@@ -16,6 +16,8 @@ thread_local! {
     /// Seção `routing` como veio do último `config.get` (para preservar o que
     /// a tela não edita: regras e roteador por decisão).
     static LOADED: RefCell<Value> = const { RefCell::new(Value::Null) };
+    /// Valores "provedor/modelo" dos modelos configurados (paralelo aos rótulos).
+    static CHAIN_VALUES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn wire(ctx: &Rc<Ctx>) {
@@ -30,6 +32,83 @@ pub fn wire(ctx: &Rc<Ctx>) {
     st.on_save_routing(move || with(&w, save_routing));
     let w = ctx.weak();
     st.on_revert_routing(move || with(&w, revert_routing));
+    let w = ctx.weak();
+    st.on_add_to_default_chain(move || with(&w, |c| add_picked_to_chain(c, false)));
+    let w = ctx.weak();
+    st.on_add_to_local_chain(move || with(&w, |c| add_picked_to_chain(c, true)));
+}
+
+/// Anexa o modelo escolhido ao fim da cadeia (sem duplicar a linha).
+fn add_picked_to_chain(ctx: &Ctx, local: bool) {
+    let ui = ctx.ui();
+    let st = ui.global::<ToolsState>();
+    let idx = st.get_chain_pick_index().max(0) as usize;
+    let Some(value) = CHAIN_VALUES.with(|v| v.borrow().get(idx).cloned()) else {
+        return;
+    };
+    let current = if local {
+        st.get_local_chain().to_string()
+    } else {
+        st.get_default_chain().to_string()
+    };
+    if current.lines().any(|l| l.trim() == value) {
+        return;
+    }
+    let next = if current.trim().is_empty() {
+        value
+    } else if current.ends_with('\n') {
+        format!("{current}{value}\n")
+    } else {
+        format!("{current}\n{value}\n")
+    };
+    if local {
+        st.set_local_chain(next.into());
+    } else {
+        st.set_default_chain(next.into());
+    }
+}
+
+/// Rótulos/valores do construtor de cadeia a partir dos provedores do config:
+/// um por provedor com modelo configurado; quando o modelo está entre os
+/// declarados do config, o rótulo ganha ctx e preço por 1M conhecidos.
+fn chain_options(providers: &Value) -> (Vec<String>, Vec<String>) {
+    let mut labels: Vec<String> = Vec::new();
+    let mut values: Vec<String> = Vec::new();
+    let Some(list) = providers.as_array() else {
+        return (labels, values);
+    };
+    for p in list {
+        let name = p["name"].as_str().unwrap_or("").trim();
+        let model = p["model"].as_str().unwrap_or("").trim();
+        if name.is_empty() || model.is_empty() {
+            continue;
+        }
+        let mut label = format!("{name} · {model}");
+        if let Some(decl) = p["models"]
+            .as_array()
+            .and_then(|a| a.iter().find(|m| m["id"].as_str() == Some(model)))
+        {
+            let ctx_len = decl["context"].as_u64().unwrap_or(0);
+            if ctx_len > 0 {
+                label.push_str(&format!(" · ctx {ctx_len}"));
+            }
+            let pin = decl["price_prompt"].as_f64().filter(|v| *v > 0.0);
+            let pout = decl["price_completion"].as_f64().filter(|v| *v > 0.0);
+            if pin.is_some() || pout.is_some() {
+                let fmt = |v: Option<f64>| match v {
+                    Some(v) => format!("{:.2}", v * 1_000_000.0).replace('.', ","),
+                    None => "—".to_string(),
+                };
+                label.push_str(&format!(" · US$ {}/{} por 1M", fmt(pin), fmt(pout)));
+            }
+        }
+        labels.push(label);
+        values.push(format!("{name}/{model}"));
+    }
+    if values.is_empty() {
+        labels = vec!["(nenhum modelo configurado)".to_string()];
+    }
+    (labels, values)
 }
 
 pub fn on_enter(ctx: &Ctx) {
@@ -45,8 +124,12 @@ pub fn on_enter(ctx: &Ctx) {
 /// (a GUI não depende de kai-policy). Só informativo: quem decide é a política.
 pub fn risk_of(name: &str) -> (&'static str, &'static str) {
     match name {
-        "fs.read" | "fs.list" | "fs.search" | "headroom.retrieve" => ("leitura", "low"),
-        "fs.write" => ("escrita em arquivo", "medium"),
+        "fs.read" | "fs.list" | "fs.search" | "fs.glob" | "skills.load" | "headroom.retrieve" => {
+            ("leitura", "low")
+        }
+        "fs.write" | "fs.edit" => ("escrita em arquivo", "medium"),
+        // Subagente roda outras ferramentas sob a mesma política: alto.
+        "agent.spawn" => ("subagente autônomo", "high"),
         "memory.write" => ("escrita na memória", "medium"),
         "shell.exec" => ("comando no shell", "high"),
         "http.get" => ("rede", "medium"),
@@ -209,6 +292,12 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
             let routing = v["routing"].clone();
             LOADED.with(|l| *l.borrow_mut() = routing.clone());
             load_routing(ctx, &routing);
+            let (labels, values) = chain_options(&v["providers"]);
+            CHAIN_VALUES.with(|c| *c.borrow_mut() = values);
+            let opts: Vec<slint::SharedString> =
+                labels.into_iter().map(slint::SharedString::from).collect();
+            st.set_chain_options(ModelRc::new(VecModel::from(opts)));
+            st.set_chain_pick_index(0);
         }
         ("explain", Ok(v)) => {
             st.set_explaining(false);
@@ -285,5 +374,21 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
             ctx.play(Sfx::Error);
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::risk_of;
+
+    #[test]
+    fn known_tools_have_their_policy_risk() {
+        // Espelha as classes da política: leitura, escrita, shell.
+        assert_eq!(risk_of("fs.glob"), ("leitura", "low"));
+        assert_eq!(risk_of("skills.load"), ("leitura", "low"));
+        assert_eq!(risk_of("fs.edit"), ("escrita em arquivo", "medium"));
+        assert_eq!(risk_of("agent.spawn"), ("subagente autônomo", "high"));
+        assert_eq!(risk_of("fs.read"), ("leitura", "low"));
+        assert_eq!(risk_of("qualquer.outra"), ("desconhecida", "high"));
     }
 }

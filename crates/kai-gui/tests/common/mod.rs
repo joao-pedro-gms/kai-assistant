@@ -37,7 +37,14 @@ pub fn type_into(ui: &impl i_slint_backend_testing::ElementRoot, label: &str, te
         .filter(|e| e.accessible_value().is_some())
         .collect();
     assert!(!found.is_empty(), "campo '{label}' não encontrado");
-    found[0].set_accessible_value(text);
+    // Vários controles podem partilhar o rótulo (ex.: o campo "Modelo" do
+    // onboarding e o ComboBox "Modelo" da Conversa, fora da tela visível):
+    // digitar é para o campo de texto, não para o combobox.
+    let target = found
+        .iter()
+        .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::TextInput))
+        .unwrap_or(&found[0]);
+    target.set_accessible_value(text);
 }
 
 pub fn sized<T: ComponentHandle>(ui: &T, width: f32) {

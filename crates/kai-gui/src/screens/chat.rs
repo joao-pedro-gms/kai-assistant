@@ -47,6 +47,16 @@ pub struct Model {
     pub attachments: Vec<(String, String)>,
     /// Mensagens cujos widgets já foram respondidos.
     pub answered: HashSet<usize>,
+    /// Valores dos modelos escolhíveis (paralelo aos rótulos da tela), no
+    /// formato "provedor/modelo" que o `session.send` aceita. Índice 0 = "".
+    pub model_values: Vec<String>,
+    /// Seleção do compositor; cada campo não-padrão vira parâmetro do turno
+    /// (`profile`, `model`, `reasoning_effort`). Índice 0 = ausente.
+    pub picked_model: usize,
+    pub picked_effort: usize,
+    pub picked_profile: usize,
+    /// Nomes das skills conhecidas (para o seletor `@skill:` do compositor).
+    pub skill_names: Vec<String>,
     rows: Rc<VecModel<Msg>>,
     charts: HashMap<(usize, usize, bool), Image>,
 }
@@ -133,6 +143,125 @@ pub fn wire(ctx: &Rc<Ctx>) {
     st.on_choose(move |mi, si, oi| with(&w, |c| choose(c, mi as usize, si as usize, oi as usize)));
     let w = ctx.weak();
     st.on_open_approvals(move || with(&w, |c| c.navigate("approvals")));
+    let w = ctx.weak();
+    st.on_model_picked(move |i| {
+        with(&w, |c| {
+            c.chat.borrow_mut().picked_model = i.max(0) as usize;
+        })
+    });
+    let w = ctx.weak();
+    st.on_effort_picked(move |i| {
+        with(&w, |c| {
+            c.chat.borrow_mut().picked_effort = i.max(0) as usize;
+        })
+    });
+    let w = ctx.weak();
+    st.on_profile_picked(move |i| {
+        with(&w, |c| {
+            c.chat.borrow_mut().picked_profile = i.max(0) as usize;
+        })
+    });
+    let w = ctx.weak();
+    st.on_skill_picked(move |i| {
+        with(&w, |c| {
+            // Insere "@skill:<nome> " no começo do rascunho e volta ao início
+            // da lista (a expansão acontece no daemon, como na CLI).
+            let name = c
+                .chat
+                .borrow()
+                .skill_names
+                .get((i.max(0) as usize).saturating_sub(1))
+                .cloned();
+            let ui = c.ui();
+            let st = ui.global::<ChatState>();
+            st.set_skill_index(0);
+            if let Some(name) = name {
+                let draft = st.get_draft().to_string();
+                let merged = if draft.trim().is_empty() {
+                    format!("@skill:{name} ")
+                } else {
+                    format!("@skill:{name} {draft}")
+                };
+                st.set_draft(merged.into());
+            }
+        })
+    });
+}
+
+/// Nomes (e descrições) de uma resposta de `skills.list`, em qualquer um dos
+/// formatos plausíveis: lista de objetos {name|id, description|task}, lista
+/// de strings, ou objeto {"skills": [...]}.
+fn skills_from(v: &Value) -> Vec<(String, String)> {
+    let list: Option<&Vec<Value>> = match v {
+        Value::Array(a) => Some(a),
+        _ => v["skills"].as_array(),
+    };
+    let Some(list) = list else { return Vec::new() };
+    list.iter()
+        .filter_map(|item| {
+            if let Some(name) = item.as_str() {
+                let name = name.trim();
+                return (!name.is_empty()).then(|| (name.to_string(), String::new()));
+            }
+            let name = item["name"]
+                .as_str()
+                .or_else(|| item["id"].as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if name.is_empty() {
+                return None;
+            }
+            let desc = item["description"]
+                .as_str()
+                .or_else(|| item["task"].as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            Some((name, desc))
+        })
+        .collect()
+}
+
+/// Guarda os nomes para o seletor e mostra a lista na conversa (quando
+/// `visible`, isto é, pedida pelo usuário com `/skills`).
+fn show_skills(ctx: &Ctx, v: &Value, visible: bool) {
+    let skills = skills_from(v);
+    {
+        let names: Vec<String> = skills.iter().map(|(n, _)| n.clone()).collect();
+        ctx.chat.borrow_mut().skill_names = names;
+    }
+    let mut labels = vec!["(nenhuma skill listada)".to_string()];
+    if !skills.is_empty() {
+        labels = std::iter::once("(inserir skill…)".to_string())
+            .chain(skills.iter().map(|(n, _)| n.clone()))
+            .collect();
+    }
+    let ui = ctx.ui();
+    let st = ui.global::<ChatState>();
+    st.set_skill_names(strings(labels));
+    st.set_skill_index(0);
+    if visible {
+        let text = if skills.is_empty() {
+            "Nenhuma skill cadastrada no daemon.".to_string()
+        } else {
+            let mut lines = vec![format!("{} skill(s) disponíveis:", skills.len())];
+            for (name, desc) in &skills {
+                lines.push(if desc.is_empty() {
+                    format!("- {name}")
+                } else {
+                    format!("- {name} — {desc}")
+                });
+            }
+            lines.join("\n")
+        };
+        let ts = String::new();
+        ctx.chat
+            .borrow_mut()
+            .msgs
+            .push(ChatMsg::new("notice", text, &ts));
+        sync_all(ctx);
+    }
 }
 
 /// Abre uma sessão pelo id (usado também pela tela de Sessões).
@@ -146,6 +275,10 @@ pub fn open_session(ctx: &Ctx, id: &str) {
 
 pub fn on_connected(ctx: &Ctx) {
     ctx.call("chat:sessions", methods::SESSION_LIST, json!({}));
+    // Modelos configurados dos provedores, para o seletor do compositor.
+    ctx.call("chat:providers", methods::PROVIDER_LIST, json!({}));
+    // Skills conhecidas, para o seletor "@skill:" (falha silenciosa).
+    ctx.call("chat:skills_prefetch", methods::SKILLS_LIST, json!({}));
 }
 
 /// Recarrega a lista de sessões (após criar/renomear em outra tela).
@@ -158,6 +291,13 @@ pub fn reload_sessions(ctx: &Ctx) {
 pub fn send(ctx: &Ctx, text: &str) {
     let prompt = text.trim().to_string();
     if prompt.is_empty() || ctx.chat.borrow().busy {
+        return;
+    }
+    // "/skills" é comando local da janela (como na CLI): lista as skills do
+    // daemon na própria conversa, sem gastar um turno do modelo.
+    if prompt.eq_ignore_ascii_case("/skills") {
+        ctx.call("chat:skills", methods::SKILLS_LIST, json!({}));
+        ctx.ui().global::<ChatState>().set_draft("".into());
         return;
     }
     let sid = ctx.chat.borrow().session_id();
@@ -187,6 +327,33 @@ fn submit(ctx: &Ctx, sid: &str, prompt: &str) {
     let mut params = json!({"session_id": sid, "prompt": prompt});
     if !attachments.is_empty() {
         params["attachments"] = Value::Array(attachments);
+    }
+    // Os três seletores do compositor viram campos opcionais do turno
+    // (session.send os lê de forma aditiva): perfil, modelo
+    // "provedor/modelo" e esforço. Padrão (índice 0) = campo ausente.
+    {
+        let m = ctx.chat.borrow();
+        match m.picked_profile {
+            1 => params["profile"] = json!("job"),
+            2 => params["profile"] = json!("mcp"),
+            _ => {}
+        }
+        if m.picked_model > 0 {
+            if let Some(model) = m.model_values.get(m.picked_model) {
+                if !model.is_empty() {
+                    params["model"] = json!(model);
+                }
+            }
+        }
+        let effort = match m.picked_effort {
+            1 => "low",
+            2 => "medium",
+            3 => "high",
+            _ => "",
+        };
+        if !effort.is_empty() {
+            params["reasoning_effort"] = json!(effort);
+        }
     }
     {
         let mut m = ctx.chat.borrow_mut();
@@ -312,6 +479,55 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
                 submit(ctx, &session.id, &p);
             }
         }
+        ("providers", Ok(v)) => {
+            // provider.list: [{name, model (configurado), ..}]. Sem modelo
+            // configurado, o provedor não entra: não há o que escolher.
+            let mut labels = vec!["Padrão (roteamento)".to_string()];
+            let mut values = vec![String::new()];
+            if let Some(items) = v.as_array() {
+                for item in items {
+                    let model = item["model"].as_str().unwrap_or("").trim();
+                    if model.is_empty() {
+                        continue;
+                    }
+                    let name = item["name"].as_str().unwrap_or("").trim();
+                    labels.push(if name.is_empty() {
+                        model.to_string()
+                    } else {
+                        format!("{name} · {model}")
+                    });
+                    // Valor do turno: "provedor/modelo" (o daemon separa no
+                    // primeiro '/'; o modelo pode conter '/' também).
+                    values.push(if name.is_empty() {
+                        model.to_string()
+                    } else {
+                        format!("{name}/{model}")
+                    });
+                }
+            }
+            let mut m = ctx.chat.borrow_mut();
+            if m.picked_model >= labels.len() {
+                m.picked_model = 0;
+            }
+            m.model_values = values;
+            drop(m);
+            let ui = ctx.ui();
+            let st = ui.global::<ChatState>();
+            st.set_model_options(strings(labels));
+            st.set_model_index(ctx.chat.borrow().picked_model as i32);
+        }
+        ("skills", Ok(v)) => show_skills(ctx, &v, true),
+        ("skills_prefetch", Ok(v)) => show_skills(ctx, &v, false),
+        ("skills", Err(e)) => {
+            // Falha ao listar: aviso visível na conversa, sem turno gasto.
+            ctx.chat.borrow_mut().msgs.push(ChatMsg::new(
+                "notice",
+                format!("Não foi possível listar as skills: {e}"),
+                "",
+            ));
+            sync_all(ctx);
+        }
+        ("skills_prefetch", Err(_)) => {}
         ("sent", Ok(v)) => {
             if let Some(r) = v["run_id"].as_str() {
                 ctx.chat.borrow_mut().run_id = Some(r.to_string());

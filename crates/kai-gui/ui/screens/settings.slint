@@ -8,7 +8,7 @@ import { Theme } from "../theme.slint";
 import { Icons } from "../icons.slint";
 import {
     Btn, IconBtn, Badge, Caption, Body, Mono, Card, ScreenHeader, SectionTitle,
-    Field, AreaField, Banner, KV
+    Field, AreaField, Banner, KV, Choice
 } from "../components/base.slint";
 
 // Linha com interruptor. Diferente do ToggleRow da base, o texto visível não
@@ -79,6 +79,16 @@ export global SettingsState {
     in-out property <string> max-tokens-per-call;
     in-out property <string> budget-tokens;
     in-out property <string> compact-at-tokens;
+    // Preset de limites: 0 conservador · 1 equilibrado · 2 estendido · 3 personalizado.
+    in-out property <int> limits-preset-index: 1;
+    in property <string> limits-summary;
+    in-out property <bool> limits-advanced: false;
+    // Modo dos limites: 0 = Fixo, 1 = Dinâmico (juiz pode estender até os tetos).
+    in-out property <int> limits-mode-index: 0;
+    in-out property <string> hard-max-steps;
+    in-out property <string> hard-budget-tokens;
+    // Timeout de aprovação por preset (segundos em approval-timeout).
+    in-out property <int> timeout-index: 1;
 
     // ---- editor avançado (JSON por seção)
     in property <string> section;
@@ -110,6 +120,10 @@ export global SettingsState {
     callback save-workspace();
     callback save-daemon();
     callback save-limits();
+    callback apply-limit-preset(int);
+    callback limits-mode-picked(int);
+    callback limits-edited();
+    callback timeout-picked(int);
     callback pick-section(string);
     callback save-section();
     callback add-rule();
@@ -249,10 +263,11 @@ export component SettingsScreen inherits Rectangle {
                 // ------------------------------------------------------- daemon
                 Card {
                     SectionTitle { text: "Daemon"; }
-                    Field {
-                        label: "Tempo limite de aprovação (segundos)";
-                        placeholder: "180";
-                        text <=> SettingsState.approval-timeout;
+                    Choice {
+                        label: "Tempo limite de aprovação";
+                        options: ["60 segundos", "180 segundos", "300 segundos", "600 segundos"];
+                        index <=> SettingsState.timeout-index;
+                        picked(i) => { SettingsState.timeout-picked(i); }
                     }
                     SwitchRow {
                         label: "Notificações da área de trabalho";
@@ -274,22 +289,53 @@ export component SettingsScreen inherits Rectangle {
                 // ------------------------------------------------------ limites
                 Card {
                     SectionTitle { text: "Limites do agente"; }
-                    if !narrow: HorizontalLayout {
-                        spacing: Theme.sp-3;
-                        Field { label: "Máximo de passos"; text <=> SettingsState.max-steps; }
-                        Field { label: "Tokens por chamada"; text <=> SettingsState.max-tokens-per-call; }
+                    Choice {
+                        label: "Modo dos limites";
+                        options: ["Fixo", "Dinâmico"];
+                        index <=> SettingsState.limits-mode-index;
+                        picked(i) => { SettingsState.limits-mode-picked(i); }
                     }
-                    if !narrow: HorizontalLayout {
-                        spacing: Theme.sp-3;
-                        Field { label: "Orçamento de tokens por execução"; text <=> SettingsState.budget-tokens; }
-                        Field { label: "Compactar a partir de (tokens)"; text <=> SettingsState.compact-at-tokens; }
+                    Choice {
+                        label: "Perfil de limites";
+                        options: ["Conservador", "Equilibrado", "Estendido", "Personalizado (avançado)"];
+                        index <=> SettingsState.limits-preset-index;
+                        picked(i) => { SettingsState.apply-limit-preset(i); }
                     }
-                    if narrow: VerticalLayout {
+                    if SettingsState.limits-summary != "": Caption { text: SettingsState.limits-summary; }
+                    HorizontalLayout {
+                        alignment: start;
+                        Btn {
+                            text: SettingsState.limits-advanced ? "Ocultar avançado" : "Avançado (valores)";
+                            tooltip: SettingsState.limits-advanced ? "Ocultar os valores individuais" : "Mostrar os valores individuais para ajustar";
+                            accessible-label: SettingsState.limits-advanced ? "Ocultar valores avançados dos limites" : "Avançado (valores dos limites)";
+                            kind: "ghost";
+                            compact: true;
+                            clicked => { SettingsState.limits-advanced = !SettingsState.limits-advanced; }
+                        }
+                    }
+                    if SettingsState.limits-advanced && !narrow: HorizontalLayout {
+                        spacing: Theme.sp-3;
+                        Field { label: "Máximo de passos"; text <=> SettingsState.max-steps; edited => { SettingsState.limits-edited(); } }
+                        Field { label: "Tokens por chamada"; text <=> SettingsState.max-tokens-per-call; edited => { SettingsState.limits-edited(); } }
+                    }
+                    if SettingsState.limits-advanced && !narrow: HorizontalLayout {
+                        spacing: Theme.sp-3;
+                        Field { label: "Orçamento de tokens por execução"; text <=> SettingsState.budget-tokens; edited => { SettingsState.limits-edited(); } }
+                        Field { label: "Compactar a partir de (tokens)"; text <=> SettingsState.compact-at-tokens; edited => { SettingsState.limits-edited(); } }
+                    }
+                    if SettingsState.limits-advanced && narrow: VerticalLayout {
                         spacing: Theme.sp-2;
-                        Field { label: "Máximo de passos"; text <=> SettingsState.max-steps; }
-                        Field { label: "Tokens por chamada"; text <=> SettingsState.max-tokens-per-call; }
-                        Field { label: "Orçamento de tokens por execução"; text <=> SettingsState.budget-tokens; }
-                        Field { label: "Compactar a partir de (tokens)"; text <=> SettingsState.compact-at-tokens; }
+                        Field { label: "Máximo de passos"; text <=> SettingsState.max-steps; edited => { SettingsState.limits-edited(); } }
+                        Field { label: "Tokens por chamada"; text <=> SettingsState.max-tokens-per-call; edited => { SettingsState.limits-edited(); } }
+                        Field { label: "Orçamento de tokens por execução"; text <=> SettingsState.budget-tokens; edited => { SettingsState.limits-edited(); } }
+                        Field { label: "Compactar a partir de (tokens)"; text <=> SettingsState.compact-at-tokens; edited => { SettingsState.limits-edited(); } }
+                        Field { label: "Teto absoluto de passos"; text <=> SettingsState.hard-max-steps; edited => { SettingsState.limits-edited(); } }
+                        Field { label: "Teto absoluto de orçamento (tokens)"; text <=> SettingsState.hard-budget-tokens; edited => { SettingsState.limits-edited(); } }
+                    }
+                    if SettingsState.limits-advanced && !narrow: HorizontalLayout {
+                        spacing: Theme.sp-3;
+                        Field { label: "Teto absoluto de passos"; text <=> SettingsState.hard-max-steps; edited => { SettingsState.limits-edited(); } }
+                        Field { label: "Teto absoluto de orçamento (tokens)"; text <=> SettingsState.hard-budget-tokens; edited => { SettingsState.limits-edited(); } }
                     }
                     HorizontalLayout {
                         alignment: end;

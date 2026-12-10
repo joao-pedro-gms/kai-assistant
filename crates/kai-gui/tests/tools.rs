@@ -232,6 +232,44 @@ fn revert_routing_restores_loaded_text() {
 }
 
 #[test]
+fn chain_builder_appends_configured_model_without_duplicates() {
+    let (h, over) = open();
+    *over.borrow_mut() = Box::new(|c| {
+        (c.method == "config.get").then(|| {
+            Ok(json!({
+                "providers": [
+                    {"name": "openai", "model": "gpt-x", "models": [
+                        {"id": "gpt-x", "context": 128000,
+                         "price_prompt": 0.000003, "price_completion": 0.000015}]},
+                    {"name": "local", "model": "llama", "models": []}
+                ],
+                "routing": routing()
+            }))
+        })
+    });
+    press(&h.ui, "Atualizar");
+    h.settle();
+    let opts: Vec<String> = st(&h)
+        .get_chain_options()
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(opts.len(), 2, "{opts:?}");
+    assert!(opts[0].contains("ctx 128000"), "{}", opts[0]);
+    assert!(opts[0].contains("US$ 3,00/15,00 por 1M"), "{}", opts[0]);
+    // local/llama ainda não está na cadeia padrão: anexa uma vez só.
+    st(&h).set_chain_pick_index(1);
+    st(&h).invoke_add_to_default_chain();
+    assert!(st(&h).get_default_chain().contains("local/llama"));
+    let before = st(&h).get_default_chain().to_string();
+    st(&h).invoke_add_to_default_chain();
+    assert_eq!(st(&h).get_default_chain().as_str(), before.as_str());
+    // E para a local funciona igual.
+    st(&h).invoke_add_to_local_chain();
+    assert!(st(&h).get_local_chain().contains("local/llama"));
+}
+
+#[test]
 fn narrow_layout_keeps_every_control() {
     let (h, _) = open();
     h.ui.window()

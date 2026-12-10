@@ -9,7 +9,7 @@
 
 use super::Reply;
 use crate::sound::Sfx;
-use crate::ui::{PresetRow, ProviderRow, ProvidersState};
+use crate::ui::{ModelOptionRow, PresetRow, ProviderRow, ProvidersState};
 use crate::{with, Ctx};
 use kai_protocol::methods;
 use serde_json::{json, Map, Value};
@@ -43,6 +43,18 @@ pub fn wire(ctx: &Rc<Ctx>) {
     st.on_delete_key(move |name| with(&w, |c| delete_key(c, &name)));
     let w = ctx.weak();
     st.on_test(move |name| with(&w, |c| test(c, &name)));
+    let w = ctx.weak();
+    st.on_open_model_picker(move || with(&w, open_model_picker));
+    let w = ctx.weak();
+    st.on_refresh_models(move || with(&w, refresh_models));
+    let w = ctx.weak();
+    st.on_pick_model(move |id| {
+        with(&w, |c| {
+            let ui = c.ui();
+            ui.global::<ProvidersState>().set_f_model(id);
+            ui.global::<ProvidersState>().set_model_picker_open(false);
+        })
+    });
 }
 
 pub fn on_enter(ctx: &Ctx) {
@@ -108,10 +120,117 @@ fn key_state_for_ref(key_ref: &str) -> (String, String) {
     }
 }
 
+/// Número > 0 de `m[key]` (preço/inteligência opcionais do contrato novo).
+fn positive(m: &Value, key: &str) -> Option<f64> {
+    m[key].as_f64().filter(|v| *v > 0.0)
+}
+
+/// Preço por 1M: prefere `price_in_per_1m`/`price_out_per_1m` (contrato com a
+/// frente de mídia); sem eles, deriva de `price_prompt`/`price_completion`
+/// (USD por token) que o `ModelInfo` atual já publica.
+fn price_per_1m(m: &Value) -> (Option<f64>, Option<f64>) {
+    let pin = positive(m, "price_in_per_1m")
+        .or_else(|| positive(m, "price_prompt").map(|v| v * 1_000_000.0));
+    let pout = positive(m, "price_out_per_1m")
+        .or_else(|| positive(m, "price_completion").map(|v| v * 1_000_000.0));
+    (pin, pout)
+}
+
+/// Índice de inteligência (`intelligence_index_for` na frente de mídia;
+/// chave tolerante a variantes enquanto o campo não chega).
+fn intelligence(m: &Value) -> Option<f64> {
+    ["intelligence_index", "intelligence", "intelligence_score"]
+        .iter()
+        .find_map(|k| positive(m, k))
+}
+
+/// "3,00" / "15,00" em pt-BR, sem agrupar milhares (preço por 1M costuma ser pequeno).
+fn brl2(v: f64) -> String {
+    format!("{v:.2}").replace('.', ",")
+}
+
+/// "ctx 128000 · entrada: text,image · saída: text · US$ 3,00/15,00 por 1M ·
+/// inteligência 55" — preço/inteligência viram "—" quando o backend não publica.
+fn model_meta(m: &Value, ctx_len: u64, input: &[String], output: &[String]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if ctx_len > 0 {
+        parts.push(format!("ctx {ctx_len}"));
+    }
+    if !input.is_empty() {
+        parts.push(format!("entrada: {}", input.join(",")));
+    }
+    if !output.is_empty() {
+        parts.push(format!("saída: {}", output.join(",")));
+    }
+    let (pin, pout) = price_per_1m(m);
+    let price = match (pin, pout) {
+        (Some(i), Some(o)) => format!("US$ {}/{} por 1M", brl2(i), brl2(o)),
+        (Some(i), None) => format!("US$ {}/— por 1M", brl2(i)),
+        (None, Some(o)) => format!("US$ —/{} por 1M", brl2(o)),
+        (None, None) => "preço —".to_string(),
+    };
+    parts.push(price);
+    parts.push(match intelligence(m) {
+        Some(v) if v.fract() == 0.0 => format!("inteligência {}", v as i64),
+        Some(v) => format!("inteligência {:.1}", v).replace('.', ","),
+        None => "inteligência —".to_string(),
+    });
+    parts.join(" · ")
+}
+
+fn strings_of(v: &Value) -> Vec<String> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Linha do seletor a partir de um `ModelInfo`/`ModelCfg` serializado.
+fn model_option(m: &Value) -> Option<ModelOptionRow> {
+    let id = m["id"].as_str().unwrap_or("").trim().to_string();
+    if id.is_empty() {
+        return None;
+    }
+    let name = m["name"].as_str().unwrap_or("").trim().to_string();
+    let ctx_len = m["context_length"]
+        .as_u64()
+        .or_else(|| m["context"].as_u64())
+        .unwrap_or(0);
+    let input = strings_of(&m["input_modalities"]);
+    let output = strings_of(&m["output_modalities"]);
+    // ModelCfg usa input/output em vez de *_modalities.
+    let input = if input.is_empty() {
+        strings_of(&m["input"])
+    } else {
+        input
+    };
+    let output = if output.is_empty() {
+        strings_of(&m["output"])
+    } else {
+        output
+    };
+    Some(ModelOptionRow {
+        id: id.clone().into(),
+        label: if name.is_empty() || name == id {
+            id.into()
+        } else {
+            name.into()
+        },
+        meta: model_meta(m, ctx_len, &input, &output).into(),
+    })
+}
+
 fn row_from(v: &Value) -> ProviderRow {
     let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
     let key_ref = s("api_key_ref");
     let (secret_name, key_state) = key_state_for_ref(&key_ref);
+    let declared: Vec<ModelOptionRow> = v["models"]
+        .as_array()
+        .map(|a| a.iter().filter_map(model_option).collect())
+        .unwrap_or_default();
     ProviderRow {
         name: s("name").into(),
         kind: s("kind").into(),
@@ -124,6 +243,7 @@ fn row_from(v: &Value) -> ProviderRow {
         test: SharedString::new(),
         test_level: SharedString::new(),
         confirm_remove: false,
+        declared_models: ModelRc::new(VecModel::from(declared)),
     }
 }
 
@@ -189,6 +309,11 @@ fn open_editor(ctx: &Ctx, is_new: bool, name: &str, kind: &str, model: &str, url
     st.set_f_base_url(url.into());
     st.set_f_key_ref(key.into());
     st.set_f_error("".into());
+    st.set_model_picker_open(false);
+    st.set_manual_model(false);
+    st.set_models_error("".into());
+    st.set_models_loading(false);
+    st.set_model_options(ModelRc::default());
     st.set_adding(false);
     st.set_editing(true);
 }
@@ -197,7 +322,59 @@ fn close_editor(ctx: &Ctx) {
     let ui = ctx.ui();
     let st = ui.global::<ProvidersState>();
     st.set_editing(false);
+    st.set_model_picker_open(false);
     st.set_f_error("".into());
+}
+
+/// Nome registrado no daemon para consultar `media.models`: ao editar é o
+/// nome do provedor; ao criar, o tipo (preset) costuma ser o nome registrado
+/// (o nome novo ainda não existe no daemon). Se nenhum dos dois existir, o
+/// daemon responde erro e a digitação manual continua disponível.
+fn picker_provider_name(st: &ProvidersState) -> String {
+    if !st.get_is_new() && !st.get_f_name().is_empty() {
+        st.get_f_name().to_string()
+    } else if !st.get_f_kind().is_empty() {
+        st.get_f_kind().to_string()
+    } else {
+        st.get_f_name().to_string()
+    }
+}
+
+fn open_model_picker(ctx: &Ctx) {
+    let ui = ctx.ui();
+    let st = ui.global::<ProvidersState>();
+    st.set_model_picker_open(true);
+    // Semeia com os modelos declarados no config (sem rede) e depois busca
+    // o catálogo do endpoint; a resposta mescla sem duplicar.
+    let name = st.get_f_name().to_string();
+    let seeded: Vec<ModelOptionRow> = rows(ctx)
+        .iter()
+        .find(|r| r.name == name)
+        .map(|r| r.declared_models.iter().collect::<Vec<_>>())
+        .unwrap_or_default();
+    st.set_model_options(ModelRc::new(VecModel::from(seeded)));
+    refresh_models(ctx);
+}
+
+fn refresh_models(ctx: &Ctx) {
+    let ui = ctx.ui();
+    let st = ui.global::<ProvidersState>();
+    let target = picker_provider_name(&st);
+    if target.trim().is_empty() {
+        st.set_models_error(
+            "Informe o nome/tipo do provedor antes de listar os modelos; ou digite o modelo manualmente."
+                .into(),
+        );
+        return;
+    }
+    st.set_models_provider(target.clone().into());
+    st.set_models_loading(true);
+    st.set_models_error("".into());
+    ctx.call(
+        "providers:models",
+        methods::MEDIA_MODELS,
+        json!({"provider": target, "modality": "text", "limit": 200}),
+    );
 }
 
 fn use_preset(ctx: &Ctx, id: &str) {
@@ -396,6 +573,32 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
                 })
                 .unwrap_or_default();
             st.set_presets(ModelRc::new(VecModel::from(list)));
+        }
+        ("models", Ok(v)) => {
+            st.set_models_loading(false);
+            st.set_models_error("".into());
+            let mut opts: Vec<ModelOptionRow> = st.get_model_options().iter().collect();
+            if let Some(list) = v["models"].as_array() {
+                for m in list.iter().filter_map(model_option) {
+                    if !opts.iter().any(|o| o.id == m.id) {
+                        opts.push(m);
+                    }
+                    if opts.len() >= 200 {
+                        break;
+                    }
+                }
+            }
+            st.set_model_options(ModelRc::new(VecModel::from(opts)));
+        }
+        ("models", Err(e)) => {
+            st.set_models_loading(false);
+            st.set_models_error(
+                format!(
+                    "Não foi possível listar os modelos: {e} Digite o modelo manualmente abaixo."
+                )
+                .into(),
+            );
+            ctx.play(Sfx::Error);
         }
         ("secret_status", Ok(v)) => {
             let model = st.get_items();
