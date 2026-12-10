@@ -187,7 +187,96 @@ pub fn confine(raw: &str, cwd: &Path) -> Result<PathBuf> {
     Ok(resolved)
 }
 
+/// Bubblewrap opt-in para `shell.exec` (Fase 8). Default desligado =
+/// comportamento honesto atual (sem sandbox: política/auditoria apenas).
+/// Ligado, sem rede salvo `network`, home somente-leitura exceto o
+/// workspace montado gravável, e falha fechada se o `bwrap` faltar.
+#[derive(Debug, Clone, Default)]
+pub struct ShellSandbox {
+    pub enabled: bool,
+    pub network: bool,
+    pub binary: Option<String>,
+}
+
+impl ShellSandbox {
+    pub fn binary(&self) -> &str {
+        self.binary.as_deref().unwrap_or("bwrap")
+    }
+}
+
+/// Variáveis que o shell herda (allowlist, igual ao modo sem sandbox).
+pub const SHELL_ENV_ALLOWLIST: &[&str] = &[
+    "PATH", "HOME", "LANG", "LC_ALL", "TERM", "USER", "SHELL", "TMPDIR",
+];
+
+pub fn shell_env_allowlist() -> Vec<(String, String)> {
+    SHELL_ENV_ALLOWLIST
+        .iter()
+        .filter_map(|k| std::env::var(k).ok().map(|v| ((*k).to_string(), v)))
+        .collect()
+}
+
+/// Monta o argv do `bwrap` (sem o binário). Ordem importa: binds posteriores
+/// sobrepõem os anteriores — `/` RO, home RO, workspace gravável por último.
+pub fn bwrap_args(
+    command: &str,
+    cwd: &Path,
+    home: Option<&Path>,
+    network: bool,
+    envs: &[(String, String)],
+) -> Vec<String> {
+    let mut a: Vec<String> = [
+        "--die-with-parent",
+        "--ro-bind", "/", "/",
+        "--proc", "/proc",
+        "--dev", "/dev",
+        "--tmpfs", "/tmp",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    if !network {
+        a.push("--unshare-net".into());
+    }
+    if let Some(h) = home {
+        if h.as_os_str() != "/" {
+            a.push("--ro-bind".into());
+            a.push(h.display().to_string());
+            a.push(h.display().to_string());
+        }
+    }
+    let cwd_s = cwd.display().to_string();
+    a.push("--bind".into());
+    a.push(cwd_s.clone());
+    a.push(cwd_s.clone());
+    a.push("--chdir".into());
+    a.push(cwd_s);
+    a.push("--clearenv".into());
+    for (k, v) in envs {
+        if SHELL_ENV_ALLOWLIST.contains(&k.as_str()) {
+            a.push("--setenv".into());
+            a.push(k.clone());
+            a.push(v.clone());
+        }
+    }
+    a.push("--".into());
+    a.push("sh".into());
+    a.push("-c".into());
+    a.push(command.into());
+    a
+}
+
 pub fn execute(tool: &str, args: &Value, cwd: &Path, cancel: &AtomicBool) -> ToolOutput {
+    execute_with(tool, args, cwd, cancel, &ShellSandbox::default())
+}
+
+pub fn execute_with(
+    tool: &str,
+    args: &Value,
+    cwd: &Path,
+    cancel: &AtomicBool,
+    sandbox: &ShellSandbox,
+) -> ToolOutput {
     match tool {
         "fs.read" => match confine(arg(args, "path"), cwd).and_then(|p| read_text(&p)) {
             Ok(mut s) => {
@@ -240,6 +329,7 @@ pub fn execute(tool: &str, args: &Value, cwd: &Path, cancel: &AtomicBool) -> Too
                 cwd,
                 Duration::from_secs(timeout),
                 cancel,
+                sandbox,
             )
         }
         "http.get" => match http_get(arg(args, "url")) {
@@ -583,7 +673,13 @@ fn create_capture_file(tag: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
     Err(last_err.unwrap_or_else(|| std::io::Error::other("sem nome livre")))
 }
 
-fn run_shell(command: &str, cwd: &Path, timeout: Duration, cancel: &AtomicBool) -> ToolOutput {
+fn run_shell(
+    command: &str,
+    cwd: &Path,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    sandbox: &ShellSandbox,
+) -> ToolOutput {
     if command.trim().is_empty() {
         return ToolOutput::err("comando vazio");
     }
@@ -598,19 +694,34 @@ fn run_shell(command: &str, cwd: &Path, timeout: Duration, cancel: &AtomicBool) 
             return ToolOutput::err(format!("falha ao criar arquivo de erro: {e}"));
         }
     };
-    let mut cmd = Command::new("sh");
-    cmd.arg("-c")
-        .arg(command)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
+    let envs = shell_env_allowlist();
+    let mut cmd = if sandbox.enabled {
+        // Fail-closed: habilitado sem bwrap nunca cai para execução direta.
+        let bin = sandbox.binary().to_string();
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let cwd_abs = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+        let mut c = Command::new(&bin);
+        c.args(bwrap_args(
+            command,
+            &cwd_abs,
+            home.as_deref(),
+            sandbox.network,
+            &envs,
+        ))
+        .current_dir(&cwd_abs);
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.arg("-c").arg(command).current_dir(cwd);
+        c
+    };
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::from(out))
         .stderr(Stdio::from(err))
         .env_clear();
-    for key in [
-        "PATH", "HOME", "LANG", "LC_ALL", "TERM", "USER", "SHELL", "TMPDIR",
-    ] {
-        if let Ok(v) = std::env::var(key) {
-            cmd.env(key, v);
+    if !sandbox.enabled {
+        for (k, v) in &envs {
+            cmd.env(k, v);
         }
     }
     let mut child = match cmd.spawn() {
@@ -618,6 +729,12 @@ fn run_shell(command: &str, cwd: &Path, timeout: Duration, cancel: &AtomicBool) 
         Err(e) => {
             let _ = std::fs::remove_file(&out_path);
             let _ = std::fs::remove_file(&err_path);
+            if sandbox.enabled {
+                return ToolOutput::err(format!(
+                    "bubblewrap habilitado mas '{}' não pôde ser executado ({e}); execução recusada (fail-closed, sem fallback para shell direto)",
+                    sandbox.binary()
+                ));
+            }
             return ToolOutput::err(format!("falha ao executar: {e}"));
         }
     };
@@ -784,6 +901,74 @@ mod tests {
         );
         assert!(out.is_error);
         assert!(out.content.contains("timeout"));
+    }
+
+    #[test]
+    fn bwrap_args_home_ro_workspace_rw_no_net_by_default() {
+        let cwd = Path::new("/home/u/ws");
+        let home = Path::new("/home/u");
+        let envs = vec![
+            ("PATH".into(), "/usr/bin".into()),
+            ("KAI_TEST_SECRET".into(), "x".into()),
+        ];
+        let args = bwrap_args("echo oi", cwd, Some(home), false, &envs);
+        let joined = args.join(" ");
+        assert!(joined.contains("--unshare-net"), "{joined}");
+        assert!(joined.contains("--clearenv"), "{joined}");
+        let ro_home = args.windows(3).position(|w| w == ["--ro-bind", "/home/u", "/home/u"]).expect("home RO");
+        let rw_ws = args.windows(3).position(|w| w == ["--bind", "/home/u/ws", "/home/u/ws"]).expect("workspace RW");
+        assert!(ro_home < rw_ws, "bind do workspace deve vir depois do home RO: {joined}");
+        assert!(args.iter().any(|a| a == "PATH"));
+        assert!(!args.iter().any(|a| a == "KAI_TEST_SECRET"), "env fora da allowlist: {joined}");
+        assert!(args.ends_with(&["sh".to_string(), "-c".into(), "echo oi".into()]), "{joined}");
+        // Com rede explicitamente ligada, some o --unshare-net.
+        let net = bwrap_args("echo oi", cwd, Some(home), true, &envs);
+        assert!(!net.iter().any(|a| a == "--unshare-net"));
+    }
+
+    #[test]
+    fn bwrap_real_execution_confines_home_and_allows_workspace() {
+        let bin = ["/usr/bin/bwrap", "/bin/bwrap"]
+            .iter()
+            .find(|p| Path::new(p).exists())
+            .map(|p| p.to_string())
+            .or_else(|| {
+                std::env::var_os("PATH").and_then(|path| {
+                    std::env::split_paths(&path)
+                        .map(|d| d.join("bwrap"))
+                        .find(|c| c.exists())
+                        .map(|p| p.display().to_string())
+                })
+            });
+        let Some(bin) = bin else {
+            eprintln!("SKIP: bwrap não encontrado neste ambiente");
+            return;
+        };
+        let dir = tmpdir();
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let ws = dir.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let prev_home = std::env::var_os("HOME");
+        std::env::set_var("HOME", &home);
+        let sandbox = ShellSandbox {
+            enabled: true,
+            network: false,
+            binary: Some(bin),
+        };
+        let c = AtomicBool::new(false);
+        let out = execute_with(
+            "shell.exec",
+            &json!({"command": "echo ola; echo dentro > dentro.txt; echo fora > \"$HOME/fora.txt\"; echo depois"}),
+            &ws,
+            &c,
+            &sandbox,
+        );
+        if let Some(h) = prev_home { std::env::set_var("HOME", h); }
+        assert!(out.content.contains("ola"), "{}", out.content);
+        assert!(ws.join("dentro.txt").exists(), "workspace deve ser gravável: {}", out.content);
+        assert!(!home.join("fora.txt").exists(), "home RO deve barrar escrita: {}", out.content);
+        assert!(out.content.contains("Read-only file system") || out.content.contains("depois"), "{}", out.content);
     }
 
     #[test]

@@ -295,7 +295,8 @@ kai tokens headroom-install               # venv Python com headroom-ai (uv)
 - Leitura no workspace: permitida. Escrita no workspace e shell: **Perguntar**. Segredos do sistema, `sudo`, destruição ampla, escrita fora do workspace: **Negar** (não contornável por aprovação).
 - Timeout de aprovação = **Negar**. Job nunca ganha privilégio por ausência do usuário; o que exigiria aprovação vira negado + revisão.
 - Conteúdo de arquivo/web/MCP é dado não confiável: não rebaixa classificação de ação.
-- **O shell do MVP não é sandbox**: roda como o usuário, com política e auditoria. Contenção real (bubblewrap/Landlock) é a fase de hardening — a comunicação do produto não promete isolamento que ainda não existe.
+- **O shell não é sandbox por padrão**: roda como o usuário, com política e auditoria. Só com `shell.sandbox_bwrap: true` na config o `shell.exec` roda via bubblewrap (home somente-leitura exceto o workspace montado gravável, sem rede salvo `shell.sandbox_network: true`, fail-closed se o `bwrap` não existir) — e só nesse modo o produto pode dizer "sandbox" quanto ao shell. Sem a flag, a comunicação honesta continua sendo política/auditoria, não contenção. Landlock e contenção das demais ferramentas seguem fora.
+- **Ferramentas MCP passam por revisão de esquema**: ao (re)conectar, ferramenta nova ou com esquema (`inputSchema`) diferente do último aprovado **não** é exposta ao modelo nem chamável. Veja com `kai mcp pending` e aprove o esquema atual com `kai mcp approve <servidor> <ferramenta>` (o hash aprovado persiste no SQLite; esquema igual ao aprovado passa direto nas reconexões).
 
 ## Testes
 
@@ -316,7 +317,7 @@ Os testes de integração cobrem: streaming, persistência, aprovação permitid
 | Provedores (OpenAI-compat, Anthropic, Gemini, Ollama, mock) | implementado; adaptadores cobertos por testes com servidor HTTP local |
 | Política, perfis, jobs autônomos | implementado e testado |
 | Memória FTS5, Skills | implementado e testado |
-| MCP cliente e servidor stdio | implementado e testado (revisão de mudança de esquema de tool ainda pendente) |
+| MCP cliente e servidor stdio | implementado e testado, com portão de revisão de esquema (nova/alterada fica pendente até `kai mcp approve`; hash persistido no SQLite) |
 | OpenRouter multimodal (imagem, áudio, embeddings, TTS, transcrição, decisions, rerank) | implementado e testado offline (mock + servidor stub); chamadas reais exigem chave/créditos do usuário |
 | Roteamento por modelo de decisão (rotas nomeadas, guardas, confiança, cache, fallback) | implementado e testado (unit + e2e com provedor `decisions` mock) |
 | Presets de planos: OpenCode Go, Ollama Cloud, MiniMax Token Plan, Kimi for Coding, Claude Agent | implementado e testado (stub HTTP real: protocolo, base URL, auth e headers por preset) |
@@ -329,7 +330,7 @@ Os testes de integração cobrem: streaming, persistência, aprovação permitid
 | GUI nativa | implementada em **Slint 1.19 + Skia** (ADR-0016, substitui egui/ADR-0014): vidro contido claro/escuro ao vivo, 3 breakpoints (`<760px` / `760..1120px` / `>=1120px`), 14 telas com paridade CLI/TUI, edição ao vivo de config/segredos/política via daemon, onboarding guiado, `kai-widgets` (blocos interativos e gráficos SVG sem permissão de aprovação), sons ElevenLabs embutidos, AccessKit e `AboutSlint` (Royalty-free 2.0); `kai-motion` mantido na TUI. Tray (`StatusNotifierItem`) ainda não; notificações vêm do daemon |
 | Extensões WASM (Wasmtime/WIT) | **não implementado** — Fase 7 |
 | Embeddings locais | via provedor (OpenRouter/OpenAI/mock); modelo local embutido não (ADR-0010/0011) |
-| Sandbox de shell (bubblewrap/Landlock) | **não implementado** — Fase 8 |
+| Sandbox de shell (bubblewrap opt-in, Fase 8) | implementado e testado como opt-in (`shell.sandbox_bwrap`, default desligado = sem sandbox); Landlock não |
 
 ## Empacotamento (Arch/CachyOS)
 

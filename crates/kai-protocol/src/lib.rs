@@ -228,6 +228,12 @@ pub mod methods {
     pub const PROJECT_REMOVE: &str = "project.remove";
     /// Índice de skills (nome/tarefa/descrição truncada), sem corpos.
     pub const SKILLS_LIST: &str = "skills.list";
+    // ---- portão de revisão de esquema MCP (Fase 6) ----
+    /// Ferramentas MCP pendentes de revisão (novas ou com esquema alterado).
+    pub const MCP_TOOLS_PENDING: &str = "mcp.tools_pending";
+    /// Aprovação explícita do esquema atual de uma ferramenta MCP pendente
+    /// ({server, tool}; tool="*" aprova todas as pendentes do servidor).
+    pub const MCP_APPROVE_TOOL: &str = "mcp.approve_tool";
 
     /// Every method the daemon answers, for parity checks in clients and tests.
     pub const ALL: &[&str] = &[
@@ -286,6 +292,8 @@ pub mod methods {
         PROJECT_SHOW,
         PROJECT_REMOVE,
         SKILLS_LIST,
+        MCP_TOOLS_PENDING,
+        MCP_APPROVE_TOOL,
     ];
 }
 

@@ -35,6 +35,7 @@ pub const SECTIONS: &[&str] = &[
     "media",
     "memory",
     "token_opt",
+    "shell",
     "daemon",
     "routing",
     "workspace",
@@ -438,6 +439,7 @@ pub fn config_get(app: &App) -> Value {
         "media": cfg.media,
         "memory": cfg.memory,
         "token_opt": cfg.token_opt,
+        "shell": cfg.shell,
         "daemon": cfg.daemon,
         "mcp": cfg.mcp,
         "mcp_servers": mcp_servers,
@@ -700,6 +702,7 @@ pub fn section_set(app: &App, p: &Value, actor: &str) -> Result<Value> {
         "media" => check_strict::<MediaCfg>("media", &value)?,
         "memory" => check_strict::<MemoryCfg>("memory", &value)?,
         "token_opt" => check_strict::<TokenOptCfg>("token_opt", &value)?,
+        "shell" => check_strict::<crate::config::ShellCfg>("shell", &value)?,
         "routing" => check_strict::<RoutingCfg>("routing", &value)?,
         "daemon" => {
             check_strict::<DaemonCfg>("daemon", &value)?;

@@ -126,7 +126,7 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
                 "uptime_secs": app.started.elapsed().as_secs(),
                 "counts": counts,
                 "providers": app.registry().info(),
-                "mcp_servers": app.mcp.server_names(),
+                "mcp_servers": app.mcp.lock().unwrap().server_names(),
             }))
         }
         methods::SESSION_CREATE => {
@@ -371,6 +371,41 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
             Ok(Value::Array(list))
         }
         methods::TOOL_LIST => Ok(to_value(&app.tools())),
+        methods::MCP_TOOLS_PENDING => Ok(app.mcp.lock().unwrap().pending_json()),
+        methods::MCP_APPROVE_TOOL => {
+            let server = require(p, "server")?;
+            let tool = p_str(p, "tool").unwrap_or_else(|| "*".into());
+            // Clona as pendentes-alvo sem segurar o lock do manager no store.
+            let targets: Vec<kai_mcp::PendingTool> = app
+                .mcp
+                .lock()
+                .unwrap()
+                .pending()
+                .into_iter()
+                .filter(|x| x.server == server && (tool == "*" || x.tool == tool))
+                .collect();
+            if targets.is_empty() {
+                return Err(anyhow!(
+                    "nenhuma ferramenta MCP pendente para {server}:{tool}"
+                ));
+            }
+            let mut approved_names = Vec::new();
+            for t in &targets {
+                {
+                    let mut st = app.store.lock().unwrap();
+                    st.mcp_approve_tool_schema(&t.server, &t.tool, &t.schema_hash, &t.schema)?;
+                    let _ = st.audit(
+                        &format!("client:{conn}"),
+                        "",
+                        "mcp.approve_tool_schema",
+                        &json!({"server": t.server, "tool": t.tool, "schema_hash": t.schema_hash, "reason": t.reason}),
+                    );
+                }
+                app.mcp.lock().unwrap().approve(&t.server, &t.tool)?;
+                approved_names.push(t.name.clone());
+            }
+            Ok(json!({"ok": true, "approved": approved_names}))
+        }
         methods::RUN_GET => {
             let id = require(p, "run_id")?;
             let r = app

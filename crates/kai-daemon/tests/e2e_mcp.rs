@@ -95,6 +95,29 @@ fn mcp_tool_is_discovered_called_and_governed() {
     let client = client.expect("daemon");
     let call = |m: &str, p: serde_json::Value| client.call(m, p).unwrap();
 
+    // Portão de revisão: ferramenta nova nasce pendente, não exposta.
+    let pending = call(methods::MCP_TOOLS_PENDING, json!({}));
+    let pend_names: Vec<String> = pending
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert!(pend_names.contains(&"mcp:fake:echo".to_string()), "{pend_names:?}");
+    let before = call(methods::TOOL_LIST, json!({}));
+    let before_names: Vec<String> = before
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert!(!before_names.contains(&"mcp:fake:echo".to_string()), "pendente vazou para a rota: {before_names:?}");
+    // Aprovação explícita do operador libera.
+    call(
+        methods::MCP_APPROVE_TOOL,
+        json!({"server": "fake", "tool": "echo"}),
+    );
+
     let tools = call(methods::TOOL_LIST, json!({}));
     let names: Vec<String> = tools
         .as_array()
