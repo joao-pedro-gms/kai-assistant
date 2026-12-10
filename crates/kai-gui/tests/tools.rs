@@ -284,6 +284,8 @@ fn chain_builder_appends_configured_model_without_duplicates() {
     st(&h).invoke_add_to_local_chain();
     assert!(st(&h).get_local_chain().contains("local/llama"));
 }
+
+#[test]
 fn risk_covers_new_tools_like_the_policy() {
     let (h, over) = open();
     *over.borrow_mut() = Box::new(|c| {
@@ -294,6 +296,10 @@ fn risk_covers_new_tools_like_the_policy() {
                 {"name": "skills.load", "description": "skill", "schema": {}},
                 {"name": "agent.spawn", "description": "delega", "schema": {}}
             ]))
+        })
+    });
+    press(&h.ui, "Atualizar");
+    h.settle();
     let tools: Vec<_> = st(&h).get_tools().iter().collect();
     assert_eq!(tools[0].risk_level, "medium");
     assert!(tools[0].risk.contains("escrita"));
