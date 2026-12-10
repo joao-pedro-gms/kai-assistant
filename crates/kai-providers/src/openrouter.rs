@@ -369,10 +369,16 @@ fn modalities_of(v: &Value, key: &str) -> Vec<String> {
 }
 
 fn price_of(pricing: &Value, key: &str) -> f64 {
+    price_opt(pricing, key).unwrap_or(0.0)
+}
+
+/// Preço por token reportado (string ou número); `None` se a chave não veio
+/// ou não parseia. Um "0" reportado é preço conhecido (ex.: embeddings).
+fn price_opt(pricing: &Value, key: &str) -> Option<f64> {
     match pricing.get(key) {
-        Some(Value::String(s)) => s.parse().unwrap_or(0.0),
-        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
-        _ => 0.0,
+        Some(Value::String(s)) => s.trim().parse().ok(),
+        Some(Value::Number(n)) => n.as_f64(),
+        _ => None,
     }
 }
 
@@ -424,6 +430,17 @@ pub fn parse_model_info(v: &Value) -> Option<ModelInfo> {
         supported_parameters: params,
         price_prompt: pricing.map(|p| price_of(p, "prompt")).unwrap_or(0.0),
         price_completion: pricing.map(|p| price_of(p, "completion")).unwrap_or(0.0),
+        price_in_per_1m: pricing
+            .and_then(|p| price_opt(p, "prompt"))
+            .map(|p| p * 1_000_000.0),
+        price_out_per_1m: pricing
+            .and_then(|p| price_opt(p, "completion"))
+            .map(|p| p * 1_000_000.0),
+        intelligence_index: crate::intelligence_index_for(&format!(
+            "{} {}",
+            id,
+            v.get("name").and_then(|n| n.as_str()).unwrap_or(id)
+        )),
     })
 }
 
@@ -466,11 +483,32 @@ mod tests {
         assert_eq!(gemini.context_length, 1048576);
         assert!(gemini.input_modalities.contains(&"audio".to_string()));
         assert!(gemini.price_prompt > 0.0 && gemini.price_completion > gemini.price_prompt);
+        // pricing por token do endpoint -> USD por 1M tokens
+        let near = |got: Option<f64>, want: f64| {
+            got.map(|g| (g - want).abs() < 1e-9).unwrap_or(false)
+        };
+        assert!(near(gemini.price_in_per_1m, 0.3), "{gemini:?}");
+        assert!(near(gemini.price_out_per_1m, 2.5), "{gemini:?}");
+        assert!(near(models[1].price_in_per_1m, 0.02), "{:?}", models[1]);
+        assert_eq!(models[1].price_out_per_1m, Some(0.0), "{:?}", models[1]);
         assert!(gemini.supported_parameters.contains(&"tools".to_string()));
         assert_eq!(models[1].output_modalities, vec!["embeddings"]);
         let req = handle.join().unwrap();
         assert!(req.contains("output_modalities=text"), "{req}");
         assert!(req.contains("authorization: Bearer sk-test"));
+    }
+
+    #[test]
+    fn parse_model_info_without_pricing_leaves_price_unknown() {
+        let v = serde_json::json!({
+            "id": "anthropic/claude-opus-5.5",
+            "name": "Claude Opus 5.5",
+            "context_length": 200000
+        });
+        let info = parse_model_info(&v).unwrap();
+        assert_eq!(info.price_in_per_1m, None);
+        assert_eq!(info.price_out_per_1m, None);
+        assert_eq!(info.intelligence_index, Some(59.1));
     }
 
     #[test]

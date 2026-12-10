@@ -544,3 +544,35 @@ fn provider_test_and_audit_list() {
         assert!(two[0].get(key).is_some(), "audit sem {key}");
     }
 }
+
+#[test]
+fn media_routes_section_set_roundtrip_and_validation() {
+    let h = setup("media-routes-section");
+    let r = h.call(
+        methods::CONFIG_SECTION_SET,
+        json!({"section": "media", "value": {
+            "provider": "mock",
+            "routes": {"image": {"icon": {"provider": "mock", "model": "mock-image", "size": "512x512"}}}
+        }}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    let cfg = h.call(methods::CONFIG_GET, json!({}));
+    assert_eq!(cfg["media"]["routes"]["image"]["icon"]["model"], "mock-image");
+    assert!(h.file().contains("routes"), "config gravada tem routes");
+
+    let before = h.file();
+    let e = h.fail(
+        methods::CONFIG_SECTION_SET,
+        json!({"section": "media", "value": {
+            "routes": {"image": {"icon": {"provider": "fantasma"}}}
+        }}),
+    );
+    assert!(e.contains("fantasma"), "{e}");
+    h.fail(
+        methods::CONFIG_SECTION_SET,
+        json!({"section": "media", "value": {
+            "routes": {"video": {"padrao": {"model": "x"}}}
+        }}),
+    );
+    assert_eq!(h.file(), before);
+}

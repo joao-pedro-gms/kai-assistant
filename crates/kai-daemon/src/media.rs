@@ -8,6 +8,7 @@
 //! the same config (`media.*` defaults + `first_supporting`).
 
 use crate::app::App;
+use crate::config::MediaRouteCfg;
 use anyhow::{anyhow, bail, Result};
 use kai_providers::{
     b64, Block, ChatRequest, GeneratedImage, ImageRequest, Message, Provider, StreamEvent,
@@ -47,6 +48,106 @@ fn resolve_provider(
         )
     })?;
     Ok((name, provider))
+}
+
+/// Resultado da resolução do perfil (`profile`/`use_case`) de uma chamada.
+#[derive(Debug, Clone)]
+struct Resolved {
+    profile: Option<String>,
+    route: Option<MediaRouteCfg>,
+    warning: Option<String>,
+}
+
+impl Resolved {
+    fn route_str(&self, f: impl Fn(&MediaRouteCfg) -> &Option<String>) -> Option<String> {
+        self.route
+            .as_ref()
+            .and_then(|r| f(r).clone())
+            .filter(|s| !s.trim().is_empty())
+    }
+}
+
+/// `profile`, com `use_case` como apelido. Vazio = sem perfil (padrão atual).
+fn resolve_profile(app: &App, op: &str, args: &Value) -> Resolved {
+    let raw = arg(args, "profile");
+    let raw = if raw.trim().is_empty() {
+        arg(args, "use_case")
+    } else {
+        raw
+    };
+    let name = raw.trim();
+    if name.is_empty() {
+        return Resolved {
+            profile: None,
+            route: None,
+            warning: None,
+        };
+    }
+    match app.cfg().media.resolve_route(op, name) {
+        Some(route) => Resolved {
+            profile: Some(name.to_string()),
+            route: Some(route),
+            warning: None,
+        },
+        None => Resolved {
+            profile: Some(name.to_string()),
+            route: None,
+            warning: Some(format!(
+                "perfil '{name}' não configurado para {op}; usando o padrão atual"
+            )),
+        },
+    }
+}
+
+/// Provedor: argumento explícito > perfil > `media.provider`/`first_supporting`.
+fn route_provider_arg(args: &Value, r: &Resolved) -> String {
+    let explicit = arg(args, "provider");
+    if !explicit.trim().is_empty() {
+        return explicit.to_string();
+    }
+    r.route_str(|c| &c.provider).unwrap_or_default()
+}
+
+/// Modelo: argumento explícito > perfil > `media.<op>_model` atual.
+fn route_model(app: &App, cfg_op: &str, args: &Value, r: &Resolved) -> String {
+    let explicit = arg(args, "model");
+    if !explicit.trim().is_empty() {
+        return explicit.to_string();
+    }
+    if let Some(m) = r.route_str(|c| &c.model) {
+        return m;
+    }
+    cfg_model(app, cfg_op, "")
+}
+
+/// Default da operação: argumento explícito > default do perfil.
+fn pick_default(
+    args: &Value,
+    key: &str,
+    r: &Resolved,
+    f: impl Fn(&MediaRouteCfg) -> &Option<String>,
+) -> Option<String> {
+    let explicit = arg(args, key);
+    if !explicit.trim().is_empty() {
+        return Some(explicit.to_string());
+    }
+    r.route_str(f)
+}
+
+fn finish(mut text: String, mut detail: Value, r: &Resolved) -> Result<(String, Value)> {
+    if let Some(warning) = &r.warning {
+        text = format!("[aviso: {warning}]\n{text}");
+    }
+    if let Some(o) = detail.as_object_mut() {
+        o.insert(
+            "profile".into(),
+            r.profile.as_ref().map(|p| json!(p)).unwrap_or(Value::Null),
+        );
+        if let Some(warning) = &r.warning {
+            o.insert("warning".into(), json!(warning));
+        }
+    }
+    Ok((text, detail))
 }
 
 fn cfg_model(app: &App, op: &str, explicit: &str) -> String {
@@ -180,8 +281,9 @@ pub fn image_generate(app: &App, args: &Value) -> Result<(String, Value)> {
     if prompt.trim().is_empty() {
         bail!("prompt vazio");
     }
-    let (pname, provider) = resolve_provider(app, arg(args, "provider"), "image")?;
-    let model = cfg_model(app, "image", arg(args, "model"));
+    let r = resolve_profile(app, "image", args);
+    let (pname, provider) = resolve_provider(app, &route_provider_arg(args, &r), "image")?;
+    let model = route_model(app, "image", args, &r);
     let mut references = Vec::new();
     if let Some(arr) = args.get("references").and_then(|r| r.as_array()) {
         for r in arr {
@@ -206,10 +308,10 @@ pub fn image_generate(app: &App, args: &Value) -> Result<(String, Value)> {
             .and_then(|n| n.as_u64())
             .unwrap_or(1)
             .clamp(1, 10) as u32,
-        aspect_ratio: owned_none(arg(args, "aspect_ratio")),
-        resolution: owned_none(arg(args, "resolution")),
-        size: owned_none(arg(args, "size")),
-        quality: owned_none(arg(args, "quality")),
+        aspect_ratio: pick_default(args, "aspect_ratio", &r, |c| &c.aspect_ratio),
+        resolution: pick_default(args, "resolution", &r, |c| &c.resolution),
+        size: pick_default(args, "size", &r, |c| &c.size),
+        quality: pick_default(args, "quality", &r, |c| &c.quality),
         output_format: owned_none(arg(args, "output_format")),
         seed: args.get("seed").and_then(|v| v.as_i64()),
         input_references: references,
@@ -260,10 +362,11 @@ pub fn image_generate(app: &App, args: &Value) -> Result<(String, Value)> {
             .collect::<Vec<_>>()
             .join(", ")
     );
-    Ok((
+    finish(
         text,
         json!({"provider": pname, "model": model, "images": saved}),
-    ))
+        &r,
+    )
 }
 
 pub fn tts(app: &App, args: &Value) -> Result<(String, Value)> {
@@ -275,23 +378,25 @@ pub fn tts(app: &App, args: &Value) -> Result<(String, Value)> {
     if text.trim().is_empty() {
         bail!("texto vazio para TTS");
     }
-    let (pname, provider) = resolve_provider(app, arg(args, "provider"), "tts")?;
-    let format = if arg(args, "format").is_empty() {
-        "mp3"
-    } else {
-        arg(args, "format")
-    };
+    let r = resolve_profile(app, "tts", args);
+    let (pname, provider) = resolve_provider(app, &route_provider_arg(args, &r), "tts")?;
+    let format =
+        pick_default(args, "format", &r, |c| &c.format).unwrap_or_else(|| "mp3".to_string());
     let voice = if !arg(args, "voice").is_empty() {
         arg(args, "voice").to_string()
     } else {
-        app.cfg().media.tts_voice.clone().unwrap_or_default()
+        r.route_str(|c| &c.voice)
+            .or_else(|| app.cfg().media.tts_voice.clone())
+            .unwrap_or_default()
     };
     let req = TtsRequest {
         input: text.to_string(),
-        model: cfg_model(app, "tts", arg(args, "model")),
+        model: route_model(app, "tts", args, &r),
         voice,
         format: format.to_string(),
-        speed: num_arg(args, "speed").map(|s| s as f32),
+        speed: num_arg(args, "speed")
+            .map(|s| s as f32)
+            .or_else(|| r.route.as_ref().and_then(|c| c.speed).map(|s| s as f32)),
         instructions: owned_none(arg(args, "instructions")),
     };
     let bytes = provider
@@ -303,32 +408,35 @@ pub fn tts(app: &App, args: &Value) -> Result<(String, Value)> {
         arg(args, "out").to_string()
     };
     let path = save_bytes(app, &out, &bytes)?;
-    Ok((
+    finish(
         format!(
             "áudio gerado via {pname}: {} ({} bytes)",
             path.display(),
             bytes.len()
         ),
         json!({"provider": pname, "model": req.model, "voice": req.voice, "path": path.display().to_string(), "bytes": bytes.len(), "format": format}),
-    ))
+        &r,
+    )
 }
 
 pub fn transcribe(app: &App, args: &Value) -> Result<(String, Value)> {
     let path = arg(args, "path");
     let (bytes, _name) = read_workspace_file(app, path)?;
-    let (pname, provider) = resolve_provider(app, arg(args, "provider"), "transcribe")?;
-    let model = cfg_model(app, "transcribe", arg(args, "model"));
+    let r = resolve_profile(app, "transcribe", args);
+    let (pname, provider) = resolve_provider(app, &route_provider_arg(args, &r), "transcribe")?;
+    let model = route_model(app, "transcribe", args, &r);
     let format = audio_format_for(path);
     let verbose = args
         .get("verbose")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let language = pick_default(args, "language", &r, |c| &c.language);
     let out = provider
         .transcribe(
             &model,
             &b64::encode(&bytes),
             &format,
-            empty_none(arg(args, "language")),
+            language.as_deref(),
             verbose,
         )
         .map_err(|e| provider_err("transcrição", &pname, e))?;
@@ -343,13 +451,14 @@ pub fn transcribe(app: &App, args: &Value) -> Result<(String, Value)> {
     if let Some(d) = out.duration {
         text.push_str(&format!("\n[duração: {d:.1}s]"));
     }
-    Ok((
+    finish(
         text.clone(),
         json!({
             "provider": pname, "model": model, "text": out.text,
             "language": out.language, "duration": out.duration, "segments": out.segments,
         }),
-    ))
+        &r,
+    )
 }
 
 fn chat_with_blocks(
@@ -386,18 +495,20 @@ pub fn describe_image(app: &App, args: &Value) -> Result<(String, Value)> {
     } else {
         arg(args, "prompt")
     };
-    let (pname, provider) = resolve_provider(app, arg(args, "provider"), "vision")?;
-    let model = cfg_model(app, "vision", arg(args, "model"));
+    let r = resolve_profile(app, "describe", args);
+    let (pname, provider) = resolve_provider(app, &route_provider_arg(args, &r), "vision")?;
+    let model = route_model(app, "vision", args, &r);
     let (bytes, _name) = read_workspace_file(app, path)?;
     let blocks = vec![
         Block::text(prompt.to_string()),
         Block::image_b64(media_type_for(path), b64::encode(&bytes)),
     ];
     let text = chat_with_blocks(app, &pname, &provider, &model, blocks)?;
-    Ok((
+    finish(
         text.clone(),
         json!({"provider": pname, "model": model, "path": path, "text": text}),
-    ))
+        &r,
+    )
 }
 
 pub fn listen_audio(app: &App, args: &Value) -> Result<(String, Value)> {
@@ -407,18 +518,20 @@ pub fn listen_audio(app: &App, args: &Value) -> Result<(String, Value)> {
     } else {
         arg(args, "prompt")
     };
-    let (pname, provider) = resolve_provider(app, arg(args, "provider"), "audio")?;
-    let model = cfg_model(app, "audio", arg(args, "model"));
+    let r = resolve_profile(app, "listen", args);
+    let (pname, provider) = resolve_provider(app, &route_provider_arg(args, &r), "audio")?;
+    let model = route_model(app, "audio", args, &r);
     let (bytes, _name) = read_workspace_file(app, path)?;
     let blocks = vec![
         Block::text(prompt.to_string()),
         Block::audio(b64::encode(&bytes), audio_format_for(path)),
     ];
     let text = chat_with_blocks(app, &pname, &provider, &model, blocks)?;
-    Ok((
+    finish(
         text.clone(),
         json!({"provider": pname, "model": model, "path": path, "text": text}),
-    ))
+        &r,
+    )
 }
 
 pub fn embed(app: &App, args: &Value) -> Result<(String, Value)> {
@@ -435,8 +548,9 @@ pub fn embed(app: &App, args: &Value) -> Result<(String, Value)> {
     if texts.is_empty() {
         bail!("nenhum texto para embedding");
     }
-    let (pname, provider) = resolve_provider(app, arg(args, "provider"), "embeddings")?;
-    let model = cfg_model(app, "embeddings", arg(args, "model"));
+    let r = resolve_profile(app, "embed", args);
+    let (pname, provider) = resolve_provider(app, &route_provider_arg(args, &r), "embeddings")?;
+    let model = route_model(app, "embeddings", args, &r);
     let vecs = provider
         .embeddings(&model, &texts)
         .map_err(|e| provider_err("embeddings", &pname, e))?;
@@ -445,13 +559,14 @@ pub fn embed(app: &App, args: &Value) -> Result<(String, Value)> {
         .iter()
         .map(|v| Value::Array(v.iter().take(4).map(|x| json!(x)).collect()))
         .collect();
-    Ok((
+    finish(
         format!(
             "embeddings via {pname}: {n} texto(s), dimensão {dim}",
             n = vecs.len()
         ),
         json!({"provider": pname, "model": model, "count": vecs.len(), "dim": dim, "preview": preview, "vectors": vecs}),
-    ))
+        &r,
+    )
 }
 
 pub fn decide(app: &App, args: &Value) -> Result<(String, Value)> {
@@ -463,8 +578,9 @@ pub fn decide(app: &App, args: &Value) -> Result<(String, Value)> {
         .get("state")
         .cloned()
         .unwrap_or_else(|| json!(arg(args, "state_text")));
-    let (pname, provider) = resolve_provider(app, arg(args, "provider"), "decisions")?;
-    let model = cfg_model(app, "decisions", arg(args, "model"));
+    let r = resolve_profile(app, "decide", args);
+    let (pname, provider) = resolve_provider(app, &route_provider_arg(args, &r), "decisions")?;
+    let model = route_model(app, "decisions", args, &r);
     if model.is_empty() && provider.kind() != "mock" {
         bail!("modele de decisions não configurado (media.decision_model ou arg model)");
     }
@@ -475,10 +591,11 @@ pub fn decide(app: &App, args: &Value) -> Result<(String, Value)> {
         "decisões via {pname}: {}",
         serde_json::to_string_pretty(&answers["answers"]).unwrap_or_default()
     );
-    Ok((
+    finish(
         text,
         json!({"provider": pname, "model": model, "result": answers}),
-    ))
+        &r,
+    )
 }
 
 pub fn models(app: &App, args: &Value) -> Result<(String, Value)> {
@@ -491,14 +608,28 @@ pub fn models(app: &App, args: &Value) -> Result<(String, Value)> {
     let limit = args.get("limit").and_then(|l| l.as_u64()).unwrap_or(60) as usize;
     let mut lines = vec![format!("{} modelo(s) via {pname}:", list.len())];
     for m in list.iter().take(limit.max(1)) {
+        let price = match (m.price_in_per_1m, m.price_out_per_1m) {
+            (Some(i), Some(o)) => format!(" ${i:.2}/${o:.2} por 1M"),
+            (Some(i), None) => format!(" ${i:.2} por 1M (entrada)"),
+            (None, Some(o)) => format!(" ${o:.2} por 1M (saída)"),
+            (None, None) => String::new(),
+        };
+        let intel = m
+            .intelligence_index
+            .map(|v| format!(" inteligência {v}"))
+            .unwrap_or_default();
         lines.push(format!(
-            "{}  in:[{}] out:[{}] ctx={}{}",
+            "{}  in:[{}] out:[{}] ctx={}{}{}",
             m.id,
             m.input_modalities.join(","),
             m.output_modalities.join(","),
             m.context_length,
-            if m.is_free() { " [free]" } else { "" }
+            price,
+            intel,
         ));
+        if m.is_free() {
+            lines.last_mut().unwrap().push_str(" [free]");
+        }
     }
     Ok((
         lines.join("\n"),
@@ -520,8 +651,9 @@ pub fn rerank(app: &App, args: &Value) -> Result<(String, Value)> {
     if query.is_empty() || documents.is_empty() {
         bail!("query e documents são obrigatórios");
     }
-    let (pname, provider) = resolve_provider(app, arg(args, "provider"), "rerank")?;
-    let model = cfg_model(app, "rerank", arg(args, "model"));
+    let r = resolve_profile(app, "rerank", args);
+    let (pname, provider) = resolve_provider(app, &route_provider_arg(args, &r), "rerank")?;
+    let model = route_model(app, "rerank", args, &r);
     let top_n = args.get("top_n").and_then(|n| n.as_u64()).unwrap_or(5) as usize;
     let hits = provider
         .rerank(&model, query, &documents, top_n)
@@ -538,10 +670,11 @@ pub fn rerank(app: &App, args: &Value) -> Result<(String, Value)> {
             json!({"index": h.index, "score": h.score, "document": doc})
         })
         .collect();
-    Ok((
+    finish(
         lines.join("\n"),
         json!({"provider": pname, "model": model, "results": detail}),
-    ))
+        &r,
+    )
 }
 
 fn owned_none(s: &str) -> Option<String> {
@@ -575,7 +708,24 @@ pub fn exec_tool(app: &App, tool: &str, args: &Value) -> ToolOutput {
         other => return ToolOutput::err(format!("ferramenta de mídia desconhecida: {other}")),
     };
     match result {
-        Ok((text, _detail)) => ToolOutput::ok(text),
+        Ok((text, detail)) => {
+            {
+                let mut st = app.store.lock().unwrap();
+                let _ = st.audit(
+                    "agent",
+                    "",
+                    "media.tool",
+                    &json!({
+                        "tool": tool,
+                        "provider": detail.get("provider"),
+                        "model": detail.get("model"),
+                        "profile": detail.get("profile"),
+                        "warning": detail.get("warning"),
+                    }),
+                );
+            }
+            ToolOutput::ok(text)
+        }
         Err(e) => ToolOutput::err(format!("{tool} falhou: {e}")),
     }
 }

@@ -170,6 +170,11 @@ impl ModelCfg {
             supported_parameters: self.params.clone(),
             price_prompt: self.price_prompt,
             price_completion: self.price_completion,
+            price_in_per_1m: (self.price_prompt > 0.0)
+                .then_some(self.price_prompt * 1_000_000.0),
+            price_out_per_1m: (self.price_completion > 0.0)
+                .then_some(self.price_completion * 1_000_000.0),
+            intelligence_index: kai_providers::intelligence_index_for(&self.id),
         }
     }
 }
@@ -240,6 +245,238 @@ pub struct MediaCfg {
     pub embedding_model: Option<String>,
     pub decision_model: Option<String>,
     pub rerank_model: Option<String>,
+    /// Rotas por caso de uso (`--profile`/`profile`): perfil nomeado ->
+    /// provedor/modelo e defaults da operação. Aditivo: sem isto, vale só
+    /// o padrão acima.
+    pub routes: MediaRoutesCfg,
+}
+
+/// Operações roteáveis e seus nomes canônicos de preset.
+pub const MEDIA_ROUTE_OPS: &[&str] = &[
+    "image",
+    "tts",
+    "transcribe",
+    "describe",
+    "listen",
+    "embed",
+    "decide",
+    "rerank",
+];
+
+/// Um perfil de rota: provedor/modelo próprios e defaults da operação.
+/// Tudo opcional: campo omitido herda o padrão atual (`media.*` acima).
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct MediaRouteCfg {
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    // imagem
+    pub size: Option<String>,
+    pub aspect_ratio: Option<String>,
+    pub resolution: Option<String>,
+    pub quality: Option<String>,
+    // tts
+    pub voice: Option<String>,
+    pub format: Option<String>,
+    pub speed: Option<f64>,
+    // transcrição
+    pub language: Option<String>,
+}
+
+impl MediaRouteCfg {
+    fn overlay(&mut self, other: &MediaRouteCfg) {
+        if other.provider.is_some() {
+            self.provider = other.provider.clone();
+        }
+        if other.model.is_some() {
+            self.model = other.model.clone();
+        }
+        if other.size.is_some() {
+            self.size = other.size.clone();
+        }
+        if other.aspect_ratio.is_some() {
+            self.aspect_ratio = other.aspect_ratio.clone();
+        }
+        if other.resolution.is_some() {
+            self.resolution = other.resolution.clone();
+        }
+        if other.quality.is_some() {
+            self.quality = other.quality.clone();
+        }
+        if other.voice.is_some() {
+            self.voice = other.voice.clone();
+        }
+        if other.format.is_some() {
+            self.format = other.format.clone();
+        }
+        if other.speed.is_some() {
+            self.speed = other.speed;
+        }
+        if other.language.is_some() {
+            self.language = other.language.clone();
+        }
+    }
+}
+
+/// Perfis por operação (`media.routes.<op>.<perfil>`). Nome de perfil é
+/// livre (`[a-z0-9._-]{1,64}`), além dos presets embutidos.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct MediaRoutesCfg {
+    pub image: HashMap<String, MediaRouteCfg>,
+    pub tts: HashMap<String, MediaRouteCfg>,
+    pub transcribe: HashMap<String, MediaRouteCfg>,
+    pub describe: HashMap<String, MediaRouteCfg>,
+    pub listen: HashMap<String, MediaRouteCfg>,
+    pub embed: HashMap<String, MediaRouteCfg>,
+    pub decide: HashMap<String, MediaRouteCfg>,
+    pub rerank: HashMap<String, MediaRouteCfg>,
+}
+
+impl MediaRoutesCfg {
+    pub fn map(&self, op: &str) -> Option<&HashMap<String, MediaRouteCfg>> {
+        match op {
+            "image" => Some(&self.image),
+            "tts" => Some(&self.tts),
+            "transcribe" => Some(&self.transcribe),
+            "describe" => Some(&self.describe),
+            "listen" => Some(&self.listen),
+            "embed" => Some(&self.embed),
+            "decide" => Some(&self.decide),
+            "rerank" => Some(&self.rerank),
+            _ => None,
+        }
+    }
+
+    pub fn map_mut(&mut self, op: &str) -> Option<&mut HashMap<String, MediaRouteCfg>> {
+        match op {
+            "image" => Some(&mut self.image),
+            "tts" => Some(&mut self.tts),
+            "transcribe" => Some(&mut self.transcribe),
+            "describe" => Some(&mut self.describe),
+            "listen" => Some(&mut self.listen),
+            "embed" => Some(&mut self.embed),
+            "decide" => Some(&mut self.decide),
+            "rerank" => Some(&mut self.rerank),
+            _ => None,
+        }
+    }
+
+    pub fn get(&self, op: &str, profile: &str) -> Option<&MediaRouteCfg> {
+        self.map(op)?.get(profile)
+    }
+
+    /// `(op, perfil, rota)` de toda rota configurada, em ordem estável.
+    pub fn iter_routes(&self) -> Vec<(&'static str, &String, &MediaRouteCfg)> {
+        let mut out = Vec::new();
+        for op in MEDIA_ROUTE_OPS {
+            if let Some(m) = self.map(op) {
+                let mut entries: Vec<(&String, &MediaRouteCfg)> = m.iter().collect();
+                entries.sort_by(|a, b| a.0.cmp(b.0));
+                for (name, route) in entries {
+                    out.push((*op, name, route));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Preset embutido (só defaults; provedor/modelo vêm do padrão atual).
+/// Aceita também os apelidos da esquerda para cada nome canônico.
+pub fn media_preset_route(op: &str, profile: &str) -> Option<MediaRouteCfg> {
+    let field = |v: &str| Some(v.to_string());
+    let route = |r: MediaRouteCfg| Some(r);
+    match (op, profile) {
+        ("image", "icon") => route(MediaRouteCfg {
+            size: field("512x512"),
+            aspect_ratio: field("1:1"),
+            ..Default::default()
+        }),
+        ("image", "thumb" | "pequena" | "thumbnail") => route(MediaRouteCfg {
+            size: field("256x256"),
+            aspect_ratio: field("1:1"),
+            ..Default::default()
+        }),
+        ("image", "foto" | "large" | "photo") => route(MediaRouteCfg {
+            size: field("1536x1024"),
+            aspect_ratio: field("3:2"),
+            ..Default::default()
+        }),
+        ("tts", "narracao" | "narration") => route(MediaRouteCfg {
+            speed: Some(0.95),
+            ..Default::default()
+        }),
+        ("tts", "aviso" | "curto" | "alert") => route(MediaRouteCfg {
+            speed: Some(1.1),
+            ..Default::default()
+        }),
+        ("transcribe", "reuniao" | "meeting") => route(MediaRouteCfg {
+            language: field("pt"),
+            ..Default::default()
+        }),
+        ("transcribe", "nota" | "nota-curta") => route(MediaRouteCfg {
+            language: field("pt"),
+            ..Default::default()
+        }),
+        ("describe", "padrao" | "foto")
+        | ("listen", "padrao" | "resumo")
+        | ("embed", "padrao")
+        | ("rerank", "padrao")
+        | ("decide", "padrao") => route(MediaRouteCfg::default()),
+        _ => None,
+    }
+}
+
+/// Nomes canônicos de preset por operação (para enum/dropdowns).
+pub fn media_preset_names(op: &str) -> Vec<&'static str> {
+    match op {
+        "image" => vec!["icon", "thumb", "foto"],
+        "tts" => vec!["narracao", "aviso"],
+        "transcribe" => vec!["reuniao", "nota"],
+        "describe" => vec!["padrao"],
+        "listen" => vec!["padrao"],
+        "embed" => vec!["padrao"],
+        "rerank" => vec!["padrao"],
+        "decide" => vec!["padrao"],
+        _ => vec![],
+    }
+}
+
+impl MediaCfg {
+    /// Rota resolvida para `profile` em `op`: preset embutido mesclado com a
+    /// rota configurada (a configurada vence campo a campo). `None` quando
+    /// nem preset nem configuração conhecem o perfil.
+    pub fn resolve_route(&self, op: &str, profile: &str) -> Option<MediaRouteCfg> {
+        let preset = media_preset_route(op, profile);
+        let configured = self.routes.get(op, profile).cloned();
+        match (preset, configured) {
+            (None, None) => None,
+            (Some(r), None) => Some(r),
+            (None, Some(c)) => Some(c),
+            (Some(mut r), Some(c)) => {
+                r.overlay(&c);
+                Some(r)
+            }
+        }
+    }
+
+    /// Perfis conhecidos de `op`: presets canônicos + configurados, ordenados.
+    pub fn profile_names(&self, op: &str) -> Vec<String> {
+        let mut names: Vec<String> = media_preset_names(op)
+            .into_iter()
+            .map(String::from)
+            .collect();
+        if let Some(m) = self.routes.map(op) {
+            for k in m.keys() {
+                if !names.iter().any(|n| n == k) {
+                    names.push(k.clone());
+                }
+            }
+        }
+        names.sort();
+        names
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -506,4 +743,42 @@ pub fn mcp_configs(cfg: &Config) -> Vec<kai_mcp::McpServerConfig> {
             env: m.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_routes_yaml_roundtrips_and_merges_presets() {
+        let yaml = "\
+media:
+  provider: openrouter
+  image_model: padrao-img
+  routes:
+    image:
+      icon:
+        model: flux-schnell
+      capa-post:
+        provider: openrouter
+        model: seedream
+        size: 1536x1024
+    tts:
+      aviso:
+        voice: echo
+";
+        let cfg: Config = serde_yaml::from_str(yaml).unwrap();
+        let icon = cfg.media.resolve_route("image", "icon").unwrap();
+        assert_eq!(icon.model.as_deref(), Some("flux-schnell"));
+        assert_eq!(icon.size.as_deref(), Some("512x512"), "preset mesclado");
+        let capa = cfg.media.resolve_route("image", "capa-post").unwrap();
+        assert_eq!(capa.size.as_deref(), Some("1536x1024"));
+        let aviso = cfg.media.resolve_route("tts", "aviso").unwrap();
+        assert_eq!(aviso.voice.as_deref(), Some("echo"));
+        assert_eq!(aviso.speed, Some(1.1), "preset mesclado");
+        assert!(cfg.media.resolve_route("image", "inexistente").is_none());
+        let names = cfg.media.profile_names("image");
+        assert!(names.iter().any(|n| n == "capa-post"), "{names:?}");
+        assert!(names.iter().any(|n| n == "thumb"), "{names:?}");
+    }
 }

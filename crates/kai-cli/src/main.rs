@@ -283,6 +283,9 @@ enum MediaAction {
         model: Option<String>,
         #[arg(long)]
         provider: Option<String>,
+        /// Perfil de rota (media.routes.<op>.<nome>); ver `kai media <op> --help`
+        #[arg(long)]
+        profile: Option<String>,
         #[arg(long)]
         aspect: Option<String>,
         #[arg(long)]
@@ -309,6 +312,9 @@ enum MediaAction {
         model: Option<String>,
         #[arg(long)]
         provider: Option<String>,
+        /// Perfil de rota (media.routes.<op>.<nome>); ver `kai media <op> --help`
+        #[arg(long)]
+        profile: Option<String>,
         #[arg(long, default_value = "mp3")]
         format: String,
         #[arg(long)]
@@ -321,6 +327,9 @@ enum MediaAction {
         model: Option<String>,
         #[arg(long)]
         provider: Option<String>,
+        /// Perfil de rota (media.routes.<op>.<nome>); ver `kai media <op> --help`
+        #[arg(long)]
+        profile: Option<String>,
         #[arg(long)]
         language: Option<String>,
         #[arg(long)]
@@ -337,6 +346,9 @@ enum MediaAction {
         model: Option<String>,
         #[arg(long)]
         provider: Option<String>,
+        /// Perfil de rota (media.routes.<op>.<nome>); ver `kai media <op> --help`
+        #[arg(long)]
+        profile: Option<String>,
     },
     /// Pergunta sobre um áudio do workspace a um modelo de áudio
     Listen {
@@ -346,6 +358,9 @@ enum MediaAction {
         model: Option<String>,
         #[arg(long)]
         provider: Option<String>,
+        /// Perfil de rota (media.routes.<op>.<nome>); ver `kai media <op> --help`
+        #[arg(long)]
+        profile: Option<String>,
     },
     /// Calcula embeddings de textos
     Embed {
@@ -355,6 +370,9 @@ enum MediaAction {
         model: Option<String>,
         #[arg(long)]
         provider: Option<String>,
+        /// Perfil de rota (media.routes.<op>.<nome>); ver `kai media <op> --help`
+        #[arg(long)]
+        profile: Option<String>,
         /// Grava {vetores} neste arquivo JSON (relativo ao cwd atual)
         #[arg(long)]
         out: Option<PathBuf>,
@@ -373,6 +391,9 @@ enum MediaAction {
         model: Option<String>,
         #[arg(long)]
         provider: Option<String>,
+        /// Perfil de rota (media.routes.<op>.<nome>); ver `kai media <op> --help`
+        #[arg(long)]
+        profile: Option<String>,
     },
     /// Rerank de documentos (um por linha no arquivo)
     Rerank {
@@ -384,6 +405,9 @@ enum MediaAction {
         model: Option<String>,
         #[arg(long)]
         provider: Option<String>,
+        /// Perfil de rota (media.routes.<op>.<nome>); ver `kai media <op> --help`
+        #[arg(long)]
+        profile: Option<String>,
         #[arg(long, default_value_t = 5)]
         top_n: u64,
     },
@@ -888,6 +912,7 @@ fn media_cmd(action: MediaAction, socket: Option<PathBuf>, json: bool) -> Result
             out,
             model,
             provider,
+            profile,
             aspect,
             resolution,
             size,
@@ -900,7 +925,7 @@ fn media_cmd(action: MediaAction, socket: Option<PathBuf>, json: bool) -> Result
                 socket,
                 methods::MEDIA_IMAGE,
                 json!({
-                    "prompt": prompt.join(" "), "out": out, "model": model, "provider": provider,
+                    "prompt": prompt.join(" "), "out": out, "model": model, "provider": provider, "profile": profile,
                     "aspect_ratio": aspect, "resolution": resolution, "size": size, "quality": quality,
                     "n": n, "references": refs
                 }),
@@ -913,6 +938,7 @@ fn media_cmd(action: MediaAction, socket: Option<PathBuf>, json: bool) -> Result
             voice,
             model,
             provider,
+            profile,
             format,
             speed,
         } => {
@@ -921,7 +947,7 @@ fn media_cmd(action: MediaAction, socket: Option<PathBuf>, json: bool) -> Result
                 methods::MEDIA_TTS,
                 json!({
                     "text": text.join(" "), "out": out, "voice": voice, "model": model,
-                    "provider": provider, "format": format, "speed": speed
+                    "provider": provider, "profile": profile, "format": format, "speed": speed
                 }),
                 json,
             )?;
@@ -930,13 +956,14 @@ fn media_cmd(action: MediaAction, socket: Option<PathBuf>, json: bool) -> Result
             path,
             model,
             provider,
+            profile,
             language,
             verbose,
             out,
         } => {
             let c = connect(socket)?;
             let v = c.call(methods::MEDIA_TRANSCRIBE, json!({
-                "path": path, "model": model, "provider": provider, "language": language, "verbose": verbose
+                "path": path, "model": model, "provider": provider, "profile": profile, "language": language, "verbose": verbose
             }))?;
             let text = v["text"].as_str().unwrap_or("").to_string();
             if let Some(out) = out {
@@ -953,6 +980,7 @@ fn media_cmd(action: MediaAction, socket: Option<PathBuf>, json: bool) -> Result
             prompt,
             model,
             provider,
+            profile,
         } => {
             let _ = media_call(
                 socket,
@@ -960,7 +988,7 @@ fn media_cmd(action: MediaAction, socket: Option<PathBuf>, json: bool) -> Result
                 json!({
                     "path": path,
                     "prompt": if prompt.is_empty() { None } else { Some(prompt.join(" ")) },
-                    "model": model, "provider": provider
+                    "model": model, "provider": provider, "profile": profile
                 }),
                 json,
             )?;
@@ -970,6 +998,7 @@ fn media_cmd(action: MediaAction, socket: Option<PathBuf>, json: bool) -> Result
             prompt,
             model,
             provider,
+            profile,
         } => {
             let _ = media_call(
                 socket,
@@ -977,7 +1006,7 @@ fn media_cmd(action: MediaAction, socket: Option<PathBuf>, json: bool) -> Result
                 json!({
                     "path": path,
                     "prompt": if prompt.is_empty() { None } else { Some(prompt.join(" ")) },
-                    "model": model, "provider": provider
+                    "model": model, "provider": provider, "profile": profile
                 }),
                 json,
             )?;
@@ -986,13 +1015,14 @@ fn media_cmd(action: MediaAction, socket: Option<PathBuf>, json: bool) -> Result
             text,
             model,
             provider,
+            profile,
             out,
         } => {
             let c = connect(socket)?;
             let v = c.call(
                 methods::MEDIA_EMBED,
                 json!({
-                    "text": text.join(" "), "model": model, "provider": provider
+                    "text": text.join(" "), "model": model, "provider": provider, "profile": profile
                 }),
             )?;
             if let Some(out) = out {
@@ -1020,6 +1050,7 @@ fn media_cmd(action: MediaAction, socket: Option<PathBuf>, json: bool) -> Result
             state_file,
             model,
             provider,
+            profile,
         } => {
             let qtext = std::fs::read_to_string(&questions)
                 .with_context(|| format!("ler perguntas {}", questions.display()))?;
@@ -1036,7 +1067,7 @@ fn media_cmd(action: MediaAction, socket: Option<PathBuf>, json: bool) -> Result
                 socket,
                 methods::MEDIA_DECIDE,
                 json!({
-                    "questions": questions_v, "state": state, "model": model, "provider": provider
+                    "questions": questions_v, "state": state, "model": model, "provider": provider, "profile": profile
                 }),
                 json,
             )?;
@@ -1046,6 +1077,7 @@ fn media_cmd(action: MediaAction, socket: Option<PathBuf>, json: bool) -> Result
             docs,
             model,
             provider,
+            profile,
             top_n,
         } => {
             let raw = std::fs::read_to_string(&docs)
@@ -1059,7 +1091,7 @@ fn media_cmd(action: MediaAction, socket: Option<PathBuf>, json: bool) -> Result
                 socket,
                 methods::MEDIA_RERANK,
                 json!({
-                    "query": query, "documents": documents, "model": model, "provider": provider, "top_n": top_n
+                    "query": query, "documents": documents, "model": model, "provider": provider, "profile": profile, "top_n": top_n
                 }),
                 json,
             )?;

@@ -338,7 +338,7 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
                     &format!("client:{conn}"),
                     "",
                     "media.direct",
-                    &json!({"method": m, "provider": detail.get("provider"), "model": detail.get("model")}),
+                    &json!({"method": m, "provider": detail.get("provider"), "model": detail.get("model"), "profile": detail.get("profile"), "warning": detail.get("warning")}),
                 );
             }
             let mut out = detail;
@@ -355,6 +355,21 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
                     item["model"] = json!(cfg.model);
                     item["auth"] = json!(cfg.auth);
                     item["declared_models"] = json!(cfg.models.len());
+                    if let Some(model) = cfg.model.as_deref() {
+                        if let Some(v) = kai_providers::intelligence_index_for(model) {
+                            item["intelligence_index"] = json!(v);
+                        }
+                        if let Some(declared) = cfg.models.iter().find(|m| m.id == model) {
+                            if declared.price_prompt > 0.0 {
+                                item["price_in_per_1m"] =
+                                    json!(declared.price_prompt * 1_000_000.0);
+                            }
+                            if declared.price_completion > 0.0 {
+                                item["price_out_per_1m"] =
+                                    json!(declared.price_completion * 1_000_000.0);
+                            }
+                        }
+                    }
                     let style = kai_providers::auth_style(
                         cfg.auth.as_deref(),
                         kai_providers::presets::preset(&cfg.kind)

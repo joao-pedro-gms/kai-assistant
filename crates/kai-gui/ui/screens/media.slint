@@ -2,11 +2,13 @@
 // Arquivos de entrada vêm do seletor do sistema (local.pick_file) e precisam
 // estar dentro do workspace do daemon. Cada operação tem o próprio estado de
 // ocupado, erro e resultado (trocar de operação não perde o resultado).
+// Abaixo, as rotas por caso de uso (media.routes.<op>.<perfil>): CRUD por
+// dropdowns, salvando a seção media inteira via config.section_set.
 
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView, ComboBox } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { Icons } from "../icons.slint";
-import { Btn, Caption, Mono, Card, ScreenHeader, SectionTitle, Field, AreaField, Banner } from "../components/base.slint";
+import { Btn, Caption, Body, Mono, Card, ScreenHeader, SectionTitle, Field, AreaField, Banner } from "../components/base.slint";
 
 export struct MediaResult {
     busy: bool,
@@ -19,6 +21,12 @@ export struct MediaResult {
     has-image: bool,
     // Arquivo gerado (imagem ou áudio) para o botão "Abrir".
     file: string,
+}
+
+export struct RouteRow {
+    op: string,
+    name: string,
+    detail: string,
 }
 
 export global MediaState {
@@ -59,9 +67,38 @@ export global MediaState {
     in-out property <string> rerank-query;
     in-out property <string> rerank-docs;
     in-out property <string> rerank-top;
+    // Perfil de rota aplicado à execução (media.routes; vazio = padrão atual)
+    in-out property <string> profile;
+
+    // Rotas por caso de uso: lista + formulário de edição/criação.
+    // Operação: 0 image, 1 tts, 2 transcribe, 3 describe, 4 listen,
+    // 5 embed, 6 decide, 7 rerank. Provedor/modelo: índice 0 = padrão.
+    in property <[RouteRow]> route-rows;
+    in-out property <int> route-op-index: 0;
+    in-out property <string> route-name;
+    in property <[string]> route-provider-options: ["(padrão do daemon)"];
+    in-out property <int> route-provider-index: 0;
+    in property <[string]> route-model-options: ["(padrão da configuração)"];
+    in-out property <int> route-model-index: 0;
+    in-out property <bool> route-manual-open: false;
+    in-out property <string> route-model-manual;
+    in-out property <string> route-voice;
+    in-out property <string> route-speed;
+    in-out property <int> route-size-index: 0;
+    in-out property <int> route-aspect-index: 0;
+    in-out property <int> route-resolution-index: 0;
+    in-out property <int> route-quality-index: 0;
+    in-out property <int> route-format-index: 0;
+    in-out property <int> route-language-index: 0;
+    in-out property <string> route-error;
+    in-out property <string> route-notice;
 
     callback refresh();
     callback run(int);
+    callback route-save();
+    callback route-edit(string, string);
+    callback route-remove(string, string);
+    callback route-load-models();
     // "image" | "audio"
     callback pick(string);
     callback open(string);
@@ -99,6 +136,20 @@ component FileRow inherits HorizontalLayout {
             has-icon: true;
             clicked => { MediaState.pick(root.kind); }
         }
+    }
+}
+
+// Lista de opções ligada a um índice (mesmo padrão da tela Jobs).
+component PickList inherits VerticalLayout {
+    in property <string> label;
+    in property <[string]> options;
+    in-out property <int> index;
+    spacing: 5px;
+    Caption { text: root.label; color: Theme.text-2; font-weight: 600; }
+    ComboBox {
+        model: root.options;
+        current-index <=> root.index;
+        accessible-label: root.label;
     }
 }
 
@@ -163,6 +214,11 @@ export component MediaScreen inherits Rectangle {
                         placeholder: "padrão da configuração";
                         text <=> MediaState.model;
                     }
+                }
+                if MediaState.op != 7: Field {
+                    label: "Perfil de rota (opcional)";
+                    placeholder: "ex.: icon, narracao, reuniao (media.routes)";
+                    text <=> MediaState.profile;
                 }
 
                 if MediaState.op == 0: VerticalLayout {
@@ -302,6 +358,121 @@ export component MediaScreen inherits Rectangle {
                     spacing: Theme.sp-1;
                     Caption { text: "Detalhes"; }
                     Mono { text: r.detail; color: Theme.text-2; }
+                }
+            }
+
+            Card {
+                accessible-role: AccessibleRole.groupbox;
+                accessible-label: "Rotas por caso de uso";
+                SectionTitle { text: "Rotas por caso de uso"; }
+                Caption { text: "Perfis nomeados por operação (media.routes): o agente e a CLI escolhem a rota com --profile; provedor/modelo explícitos vencem o perfil. Sem perfil, vale o padrão atual."; }
+
+                if MediaState.route-rows.length == 0: Caption { text: "Nenhuma rota configurada — presets (icon, thumb, foto, narracao, aviso, reuniao, nota, padrao) já valem com os defaults atuais."; }
+                for row in MediaState.route-rows: HorizontalLayout {
+                    spacing: Theme.sp-2;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        Body { text: row.op + " · " + row.name; }
+                        if row.detail != "": Caption { text: row.detail; }
+                    }
+                    Btn {
+                        text: "Editar perfil de rota";
+                        kind: "ghost";
+                        compact: true;
+                        clicked => { MediaState.route-edit(row.op, row.name); }
+                    }
+                    Btn {
+                        text: "Remover perfil de rota";
+                        kind: "danger";
+                        compact: true;
+                        clicked => { MediaState.route-remove(row.op, row.name); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.sp-2;
+                    PickList {
+                        horizontal-stretch: 1;
+                        label: "Operação da rota";
+                        options: ["image", "tts", "transcribe", "describe", "listen", "embed", "decide", "rerank"];
+                        index <=> MediaState.route-op-index;
+                    }
+                    Field {
+                        horizontal-stretch: 1;
+                        label: "Nome do perfil";
+                        placeholder: "ex.: icon, capa-post, narracao";
+                        text <=> MediaState.route-name;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Theme.sp-2;
+                    PickList {
+                        horizontal-stretch: 1;
+                        label: "Provedor da rota";
+                        options: MediaState.route-provider-options;
+                        index <=> MediaState.route-provider-index;
+                    }
+                    PickList {
+                        horizontal-stretch: 1;
+                        label: "Modelo da rota";
+                        options: MediaState.route-model-options;
+                        index <=> MediaState.route-model-index;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Theme.sp-2;
+                    alignment: end;
+                    Btn {
+                        text: "Carregar modelos do provedor";
+                        compact: true;
+                        clicked => { MediaState.route-load-models(); }
+                    }
+                    Btn {
+                        text: MediaState.route-manual-open ? "Recolher modelo manual" : "Modelo manual";
+                        compact: true;
+                        clicked => { MediaState.route-manual-open = !MediaState.route-manual-open; }
+                    }
+                }
+                if MediaState.route-manual-open: Field {
+                    label: "Modelo manual (opcional)";
+                    placeholder: "identificador exato no provedor";
+                    text <=> MediaState.route-model-manual;
+                }
+
+                if MediaState.route-op-index == 0: HorizontalLayout {
+                    spacing: Theme.sp-2;
+                    PickList { horizontal-stretch: 1; label: "Tamanho padrão"; options: ["(padrão)", "256x256", "512x512", "1024x1024", "1536x1024", "1024x1536", "2048x2048"]; index <=> MediaState.route-size-index; }
+                    PickList { horizontal-stretch: 1; label: "Proporção padrão"; options: ["(padrão)", "1:1", "4:3", "3:2", "16:9", "9:16", "3:4", "2:3"]; index <=> MediaState.route-aspect-index; }
+                }
+                if MediaState.route-op-index == 0: HorizontalLayout {
+                    spacing: Theme.sp-2;
+                    PickList { horizontal-stretch: 1; label: "Resolução padrão"; options: ["(padrão)", "1K", "2K", "4K"]; index <=> MediaState.route-resolution-index; }
+                    PickList { horizontal-stretch: 1; label: "Qualidade padrão"; options: ["(padrão)", "standard", "high", "low", "auto"]; index <=> MediaState.route-quality-index; }
+                }
+                if MediaState.route-op-index == 1: HorizontalLayout {
+                    spacing: Theme.sp-2;
+                    Field { horizontal-stretch: 1; label: "Voz padrão (opcional)"; placeholder: "padrão da configuração"; text <=> MediaState.route-voice; }
+                    PickList { horizontal-stretch: 1; label: "Formato padrão"; options: ["(padrão)", "mp3", "wav", "flac", "ogg", "opus", "aac"]; index <=> MediaState.route-format-index; }
+                    Field { horizontal-stretch: 1; label: "Velocidade padrão"; placeholder: "1"; text <=> MediaState.route-speed; }
+                }
+                if MediaState.route-op-index == 2: PickList {
+                    label: "Idioma padrão";
+                    options: ["(padrão)", "pt", "en", "es", "fr", "de", "auto"];
+                    index <=> MediaState.route-language-index;
+                }
+
+                Banner { text: MediaState.route-error; }
+                if MediaState.route-notice != "": Banner { text: MediaState.route-notice; level: "success"; }
+                HorizontalLayout {
+                    spacing: Theme.sp-2;
+                    alignment: end;
+                    Btn {
+                        text: "Salvar perfil de rota";
+                        kind: "primary";
+                        icon: Icons.plus;
+                        has-icon: true;
+                        clicked => { MediaState.route-save(); }
+                    }
                 }
             }
         }

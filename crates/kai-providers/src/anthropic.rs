@@ -421,6 +421,9 @@ fn parse_anthropic_models(v: &Value) -> Vec<ModelInfo> {
                 supported_parameters: vec![],
                 price_prompt: 0.0,
                 price_completion: 0.0,
+                price_in_per_1m: None,
+                price_out_per_1m: None,
+                intelligence_index: crate::intelligence_index_for(id),
             })
         })
         .collect()

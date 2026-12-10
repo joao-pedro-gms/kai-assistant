@@ -238,6 +238,42 @@ Configuração (`media:` no YAML) define provedor/modelos padrão por operação
 pode usar embeddings + rerank para busca híbrida (`memory.embedding_model`,
 `memory.rerank_model`). Chave do OpenRouter: `secret://openrouter` no KWallet.
 
+Rotas por caso de uso (`media.routes.<op>.<perfil>`): cada operação pode ter perfis
+nomeados com `provider`/`model` próprios e defaults (imagem: `size`/`aspect_ratio`/
+`resolution`/`quality`; TTS: `voice`/`format`/`speed`; transcrição: `language`).
+O agente escolhe com o parâmetro `profile`/`use_case` das ferramentas `media.*` (o
+schema expõe o enum de perfis configurados + presets), e a CLI espelha com `--profile`:
+
+```bash
+kai media image "um farol" --profile icon --out farol.png      # ícone pequeno/rápido
+kai media tts "expediente encerrado" --profile aviso           # voz curta de alerta
+kai media transcribe reuniao.mp3 --profile reuniao             # pt, modelo de reunião
+```
+
+```yaml
+media:
+  routes:
+    image:
+      icon:  { model: black-forest-labs/flux.1-schnell }        # preset: 512x512, 1:1
+      thumb: { model: black-forest-labs/flux.1-schnell, size: 256x256 }
+      foto:  { model: bytedance-seed/seedream-4.5, aspect_ratio: "3:2" }
+      capa-post: { provider: openrouter, model: bytedance-seed/seedream-4.5, size: 1536x1024 }
+    tts:
+      narracao: { voice: alloy, speed: 0.95 }
+      aviso:    { voice: echo }                                  # preset: speed 1.1
+    transcribe:
+      reuniao:  { model: openai/whisper-large-v3, language: pt }
+      nota:     { language: pt }
+    embed:  { padrao: { model: openai/text-embedding-3-small } }
+    rerank: { padrao: { model: cohere/rerank-v3.5 } }
+```
+
+provider/modelo explícitos na chamada vencem o perfil; campo omitido no perfil herda o
+padrão `media.*`; perfil inexistente cai no padrão atual com aviso no resultado, e o
+perfil+modelo usados vão para a auditoria (`media.direct`/`media.tool`). A tela Mídia
+da GUI tem CRUD desses perfis (dropdowns de operação/provedor/modelo). A política não
+muda: geração continua pedindo aprovação, e Job sem regra permissiva continua negado.
+
 Comandos dentro do `kai chat`: `/approve <id> [sempre|sessao]`, `/deny <id>`, `/approvals`, `/cancel`, `/exit`.
 
 ### MCP

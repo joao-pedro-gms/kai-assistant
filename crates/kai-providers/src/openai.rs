@@ -320,7 +320,7 @@ impl Provider for OpenAiCompat {
                 if id.is_empty() {
                     continue;
                 }
-                out.push(ModelInfo {
+                let mut info = ModelInfo {
                     id: id.to_string(),
                     name: m
                         .get("id")
@@ -330,7 +330,9 @@ impl Provider for OpenAiCompat {
                     input_modalities: vec!["text".into()],
                     output_modalities: vec!["text".into()],
                     ..ModelInfo::default()
-                });
+                };
+                info.enrich_intelligence();
+                out.push(info);
             }
         }
         Ok(out)
