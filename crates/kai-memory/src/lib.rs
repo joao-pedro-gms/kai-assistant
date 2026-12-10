@@ -118,18 +118,38 @@ pub fn load_skills(dir: &Path) -> Vec<Skill> {
     };
     for e in rd.flatten() {
         let p = e.path();
-        if p.extension().and_then(|x| x.to_str()) != Some("md") {
+        // Two layouts are accepted:
+        // - `<dir>/nome.md` (kAI's original flat layout), and
+        // - `<dir>/<nome>/SKILL.md` (Agent Skills layout used by Claude,
+        //   Codex, OpenCode and skills.sh).
+        // Only `SKILL.md` is read from a skill directory: companion files in
+        // `references/` or `scripts/` are not skills themselves.
+        let (path, fallback) = if p.is_dir() {
+            let skill_file = p.join("SKILL.md");
+            if !skill_file.is_file() {
+                continue;
+            }
+            let name = p
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            (skill_file, name)
+        } else if p.extension().and_then(|x| x.to_str()) == Some("md") {
+            let name = p
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            (p, name)
+        } else {
             continue;
-        }
-        if let Ok(text) = std::fs::read_to_string(&p) {
+        };
+        if let Ok(text) = std::fs::read_to_string(&path) {
             match parse_skill(&text) {
                 Ok(mut s) => {
-                    if s.name == "(sem nome)" {
-                        s.name = p
-                            .file_stem()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .to_string();
+                    if s.name == "(sem nome)" || s.name.is_empty() {
+                        s.name = fallback;
                     }
                     if !s.disabled {
                         out.push(s);
@@ -215,6 +235,32 @@ mod tests {
     fn skill_without_frontmatter_uses_body() {
         let s = parse_skill("Apenas instruções.").unwrap();
         assert_eq!(s.instructions, "Apenas instruções.");
+    }
+
+    #[test]
+    fn load_skills_accepts_flat_and_agent_layouts() {
+        let dir = std::env::temp_dir().join(format!("kai-skills-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("agente")).unwrap();
+        std::fs::create_dir_all(dir.join("sem-skill-md")).unwrap();
+        std::fs::write(
+            dir.join("flat.md"),
+            "---\nname: Flat\ndescription: plano\n---\ncorpo flat",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("agente/SKILL.md"),
+            "---\nname: Agente\ndescription: subpasta\n---\ncorpo agente",
+        )
+        .unwrap();
+        std::fs::write(dir.join("agente/extra.md"), "não é skill").unwrap();
+        std::fs::write(dir.join("sem-skill-md/README.md"), "ignorado").unwrap();
+
+        let skills = load_skills(&dir);
+        assert_eq!(skills.len(), 2, "flat + <nome>/SKILL.md: {skills:?}");
+        assert!(skills.iter().any(|s| s.name == "Flat"));
+        assert!(skills.iter().any(|s| s.name == "Agente"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
