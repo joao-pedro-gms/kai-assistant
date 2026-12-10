@@ -4,7 +4,9 @@
 
 use kai_client::Client;
 use kai_daemon::app::App;
-use kai_daemon::config::{Config, MemoryCfg, ProviderCfg, RoutingCfg};
+use kai_daemon::config::{
+    Config, MediaCfg, MediaRouteCfg, MediaRoutesCfg, MemoryCfg, ProviderCfg, RoutingCfg,
+};
 use kai_daemon::server;
 use kai_protocol::{methods, EventEnvelope, SessionInfo};
 use kai_providers::RouteTarget;
@@ -20,7 +22,49 @@ struct Harness {
     _app: Arc<App>,
 }
 
+fn test_routes() -> MediaRoutesCfg {
+    let mut routes = MediaRoutesCfg::default();
+    routes.image.insert(
+        "icon".into(),
+        MediaRouteCfg {
+            provider: Some("mock".into()),
+            model: Some("mock-image".into()),
+            ..Default::default()
+        },
+    );
+    routes.image.insert(
+        "capa".into(),
+        MediaRouteCfg {
+            model: Some("mock-image".into()),
+            ..Default::default()
+        },
+    );
+    routes.tts.insert(
+        "aviso".into(),
+        MediaRouteCfg {
+            voice: Some("echo".into()),
+            ..Default::default()
+        },
+    );
+    routes
+}
+
 fn setup(name: &str, with_embeddings: bool) -> Harness {
+    setup_media(name, with_embeddings, MediaCfg::default())
+}
+
+fn setup_routes(name: &str) -> Harness {
+    setup_media(
+        name,
+        false,
+        MediaCfg {
+            routes: test_routes(),
+            ..Default::default()
+        },
+    )
+}
+
+fn setup_media(name: &str, with_embeddings: bool, media: MediaCfg) -> Harness {
     let dir = std::env::temp_dir().join(format!("kai-e2e-media-{}-{}", std::process::id(), name));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("ws")).unwrap();
@@ -68,6 +112,7 @@ fn setup(name: &str, with_embeddings: bool) -> Harness {
             rerank_provider: None,
             rerank_model: None,
         },
+        media,
         ..Default::default()
     };
     let socket = dir.join("daemon.sock");
@@ -349,4 +394,76 @@ fn describe_image_tool_uses_vision_chat() {
         v["text"].as_str().unwrap().contains("Recebi uma imagem"),
         "{v}"
     );
+}
+
+#[test]
+fn route_profile_resolves_provider_model_and_audits() {
+    let h = setup_routes("route-icon");
+    let v = h.call(
+        methods::MEDIA_IMAGE,
+        json!({"profile": "icon", "prompt": "um ícone de farol", "out": "icon.png"}),
+    );
+    assert_eq!(v["provider"], "mock", "{v}");
+    assert_eq!(v["model"], "mock-image", "{v}");
+    assert_eq!(v["profile"], "icon", "{v}");
+    assert!(v.get("warning").is_none(), "{v}");
+    assert!(h.ws.join("icon.png").exists());
+
+    let audit = h.call(methods::AUDIT_LIST, json!({"limit": 50}));
+    assert!(
+        audit.as_array().unwrap().iter().any(|r| {
+            r["decision"] == "media.direct"
+                && r["detail"]["profile"] == "icon"
+                && r["detail"]["model"] == "mock-image"
+        }),
+        "{audit}"
+    );
+}
+
+#[test]
+fn route_profile_defaults_merge_and_unknown_falls_back_with_warning() {
+    let h = setup_routes("route-tts");
+    // aviso configurado (voz) mescla com o preset (speed): sem aviso.
+    let v = h.call(
+        methods::MEDIA_TTS,
+        json!({"profile": "aviso", "text": "cuidado", "out": "aviso.mp3"}),
+    );
+    assert_eq!(v["voice"], "echo", "{v}");
+    assert_eq!(v["profile"], "aviso", "{v}");
+    assert!(v.get("warning").is_none(), "{v}");
+
+    // perfil inexistente: padrão atual + aviso no resultado.
+    let v = h.call(
+        methods::MEDIA_TTS,
+        json!({"use_case": "fantasma", "text": "oi", "out": "fallback.mp3"}),
+    );
+    assert_eq!(v["profile"], "fantasma", "{v}");
+    assert!(
+        v["warning"].as_str().unwrap().contains("fantasma"),
+        "{v}"
+    );
+    assert!(v["text"].as_str().unwrap().contains("aviso"), "{v}");
+    assert!(h.ws.join("fallback.mp3").exists());
+}
+
+#[test]
+fn tool_list_schema_exposes_route_profiles_as_enum() {
+    let h = setup_routes("route-enum");
+    let tools = h.call(methods::TOOL_LIST, json!({}));
+    let image = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "media.image_generate")
+        .expect("media.image_generate na lista");
+    let enumv = &image["schema"]["properties"]["profile"]["enum"];
+    let names: Vec<&str> = enumv
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(names.contains(&"icon"), "{names:?}");
+    assert!(names.contains(&"thumb"), "{names:?}");
+    assert!(names.contains(&"capa"), "{names:?} (perfil customizado)");
 }

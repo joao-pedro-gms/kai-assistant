@@ -235,6 +235,53 @@ media:
   embedding_model: openai/text-embedding-3-small
   decision_model: typesafe/jev-1.13
   rerank_model: cohere/rerank-v3.5
+  # Rotas por caso de uso: perfis nomeados por operação. O agente escolhe com
+  # `profile`/`use_case`, a CLI com --profile. provider/modelo explícitos na
+  # chamada vencem o perfil; perfil inexistente cai no padrão acima com aviso.
+  # Presets embutidos (só defaults): image icon|thumb|foto, tts narracao|aviso,
+  # transcribe reuniao|nota, demais operações padrao.
+  routes:
+    image:
+      icon:    # mescla com o preset (512x512, 1:1)
+        model: black-forest-labs/flux.1-schnell
+      thumb:
+        model: black-forest-labs/flux.1-schnell
+        size: 256x256
+      foto:
+        model: bytedance-seed/seedream-4.5
+        aspect_ratio: "3:2"
+      capa-post:   # perfil personalizado além dos presets
+        provider: openrouter
+        model: bytedance-seed/seedream-4.5
+        size: 1536x1024
+        aspect_ratio: "3:2"
+    tts:
+      narracao:
+        voice: alloy
+        speed: 0.95
+      aviso:       # preset: speed 1.1
+        voice: echo
+    transcribe:
+      reuniao:
+        model: openai/whisper-large-v3
+        language: pt
+      nota:
+        language: pt
+    describe:
+      padrao:
+        model: google/gemini-2.5-flash
+    listen:
+      padrao:
+        model: google/gemini-2.5-flash
+    embed:
+      padrao:
+        model: openai/text-embedding-3-small
+    rerank:
+      padrao:
+        model: cohere/rerank-v3.5
+    decide:
+      padrao:
+        model: typesafe/jev-1.13
 
 token_opt:
   ponytail: full        # off | lite | full | ultra — disciplina de menor código

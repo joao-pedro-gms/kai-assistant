@@ -424,6 +424,9 @@ fn catalogue() -> Vec<ModelInfo> {
         supported_parameters: vec!["tools".into(), "temperature".into()],
         price_prompt: 0.0,
         price_completion: 0.0,
+        price_in_per_1m: None,
+        price_out_per_1m: None,
+        intelligence_index: None,
     };
     vec![
         mk(

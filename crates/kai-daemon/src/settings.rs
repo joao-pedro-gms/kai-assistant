@@ -188,6 +188,44 @@ fn validate_config(cfg: &Config) -> Result<()> {
             bail!("active_project aponta para projeto inexistente: {active}");
         }
     }
+    for (op, name, route) in cfg.media.routes.iter_routes() {
+        let label = format!("media.routes.{op}.{name}");
+        if !valid_secret_name(name) {
+            bail!("{label}: nome de perfil inválido (use [a-z0-9._-], de 1 a 64 caracteres)");
+        }
+        if let Some(p) = route
+            .provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !seen.contains(p) {
+                bail!("{label}: provedor inexistente: {p}");
+            }
+        }
+        for (key, v) in [
+            ("provider", &route.provider),
+            ("model", &route.model),
+            ("size", &route.size),
+            ("aspect_ratio", &route.aspect_ratio),
+            ("resolution", &route.resolution),
+            ("quality", &route.quality),
+            ("voice", &route.voice),
+            ("format", &route.format),
+            ("language", &route.language),
+        ] {
+            if let Some(s) = v {
+                if s.trim().is_empty() || s.chars().any(|c| c.is_control()) {
+                    bail!("{label}.{key}: valor vazio ou com caracteres de controle");
+                }
+            }
+        }
+        if let Some(s) = route.speed {
+            if !s.is_finite() || s <= 0.0 || s > 4.0 {
+                bail!("{label}.speed: use um número entre 0 e 4");
+            }
+        }
+    }
     validate_routing(&cfg.routing, &cfg.providers)?;
     Ok(())
 }
@@ -1285,6 +1323,39 @@ mod tests {
             let e = validate_api_key(bad).unwrap_err().to_string();
             assert!(!e.contains("sk-abc"), "{e}");
         }
+    }
+
+    #[test]
+    fn media_route_profiles_are_validated() {
+        use crate::config::{MediaRouteCfg, MediaRoutesCfg};
+        let mut cfg = Config::default();
+        cfg.media.routes = MediaRoutesCfg {
+            image: [(
+                "icon".into(),
+                MediaRouteCfg {
+                    provider: Some("mock".into()),
+                    model: Some("mock-image".into()),
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        assert!(validate_config(&cfg).is_ok());
+        // provedor inexistente e nome inválido são recusados
+        cfg.media.routes.image.get_mut("icon").unwrap().provider = Some("fantasma".into());
+        assert!(validate_config(&cfg).is_err());
+        cfg.media
+            .routes
+            .image
+            .insert("Nome Mau".into(), MediaRouteCfg::default());
+        assert!(validate_config(&cfg).is_err());
+        // preset mescla com a rota configurada
+        let r = cfg.media.resolve_route("image", "icon").unwrap();
+        assert_eq!(r.size.as_deref(), Some("512x512"));
+        assert_eq!(r.model.as_deref(), Some("mock-image"));
+        assert!(cfg.media.resolve_route("image", "desconhecido").is_none());
     }
 
     #[test]

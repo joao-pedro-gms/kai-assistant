@@ -68,50 +68,53 @@ pub fn specs() -> Vec<ToolSpec> {
             schema: json!({"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}),
         },
 
+        // `profile`/`use_case`: nome da rota em media.routes.<op> (o daemon
+        // injeta o enum dos perfis configurados+presets em App::tools; aqui
+        // vai texto livre documentado). Explícito provider/model vence o perfil.
         ToolSpec {
             name: "media.image_generate".into(),
-            description: "Generate an image with an image model and save it into the workspace. Executed by the daemon.".into(),
-            schema: json!({"type":"object","properties":{"prompt":{"type":"string"},"out":{"type":"string"},"model":{"type":"string"},"provider":{"type":"string"},"aspect_ratio":{"type":"string"},"resolution":{"type":"string"},"size":{"type":"string"},"quality":{"type":"string"},"n":{"type":"integer"}},"required":["prompt"]}),
+            description: "Generate an image with an image model and save it into the workspace. `profile` chooses a media.routes.image route (presets: icon, thumb/pequena, foto/large); unknown profiles fall back to the default with a warning. Executed by the daemon.".into(),
+            schema: json!({"type":"object","properties":{"prompt":{"type":"string"},"out":{"type":"string"},"model":{"type":"string"},"provider":{"type":"string"},"profile":{"type":"string"},"use_case":{"type":"string"},"aspect_ratio":{"type":"string"},"resolution":{"type":"string"},"size":{"type":"string"},"quality":{"type":"string"},"n":{"type":"integer"}},"required":["prompt"]}),
         },
         ToolSpec {
             name: "media.tts".into(),
-            description: "Synthesize speech from text and save the audio into the workspace.".into(),
-            schema: json!({"type":"object","properties":{"text":{"type":"string"},"out":{"type":"string"},"voice":{"type":"string"},"model":{"type":"string"},"provider":{"type":"string"},"format":{"type":"string"}},"required":["text"]}),
+            description: "Synthesize speech from text and save the audio into the workspace. `profile` chooses a media.routes.tts route (presets: narracao, aviso/curto). Executed by the daemon.".into(),
+            schema: json!({"type":"object","properties":{"text":{"type":"string"},"out":{"type":"string"},"voice":{"type":"string"},"model":{"type":"string"},"provider":{"type":"string"},"profile":{"type":"string"},"use_case":{"type":"string"},"format":{"type":"string"}},"required":["text"]}),
         },
         ToolSpec {
             name: "media.transcribe".into(),
-            description: "Transcribe an audio file from the workspace to text.".into(),
-            schema: json!({"type":"object","properties":{"path":{"type":"string"},"model":{"type":"string"},"provider":{"type":"string"},"language":{"type":"string"}},"required":["path"]}),
+            description: "Transcribe an audio file from the workspace to text. `profile` chooses a media.routes.transcribe route (presets: reuniao, nota/nota-curta). Executed by the daemon.".into(),
+            schema: json!({"type":"object","properties":{"path":{"type":"string"},"model":{"type":"string"},"provider":{"type":"string"},"profile":{"type":"string"},"use_case":{"type":"string"},"language":{"type":"string"}},"required":["path"]}),
         },
         ToolSpec {
             name: "media.describe_image".into(),
-            description: "Describe/answer questions about an image file with a vision model.".into(),
-            schema: json!({"type":"object","properties":{"path":{"type":"string"},"prompt":{"type":"string"},"model":{"type":"string"},"provider":{"type":"string"}},"required":["path"]}),
+            description: "Describe/answer questions about an image file with a vision model. `profile` chooses a media.routes.describe route (preset: padrao, foto). Executed by the daemon.".into(),
+            schema: json!({"type":"object","properties":{"path":{"type":"string"},"prompt":{"type":"string"},"model":{"type":"string"},"provider":{"type":"string"},"profile":{"type":"string"},"use_case":{"type":"string"}},"required":["path"]}),
         },
         ToolSpec {
             name: "media.listen".into(),
-            description: "Ask about an audio file with an audio-capable model.".into(),
-            schema: json!({"type":"object","properties":{"path":{"type":"string"},"prompt":{"type":"string"},"model":{"type":"string"},"provider":{"type":"string"}},"required":["path"]}),
+            description: "Ask about an audio file with an audio-capable model. `profile` chooses a media.routes.listen route (preset: padrao). Executed by the daemon.".into(),
+            schema: json!({"type":"object","properties":{"path":{"type":"string"},"prompt":{"type":"string"},"model":{"type":"string"},"provider":{"type":"string"},"profile":{"type":"string"},"use_case":{"type":"string"}},"required":["path"]}),
         },
         ToolSpec {
             name: "media.embed".into(),
-            description: "Compute embeddings for texts (returns model, dimension and a preview).".into(),
-            schema: json!({"type":"object","properties":{"texts":{"type":"array","items":{"type":"string"}},"text":{"type":"string"},"model":{"type":"string"},"provider":{"type":"string"}}}),
+            description: "Compute embeddings for texts (returns model, dimension and a preview). `profile` chooses a media.routes.embed route (preset: padrao). Executed by the daemon.".into(),
+            schema: json!({"type":"object","properties":{"texts":{"type":"array","items":{"type":"string"}},"text":{"type":"string"},"model":{"type":"string"},"provider":{"type":"string"},"profile":{"type":"string"},"use_case":{"type":"string"}}}),
         },
         ToolSpec {
             name: "media.decide".into(),
-            description: "Ask typed decision questions (noul/choice/score/box) over a state. Requires provider support (OpenRouter Alpha Decisions).".into(),
-            schema: json!({"type":"object","properties":{"questions":{"type":"object"},"state":{},"model":{"type":"string"},"provider":{"type":"string"}},"required":["questions"]}),
+            description: "Ask typed decision questions (noul/choice/score/box) over a state. `profile` chooses a media.routes.decide route (preset: padrao). Requires provider support (OpenRouter Alpha Decisions). Executed by the daemon.".into(),
+            schema: json!({"type":"object","properties":{"questions":{"type":"object"},"state":{},"model":{"type":"string"},"provider":{"type":"string"},"profile":{"type":"string"},"use_case":{"type":"string"}},"required":["questions"]}),
         },
         ToolSpec {
             name: "media.models".into(),
-            description: "List models offered by a provider, optionally filtered by modality.".into(),
+            description: "List models offered by a provider, optionally filtered by modality. (Catalogue: no route profile applies.)".into(),
             schema: json!({"type":"object","properties":{"provider":{"type":"string"},"modality":{"type":"string"},"query":{"type":"string"}}}),
         },
         ToolSpec {
             name: "media.rerank".into(),
-            description: "Rerank documents against a query.".into(),
-            schema: json!({"type":"object","properties":{"query":{"type":"string"},"documents":{"type":"array","items":{"type":"string"}},"model":{"type":"string"},"provider":{"type":"string"}},"required":["query","documents"]}),
+            description: "Rerank documents against a query. `profile` chooses a media.routes.rerank route (preset: padrao). Executed by the daemon.".into(),
+            schema: json!({"type":"object","properties":{"query":{"type":"string"},"documents":{"type":"array","items":{"type":"string"}},"model":{"type":"string"},"provider":{"type":"string"},"profile":{"type":"string"},"use_case":{"type":"string"}},"required":["query","documents"]}),
         },
         ToolSpec {
             name: "headroom.retrieve".into(),

@@ -312,6 +312,39 @@ impl App {
 
     pub fn tools(&self) -> Vec<ToolSpec> {
         let mut tools = kai_tools::specs();
+        // Enum de perfis por ferramenta: presets + media.routes configurado.
+        // Perfil desconhecido continua aceito (texto livre) e cai no padrão
+        // com aviso no resultado — ver media::resolve_profile.
+        let media = self.cfg();
+        let op_of = |name: &str| match name {
+            "media.image_generate" => Some("image"),
+            "media.tts" => Some("tts"),
+            "media.transcribe" => Some("transcribe"),
+            "media.describe_image" => Some("describe"),
+            "media.listen" => Some("listen"),
+            "media.embed" => Some("embed"),
+            "media.decide" => Some("decide"),
+            "media.rerank" => Some("rerank"),
+            _ => None,
+        };
+        for t in tools.iter_mut() {
+            let Some(op) = op_of(&t.name) else { continue };
+            let names = media.media.profile_names(op);
+            if names.is_empty() {
+                continue;
+            }
+            if let Some(props) = t
+                .schema
+                .get_mut("properties")
+                .and_then(|p| p.as_object_mut())
+            {
+                for key in ["profile", "use_case"] {
+                    if let Some(v) = props.get_mut(key).and_then(|v| v.as_object_mut()) {
+                        v.insert("enum".into(), serde_json::json!(names));
+                    }
+                }
+            }
+        }
         tools.extend(self.mcp.tools());
         tools
     }

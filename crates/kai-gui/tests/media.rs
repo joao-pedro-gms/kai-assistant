@@ -397,3 +397,79 @@ fn pick_cancel_is_silent_and_failure_toasts() {
         assert_eq!(!t.is_empty(), toast, "{err}: {t}");
     }
 }
+
+#[test]
+fn route_crud_edits_models_and_saves_whole_media_section() {
+    use slint::Model as _;
+    let h = H::new();
+    let media_state = std::sync::Arc::new(std::sync::Mutex::new(json!({
+        "provider": "mock", "image_model": "padrao",
+        "routes": {"image": {"icon": {"model": "mock-image", "size": "512x512"}}}}
+    )));
+    let ms = media_state.clone();
+    h.fake.respond_with(move |c| match c.method.as_str() {
+        "config.get" => Ok(json!({
+            "providers": [{"name": "mock"}, {"name": "openai"}],
+            "media": ms.lock().unwrap().clone()
+        })),
+        "config.section_set" => {
+            *ms.lock().unwrap() = c.params["value"].clone();
+            Ok(json!({"ok": true, "reloaded": true, "warnings": [], "restart_required": []}))
+        }
+        "media.models" => Ok(json!({"models": [{"id": "mock-image"}, {"id": "flux-2"}]})),
+        _ => daemon_with_session()(c),
+    });
+    h.connect();
+    open_media(&h);
+    // A rota existente aparece e o provedor vem do config.get.
+    assert_eq!(st(&h).get_route_rows().row_count(), 1);
+    assert_eq!(st(&h).get_route_rows().row_data(0).unwrap().name, "icon");
+    // Editar carrega o formulário (modelo manual recolhido aberto com o valor).
+    press(&h.ui, "Editar perfil de rota");
+    h.settle();
+    assert_eq!(st(&h).get_route_name(), "icon");
+    assert_eq!(st(&h).get_route_model_manual(), "mock-image");
+    // Modelo via media.models no dropdown; manual limpo para valer o dropdown.
+    press(&h.ui, "Carregar modelos do provedor");
+    h.settle();
+    assert_eq!(st(&h).get_route_model_options().row_count(), 3);
+    st(&h).set_route_model_manual("".into());
+    st(&h).set_route_model_index(2); // flux-2
+    st(&h).set_route_size_index(3); // 1024x1024
+    st(&h).set_route_name("capa".into());
+    press(&h.ui, "Salvar perfil de rota");
+    h.settle();
+    let save = h.fake.last("config.section_set").expect("salvou a seção");
+    assert_eq!(save.params["section"], "media");
+    let media = &save.params["value"];
+    // O resto da seção media é preservado; a rota icon continua.
+    assert_eq!(media["provider"], "mock");
+    assert_eq!(media["image_model"], "padrao");
+    assert_eq!(media["routes"]["image"]["icon"]["model"], "mock-image");
+    assert_eq!(media["routes"]["image"]["capa"]["model"], "flux-2", "{media}");
+    assert_eq!(media["routes"]["image"]["capa"]["size"], "1024x1024");
+    // Remover tira o perfil da seção (linhas ordenadas: capa, depois icon;
+    // o botão acessível atua na primeira linha).
+    press(&h.ui, "Remover perfil de rota");
+    h.settle();
+    let save = h.fake.last("config.section_set").expect("salvou a remoção");
+    assert!(save.params["value"]["routes"]["image"].get("capa").is_none());
+    assert_eq!(save.params["value"]["routes"]["image"]["icon"]["model"], "mock-image");
+}
+
+#[test]
+fn profile_field_is_sent_with_the_operation() {
+    let h = H::new();
+    h.fake.respond_with(|c| match c.method.as_str() {
+        m if m.starts_with("media.") => Ok(json!({"provider": "mock", "text": "pronto", "profile": "icon"})),
+        _ => daemon_with_session()(c),
+    });
+    h.connect();
+    open_media(&h);
+    st(&h).set_image_prompt("um farol".into());
+    st(&h).set_profile("icon".into());
+    press(&h.ui, "Executar");
+    h.settle();
+    let p = h.fake.last("media.image").unwrap().params;
+    assert_eq!(p["profile"], "icon");
+}

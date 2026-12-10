@@ -5,6 +5,7 @@
 
 pub mod anthropic;
 pub mod b64;
+pub mod intelligence;
 pub mod mock;
 pub mod openai;
 pub mod openrouter;
@@ -336,12 +337,32 @@ pub struct ModelInfo {
     pub price_prompt: f64,
     #[serde(default)]
     pub price_completion: f64,
+    /// Price per 1M tokens in USD, when the provider reported pricing
+    /// (OpenRouter `pricing.prompt`/`completion` × 1e6). `None` = unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_in_per_1m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_out_per_1m: Option<f64>,
+    /// Artificial Analysis Intelligence Index when verified for this model
+    /// (see `intelligence`); `None` = not measured/recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intelligence_index: Option<f64>,
 }
+
+pub use intelligence::intelligence_index_for;
 
 impl ModelInfo {
     pub fn is_free(&self) -> bool {
         self.id.ends_with(":free")
     }
+    /// Preenche `intelligence_index` a partir do id/nome, se ainda ausente.
+    pub fn enrich_intelligence(&mut self) {
+        if self.intelligence_index.is_none() {
+            self.intelligence_index =
+                intelligence_index_for(&format!("{} {}", self.id, self.name));
+        }
+    }
+
     pub fn caps(&self) -> ModelCaps {
         ModelCaps {
             input: self.input_modalities.clone(),
