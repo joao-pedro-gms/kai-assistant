@@ -799,6 +799,20 @@ fn set_projects(doc: &mut serde_yaml::Value, projects: &[ProjectCfg]) -> Result<
     Ok(())
 }
 
+/// Lista de projetos lida do documento YAML **dentro** do lock de escrita
+/// de `write_config` — nunca de um snapshot de `app.cfg()` anterior ao lock
+/// (isso perdia projetos em escritas concorrentes).
+fn projects_from_doc(doc: &serde_yaml::Value) -> Result<Vec<ProjectCfg>> {
+    let Some(root) = doc.as_mapping() else {
+        return Ok(vec![]);
+    };
+    match root.get(ykey("projects")) {
+        None | Some(serde_yaml::Value::Null) => Ok(vec![]),
+        Some(v) => serde_yaml::from_value::<Vec<ProjectCfg>>(v.clone())
+            .map_err(|e| anyhow!("projects no arquivo de configuração é inválido: {e}")),
+    }
+}
+
 pub fn projects_list(app: &App) -> Value {
     let cfg = app.cfg();
     let projects: Vec<Value> = cfg.projects.iter().map(|p| project_view(&cfg, p)).collect();
@@ -823,18 +837,22 @@ pub fn project_add(app: &App, p: &Value, actor: &str) -> Result<Value> {
     if !valid_secret_name(&name) {
         bail!("nome de projeto inválido: '{name}' (use [a-z0-9._-], de 1 a 64 caracteres)");
     }
-    let mut projects = app.cfg().projects.clone();
-    if let Some(existing) = projects.iter_mut().find(|x| x.name == name) {
-        existing.path = path.clone();
-    } else {
-        projects.push(ProjectCfg { name: name.clone(), path: path.clone() });
-    }
+    let name_c = name.clone();
+    let path_c = path.clone();
     let out = write_config(
         app,
         actor,
         kai_protocol::methods::PROJECT_ADD,
         &name,
-        move |doc| set_projects(doc, &projects),
+        move |doc| {
+            let mut projects = projects_from_doc(doc)?;
+            if let Some(existing) = projects.iter_mut().find(|x| x.name == name_c) {
+                existing.path = path_c.clone();
+            } else {
+                projects.push(ProjectCfg { name: name_c.clone(), path: path_c.clone() });
+            }
+            set_projects(doc, &projects)
+        },
     )?;
     let cfg = app.cfg();
     let created = cfg
@@ -899,22 +917,33 @@ pub fn project_show(app: &App, p: &Value) -> Result<Value> {
 }
 
 pub fn project_remove(app: &App, p: &Value, actor: &str) -> Result<Value> {
-    let cfg = app.cfg();
     let name = required_str(p, "name")?;
-    if !cfg.projects.iter().any(|x| x.name == name) {
-        bail!("projeto não encontrado: '{name}' (disponíveis: {})", project_names(&cfg));
-    }
-    let was_active = cfg.active_project.as_deref() == Some(name.as_str());
-    let mut projects = cfg.projects.clone();
-    projects.retain(|x| x.name != name);
     let item = name.clone();
+    let name_c = name.clone();
     let out = write_config(
         app,
         actor,
         kai_protocol::methods::PROJECT_REMOVE,
         &item,
         move |doc| {
+            let mut projects = projects_from_doc(doc)?;
+            if !projects.iter().any(|x| x.name == name_c) {
+                let avail: Vec<&str> = projects.iter().map(|x| x.name.as_str()).collect();
+                bail!(
+                    "projeto não encontrado: '{name_c}' (disponíveis: {})",
+                    if avail.is_empty() {
+                        "(nenhum projeto cadastrado)".to_string()
+                    } else {
+                        avail.join(", ")
+                    }
+                );
+            }
+            projects.retain(|x| x.name != name_c);
             set_projects(doc, &projects)?;
+            let was_active = root_map(doc)?
+                .get(ykey("active_project"))
+                .and_then(|v| v.as_str())
+                == Some(name_c.as_str());
             if was_active {
                 root_map(doc)?.remove(ykey("active_project"));
             }

@@ -366,8 +366,14 @@ impl App {
             // Índice apenas (ADR-0017): o corpo completo entra sob demanda
             // via `skills.load`, `@skill:<nome>` ou `/skill <nome>`.
             out.push_str("\n## Skills disponíveis (índice)\n");
+            let mut budget = 4000usize;
             for s in &skills {
-                out.push_str(&crate::compose::skill_index_line(s));
+                let line = crate::compose::skill_index_line(s);
+                if line.len() + 1 > budget {
+                    break;
+                }
+                budget -= line.len() + 1;
+                out.push_str(&line);
                 out.push('\n');
             }
             out.push_str(
