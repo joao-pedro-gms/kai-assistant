@@ -368,7 +368,7 @@ impl RunHost {
         }
         self.event(
             "agent.spawn_finished",
-            json!({"run_id": self.run_id, "child_session": child_sid, "child_run": child_run_id, "steps": outcome.steps, "status": if outcome.error.is_some() { "failed" } else { "completed" }}),
+            json!({"run_id": self.run_id, "child_session": child_sid, "child_run": child_run_id, "steps": outcome.steps, "status": if outcome.cancelled { "cancelled" } else if outcome.error.is_some() { "failed" } else { "completed" }}),
         );
 
         let text: String = outcome.text.chars().take(4000).collect();
