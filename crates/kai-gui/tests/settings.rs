@@ -185,7 +185,9 @@ fn empty_workspace_is_sent_as_null() {
 #[test]
 fn save_daemon_merges_fields_and_never_sends_socket() {
     let h = open();
-    type_into(&h.ui, "Tempo limite de aprovação (segundos)", "60");
+    // Dropdown de presets: índice 0 = 60 segundos.
+    st(&h).invoke_timeout_picked(0);
+    assert_eq!(st(&h).get_approval_timeout(), "60");
     press(&h.ui, "Notificações da área de trabalho");
     press(&h.ui, "Salvar daemon");
     h.settle();
@@ -198,19 +200,67 @@ fn save_daemon_merges_fields_and_never_sends_socket() {
 }
 
 #[test]
-fn invalid_number_is_rejected_locally() {
+fn timeout_preset_sets_seconds_and_daemon_save_sends_it() {
     let h = open();
-    type_into(&h.ui, "Tempo limite de aprovação (segundos)", "muito");
+    // Carregou 180 (índice 1); o preset 300 grava "300" no estado.
+    assert_eq!(st(&h).get_timeout_index(), 1);
+    st(&h).invoke_timeout_picked(2);
+    assert_eq!(st(&h).get_approval_timeout(), "300");
     h.fake.clear();
     press(&h.ui, "Salvar daemon");
     h.settle();
-    assert!(h.fake.last("config.section_set").is_none());
-    assert!(st(&h).get_error().contains("número"));
+    let call = h.fake.last("config.section_set").unwrap();
+    assert_eq!(call.params["value"]["approval_timeout_secs"], 300);
+}
+
+#[test]
+fn limits_preset_dropdown_applies_values_and_save_sends_them() {
+    let h = open();
+    // O config de teste usa os padrões atuais: preset equilibrado (índice 1).
+    let s = st(&h);
+    assert_eq!(s.get_limits_preset_index(), 1);
+    assert!(
+        s.get_limits_summary().contains("16 passos"),
+        "{}",
+        s.get_limits_summary()
+    );
+    assert!(!s.get_limits_advanced());
+    // Conservador grava a tupla inteira nos campos.
+    s.invoke_apply_limit_preset(0);
+    assert_eq!(st(&h).get_limits_preset_index(), 0);
+    assert_eq!(st(&h).get_max_steps(), "8");
+    assert_eq!(st(&h).get_max_tokens_per_call(), "2048");
+    assert_eq!(st(&h).get_budget_tokens(), "50000");
+    assert_eq!(st(&h).get_compact_at_tokens(), "12000");
+    h.fake.clear();
+    press(&h.ui, "Salvar limites");
+    h.settle();
+    let call = h.fake.last("config.section_set").unwrap();
+    assert_eq!(call.params["section"], "limits");
+    assert_eq!(
+        call.params["value"],
+        json!({"max_steps": 8, "compact_at_tokens": 12000, "max_tokens_per_call": 2048,
+               "budget_tokens": 50000, "max_repeats": 3, "keep_after_compaction": 4})
+    );
+    // Estendido também.
+    st(&h).invoke_apply_limit_preset(2);
+    assert_eq!(st(&h).get_max_steps(), "32");
+    assert_eq!(st(&h).get_budget_tokens(), "500000");
+}
+
+#[test]
+fn editing_limit_field_switches_preset_to_personalizado() {
+    let h = open();
+    press(&h.ui, "Avançado (valores dos limites)");
+    assert!(st(&h).get_limits_advanced());
+    type_into(&h.ui, "Máximo de passos", "9");
+    assert_eq!(st(&h).get_limits_preset_index(), 3);
 }
 
 #[test]
 fn save_limits_keeps_untouched_fields() {
     let h = open();
+    press(&h.ui, "Avançado (valores dos limites)");
     type_into(&h.ui, "Máximo de passos", "8");
     type_into(&h.ui, "Orçamento de tokens por execução", "50000");
     press(&h.ui, "Salvar limites");

@@ -259,6 +259,24 @@ fn list_error_is_shown() {
 }
 
 #[test]
+fn session_card_height_follows_content_not_viewport() {
+    let h = open();
+    // O cartão é compacto: título + pasta, sem esticar para preencher a lista.
+    let card = i_slint_backend_testing::ElementHandle::find_by_accessible_label(
+        &h.ui,
+        "Sessão Planejamento",
+    )
+    .next()
+    .expect("cartão da sessão");
+    let size = card.size();
+    assert!(
+        size.height > 0.0 && size.height < 120.0,
+        "cartão deveria ser compacto, altura={}",
+        size.height
+    );
+}
+
+#[test]
 fn narrow_window_details_replace_list() {
     let h = open();
     common::sized(&h.ui, 600.0);

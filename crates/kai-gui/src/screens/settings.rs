@@ -26,6 +26,62 @@ const SECTIONS: &[&str] = &[
     "routing",
 ];
 
+/// Presets de limites: (max_steps, compact_at_tokens, max_tokens_per_call,
+/// budget_tokens). "Equilibrado" reproduz os padrões do daemon
+/// (`LimitsCfg::default`); os outros são faixas em volta deles.
+const LIMIT_PRESETS: [(u64, u64, u64, u64); 3] = [
+    (8, 12_000, 2_048, 50_000),
+    (16, 24_000, 4_096, 200_000),
+    (32, 48_000, 8_192, 500_000),
+];
+
+/// Tempos de aprovação oferecidos no dropdown (segundos).
+const TIMEOUT_PRESETS: [u64; 4] = [60, 180, 300, 600];
+
+/// Índice do preset que corresponde exatamente aos campos atuais (3 = nenhum).
+fn preset_index_for(fields: (u64, u64, u64, u64)) -> i32 {
+    LIMIT_PRESETS
+        .iter()
+        .position(|p| *p == fields)
+        .map(|i| i as i32)
+        .unwrap_or(3)
+}
+
+fn apply_limit_preset(ctx: &Ctx, i: i32) {
+    let ui = ctx.ui();
+    let s = ui.global::<SettingsState>();
+    if i == 3 {
+        // Personalizado: só abre o avançado; os valores ficam como estão.
+        s.set_limits_advanced(true);
+        s.set_limits_preset_index(3);
+        return;
+    }
+    let Some((steps, compact, per_call, budget)) = LIMIT_PRESETS.get(i.max(0) as usize).copied()
+    else {
+        return;
+    };
+    s.set_max_steps(steps.to_string().into());
+    s.set_compact_at_tokens(compact.to_string().into());
+    s.set_max_tokens_per_call(per_call.to_string().into());
+    s.set_budget_tokens(budget.to_string().into());
+    s.set_limits_preset_index(i);
+    sync_limits_summary(ctx);
+}
+
+/// Resumo legível dos quatro campos atuais (rótulo do preset escolhido).
+fn sync_limits_summary(ctx: &Ctx) {
+    let ui = ctx.ui();
+    let s = ui.global::<SettingsState>();
+    let summary = format!(
+        "{} passos · {} tokens por chamada · orçamento de {} · compacta a partir de {}",
+        s.get_max_steps(),
+        s.get_max_tokens_per_call(),
+        s.get_budget_tokens(),
+        s.get_compact_at_tokens(),
+    );
+    s.set_limits_summary(summary.into());
+}
+
 /// Campos de critério de uma regra da política, na ordem de exibição.
 const MATCHERS: &[(&str, &str)] = &[
     ("tool", ""),
@@ -107,6 +163,25 @@ pub fn wire(ctx: &Rc<Ctx>) {
     st.on_save_daemon(move || with(&w, save_daemon));
     let w = ctx.weak();
     st.on_save_limits(move || with(&w, save_limits));
+    let w = ctx.weak();
+    st.on_apply_limit_preset(move |i| with(&w, |c| apply_limit_preset(c, i)));
+    let w = ctx.weak();
+    st.on_limits_edited(move || {
+        with(&w, |c| {
+            c.ui().global::<SettingsState>().set_limits_preset_index(3);
+            sync_limits_summary(c);
+        })
+    });
+    let w = ctx.weak();
+    st.on_timeout_picked(move |i| {
+        with(&w, |c| {
+            if let Some(secs) = TIMEOUT_PRESETS.get(i.max(0) as usize) {
+                c.ui()
+                    .global::<SettingsState>()
+                    .set_approval_timeout(secs.to_string().into());
+            }
+        })
+    });
     let w = ctx.weak();
     st.on_pick_section(move |s| with(&w, |c| pick_section(c, s.as_str())));
     let w = ctx.weak();
@@ -490,6 +565,20 @@ fn apply_config(ctx: &Ctx, cfg: Value) {
     s.set_max_tokens_per_call(num("limits", "max_tokens_per_call"));
     s.set_budget_tokens(num("limits", "budget_tokens"));
     s.set_compact_at_tokens(num("limits", "compact_at_tokens"));
+    let fields = (
+        cfg["limits"]["max_steps"].as_u64().unwrap_or(0),
+        cfg["limits"]["compact_at_tokens"].as_u64().unwrap_or(0),
+        cfg["limits"]["max_tokens_per_call"].as_u64().unwrap_or(0),
+        cfg["limits"]["budget_tokens"].as_u64().unwrap_or(0),
+    );
+    s.set_limits_preset_index(preset_index_for(fields));
+    sync_limits_summary(ctx);
+    if let Some(pos) = TIMEOUT_PRESETS
+        .iter()
+        .position(|t| *t == cfg["daemon"]["approval_timeout_secs"].as_u64().unwrap_or(0))
+    {
+        s.set_timeout_index(pos as i32);
+    }
     let rules: Vec<Value> = cfg["policy"]["rules"]
         .as_array()
         .cloned()

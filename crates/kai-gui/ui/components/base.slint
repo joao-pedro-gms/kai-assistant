@@ -284,10 +284,12 @@ export component Choice inherits VerticalLayout {
     if label != "": Caption { text: root.label; color: Theme.text-2; font-weight: 600; }
     ComboBox {
         model: root.options;
+        // Só o índice dirige a seleção: ligar current-value também faz o
+        // "" inicial (quando o chamador só usa index) limpar a seleção.
+        // O valor escolhido continua saindo por `value`/`picked`.
         current-index <=> root.index;
-        current-value <=> root.value;
         accessible-label: root.label;
-        selected(v) => { root.picked(self.current-index, v); }
+        selected(v) => { root.value = v; root.picked(self.current-index, v); }
     }
 }
 

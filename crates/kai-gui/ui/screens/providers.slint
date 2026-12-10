@@ -7,6 +7,13 @@ import { Theme } from "../theme.slint";
 import { Icons } from "../icons.slint";
 import { Btn, Badge, Caption, Body, Mono, Card, ScreenHeader, SectionTitle, Field, KV, EmptyState, Banner } from "../components/base.slint";
 
+export struct ModelOptionRow {
+    id: string,
+    label: string,
+    // "ctx 128k · entrada: text,image · saída: text" ("" quando desconhecido)
+    meta: string,
+}
+
 export struct ProviderRow {
     name: string,
     kind: string,
@@ -24,6 +31,8 @@ export struct ProviderRow {
     // ok | error | running | ""
     test-level: string,
     confirm-remove: bool,
+    // Modelos declarados à mão no config (models), quando há.
+    declared-models: [ModelOptionRow],
 }
 
 export struct PresetRow {
@@ -57,7 +66,18 @@ export global ProvidersState {
     in-out property <string> f-key-ref;
     in property <string> f-error;
 
+    // Seletor de modelo do editor (media.models + declarados no config).
+    in-out property <bool> model-picker-open: false;
+    in-out property <bool> manual-model: false;
+    in property <[ModelOptionRow]> model-options;
+    in property <bool> models-loading: false;
+    in property <string> models-error;
+    in property <string> models-provider;
+
     callback refresh();
+    callback open-model-picker();
+    callback refresh-models();
+    callback pick-model(string);
     callback use-preset(string);
     callback new-blank();
     callback edit(string);
@@ -213,7 +233,114 @@ component Editor inherits Card {
         placeholder: "id do preset (openai, anthropic, ollama…), openrouter ou mock";
         text <=> ProvidersState.f-kind;
     }
-    Field {
+    VerticalLayout {
+        spacing: 5px;
+        Caption { text: "Modelo"; color: Theme.text-2; font-weight: 600; }
+        HorizontalLayout {
+            spacing: Theme.sp-2;
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: Theme.radius-s;
+                background: Theme.glass-hover;
+                border-width: 1px;
+                border-color: Theme.glass-edge-2;
+                HorizontalLayout {
+                    padding-left: Theme.sp-3;
+                    padding-right: Theme.sp-3;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    Mono {
+                        text: ProvidersState.f-model != "" ? ProvidersState.f-model : "vazio = definido pelo roteamento";
+                        color: ProvidersState.f-model != "" ? Theme.text : Theme.text-3;
+                        wrap: no-wrap;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Btn {
+                text: "Escolher modelo…";
+                tooltip: "Listar modelos do provedor pelo daemon (media.models)";
+                accessible-label: "Escolher modelo do provedor";
+                icon: Icons.sparkles;
+                has-icon: true;
+                compact: true;
+                clicked => { ProvidersState.open-model-picker(); }
+            }
+        }
+    }
+    if ProvidersState.model-picker-open: Rectangle {
+        border-radius: Theme.radius-m;
+        background: Theme.glass-hover;
+        border-width: 1px;
+        border-color: Theme.glass-edge-2;
+        accessible-role: AccessibleRole.groupbox;
+        accessible-label: "Escolher modelo";
+        VerticalLayout {
+            padding: Theme.sp-3;
+            spacing: Theme.sp-2;
+            HorizontalLayout {
+                spacing: Theme.sp-2;
+                SectionTitle {
+                    text: "MODELOS" + (ProvidersState.models-provider != "" ? " DE " + ProvidersState.models-provider : "");
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                Btn {
+                    text: "Atualizar";
+                    tooltip: "Reconultar os modelos no daemon";
+                    accessible-label: "Atualizar lista de modelos";
+                    icon: Icons.refresh;
+                    has-icon: true;
+                    compact: true;
+                    enabled: !ProvidersState.models-loading;
+                    clicked => { ProvidersState.refresh-models(); }
+                }
+                Btn {
+                    text: "Fechar";
+                    tooltip: "Fechar o seletor de modelos";
+                    accessible-label: "Fechar seletor de modelos";
+                    kind: "ghost";
+                    compact: true;
+                    clicked => { ProvidersState.model-picker-open = false; }
+                }
+            }
+            if ProvidersState.models-loading: Caption { text: "Consultando o endpoint do provedor…"; }
+            if ProvidersState.models-error != "": Banner { text: ProvidersState.models-error; level: "warning"; }
+            if !ProvidersState.models-loading && ProvidersState.model-options.length == 0 && ProvidersState.models-error == "":
+                Caption { text: "Nenhum modelo listado. Digite o modelo manualmente abaixo."; }
+            for mo in ProvidersState.model-options: HorizontalLayout {
+                spacing: Theme.sp-2;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Mono { text: mo.label; wrap: no-wrap; overflow: elide; }
+                    if mo.meta != "": Caption { text: mo.meta; wrap: no-wrap; overflow: elide; }
+                }
+                Btn {
+                    text: "Usar";
+                    tooltip: "Usar modelo " + mo.id;
+                    accessible-label: "Usar modelo " + mo.id;
+                    compact: true;
+                    kind: ProvidersState.f-model == mo.id ? "primary" : "secondary";
+                    clicked => { ProvidersState.pick-model(mo.id); }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
+        Btn {
+            text: ProvidersState.manual-model ? "Ocultar digitação manual" : "Digitar modelo manualmente";
+            tooltip: ProvidersState.manual-model ? "Ocultar o campo de digitação do modelo" : "Mostrar o campo para digitar o modelo";
+            accessible-label: ProvidersState.manual-model ? "Ocultar digitação manual do modelo" : "Digitar modelo manualmente";
+            kind: "ghost";
+            compact: true;
+            clicked => { ProvidersState.manual-model = !ProvidersState.manual-model; }
+        }
+    }
+    if ProvidersState.manual-model: Field {
         label: "Modelo";
         placeholder: "vazio = definido pelo roteamento";
         text <=> ProvidersState.f-model;

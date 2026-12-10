@@ -23,6 +23,7 @@ export global AuditState {
     in property <[string]> kinds: ["Todos os tipos"];
     // Tipo escolhido (texto do ComboBox); "Todos os tipos" = sem filtro.
     in-out property <string> kind: "Todos os tipos";
+    in-out property <int> kind-index: 0;
     in-out property <string> query;
     in-out property <string> limit: "200";
     in property <int> page: 0;
@@ -102,6 +103,7 @@ export component AuditScreen inherits Rectangle {
                         label: "Tipo";
                         options: AuditState.kinds;
                         value <=> AuditState.kind;
+                        index <=> AuditState.kind-index;
                         picked => { AuditState.filter(); }
                     }
                     Field {
@@ -128,6 +130,7 @@ export component AuditScreen inherits Rectangle {
                             label: "Tipo";
                             options: AuditState.kinds;
                             value <=> AuditState.kind;
+                            index <=> AuditState.kind-index;
                             picked => { AuditState.filter(); }
                         }
                         Field {

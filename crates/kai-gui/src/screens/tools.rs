@@ -45,8 +45,12 @@ pub fn on_enter(ctx: &Ctx) {
 /// (a GUI não depende de kai-policy). Só informativo: quem decide é a política.
 pub fn risk_of(name: &str) -> (&'static str, &'static str) {
     match name {
-        "fs.read" | "fs.list" | "fs.search" | "headroom.retrieve" => ("leitura", "low"),
-        "fs.write" => ("escrita em arquivo", "medium"),
+        "fs.read" | "fs.list" | "fs.search" | "fs.glob" | "skills.load" | "headroom.retrieve" => {
+            ("leitura", "low")
+        }
+        "fs.write" | "fs.edit" => ("escrita em arquivo", "medium"),
+        // Subagente roda outras ferramentas sob a mesma política: alto.
+        "agent.spawn" => ("subagente autônomo", "high"),
         "memory.write" => ("escrita na memória", "medium"),
         "shell.exec" => ("comando no shell", "high"),
         "http.get" => ("rede", "medium"),
@@ -256,5 +260,21 @@ pub fn on_reply(ctx: &Ctx, action: &str, result: Reply) {
             ctx.play(Sfx::Error);
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::risk_of;
+
+    #[test]
+    fn known_tools_have_their_policy_risk() {
+        // Espelha as classes da política: leitura, escrita, shell.
+        assert_eq!(risk_of("fs.glob"), ("leitura", "low"));
+        assert_eq!(risk_of("skills.load"), ("leitura", "low"));
+        assert_eq!(risk_of("fs.edit"), ("escrita em arquivo", "medium"));
+        assert_eq!(risk_of("agent.spawn"), ("subagente autônomo", "high"));
+        assert_eq!(risk_of("fs.read"), ("leitura", "low"));
+        assert_eq!(risk_of("qualquer.outra"), ("desconhecida", "high"));
     }
 }

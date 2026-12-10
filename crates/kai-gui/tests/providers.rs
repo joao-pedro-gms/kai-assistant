@@ -62,6 +62,12 @@ fn open() -> (H, Responder) {
             "provider.test" => {
                 Ok(json!({"ok": true, "latency_ms": 42, "detail": "3 modelo(s) listado(s)"}))
             }
+            "media.models" => Ok(json!({"provider": "openai", "count": 2, "models": [
+                {"id": "gpt-x", "name": "GPT X", "context_length": 128000,
+                 "input_modalities": ["text", "image"], "output_modalities": ["text"]},
+                {"id": "gpt-y", "name": "", "context_length": 0,
+                 "input_modalities": [], "output_modalities": []}
+            ]})),
             _ => daemon_with_session()(c),
         }
     });
@@ -290,6 +296,7 @@ fn add_from_preset_prefills_and_upserts() {
     assert_eq!(st(&h).get_f_kind(), "openai");
     assert_eq!(st(&h).get_f_base_url(), "https://api.openai.com/v1");
     assert_eq!(st(&h).get_f_key_ref(), "secret://openai");
+    press(&h.ui, "Digitar modelo manualmente");
     type_into(&h.ui, "Modelo", "gpt-y");
     press(&h.ui, "Salvar provedor");
     h.settle();
@@ -324,6 +331,7 @@ fn edit_merges_and_empty_fields_become_null() {
     press(&h.ui, "Editar openai");
     assert!(!st(&h).get_is_new());
     assert_eq!(st(&h).get_f_model(), "gpt-x");
+    press(&h.ui, "Digitar modelo manualmente");
     type_into(&h.ui, "Modelo", "");
     type_into(&h.ui, "URL base", "https://proxy.local/v1");
     press(&h.ui, "Salvar provedor");
@@ -389,4 +397,64 @@ fn warnings_and_restart_are_shown() {
     h.settle();
     assert!(st(&h).get_warnings().contains("provedor x sem chave"));
     assert!(st(&h).get_restart().contains("mcp_servers"));
+}
+
+#[test]
+fn model_picker_lists_endpoint_models_with_meta_and_picks_one() {
+    let (h, _) = open();
+    h.ui.window()
+        .set_size(slint::LogicalSize::new(1300.0, 3000.0));
+    press(&h.ui, "Editar openai");
+    h.fake.clear();
+    press(&h.ui, "Escolher modelo do provedor");
+    h.settle();
+    // Consultou o catálogo do endpoint pelo nome registrado do provedor.
+    let call = h.fake.last("media.models").expect("media.models");
+    assert_eq!(call.params["provider"], "openai");
+    assert_eq!(call.params["modality"], "text");
+    let opts = st(&h).get_model_options();
+    assert_eq!(opts.row_count(), 2);
+    let first = opts.row_data(0).unwrap();
+    assert_eq!(first.id, "gpt-x");
+    assert_eq!(first.label, "GPT X");
+    assert!(first.meta.contains("128000"), "{}", first.meta);
+    assert!(first.meta.contains("image"), "{}", first.meta);
+    // Escolher grava no campo e fecha o seletor.
+    press(&h.ui, "Usar modelo gpt-y");
+    assert_eq!(st(&h).get_f_model(), "gpt-y");
+    assert!(st(&h).get_model_options().row_count() > 0);
+    assert!(!st(&h).get_model_picker_open());
+    press(&h.ui, "Salvar provedor");
+    h.settle();
+    assert_eq!(
+        h.fake.last("config.provider_upsert").unwrap().params["provider"]["model"],
+        "gpt-y"
+    );
+}
+
+#[test]
+fn model_picker_error_keeps_manual_fallback() {
+    let (h, over) = open();
+    *over.borrow_mut() = Box::new(|c| {
+        (c.method == "media.models").then(|| Err("provedor não configurado: openai".to_string()))
+    });
+    h.ui.window()
+        .set_size(slint::LogicalSize::new(1300.0, 3000.0));
+    press(&h.ui, "Editar openai");
+    press(&h.ui, "Escolher modelo do provedor");
+    h.settle();
+    assert!(
+        st(&h).get_models_error().contains("não configurado"),
+        "{}",
+        st(&h).get_models_error()
+    );
+    // Fallback manual continua acessível e salva normalmente.
+    press(&h.ui, "Digitar modelo manualmente");
+    type_into(&h.ui, "Modelo", "gpt-manual");
+    press(&h.ui, "Salvar provedor");
+    h.settle();
+    assert_eq!(
+        h.fake.last("config.provider_upsert").unwrap().params["provider"]["model"],
+        "gpt-manual"
+    );
 }
