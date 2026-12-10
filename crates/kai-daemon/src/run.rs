@@ -140,6 +140,7 @@ fn execute_run(
         provenance,
         current_action: None,
         cancel: cancel.clone(),
+        allow_spawn: true,
     };
     let outcome = run_turn(&live.agent_cfg, &live.registry, input, &mut host);
 
@@ -199,11 +200,192 @@ pub struct RunHost {
     pub provenance: String,
     pub current_action: Option<String>,
     pub cancel: Arc<AtomicBool>,
+    /// `false` dentro de um subagente: profundidade 1 estrutural — o filho
+    /// nem recebe a spec de `agent.spawn` (ver `exec_agent_spawn`).
+    pub allow_spawn: bool,
 }
 
 impl RunHost {
     fn event(&self, kind: &str, payload: Value) {
         self.app.emit(&self.session_id, kind, payload);
+    }
+
+    fn finish_current(&mut self, out: &ToolOutput) {
+        if let Some(aid) = self.current_action.take() {
+            let _ = self.app.store.lock().unwrap().finish_action(
+                &aid,
+                if out.is_error { "error" } else { "ok" },
+                "",
+            );
+        }
+    }
+
+    fn exec_skills_load(&self, args: &Value) -> ToolOutput {
+        let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let skills = self.app.skills.lock().unwrap().clone();
+        if name.is_empty() {
+            return ToolOutput::err("skills.load: parâmetro 'name' obrigatório");
+        }
+        match crate::compose::find_skill(&skills, name) {
+            Some(s) => ToolOutput::ok(crate::compose::skill_block(s).trim_start().to_string()),
+            None => {
+                let names = if skills.is_empty() {
+                    "(nenhuma skill cadastrada)".to_string()
+                } else {
+                    skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")
+                };
+                ToolOutput::err(format!(
+                    "skills.load: skill desconhecida '{name}'. Disponíveis: {names}"
+                ))
+            }
+        }
+    }
+
+    /// Executa `agent.spawn`: sub-run completa em sessão própria (perfil
+    /// Job, aprovações negadas), respeitando o teto de passos. Volta ao pai
+    /// só o texto final truncado + metadados; o contexto interno do filho
+    /// não vaza (esse é o ganho de tokens).
+    fn exec_agent_spawn(&mut self, action: &ProposedAction) -> ToolOutput {
+        if !self.allow_spawn {
+            return ToolOutput::err(
+                "agent.spawn indisponível dentro de um subagente (profundidade máxima: 1)",
+            );
+        }
+        let task = action
+            .args
+            .get("task")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if task.is_empty() {
+            return ToolOutput::err("agent.spawn: parâmetro 'task' obrigatório e não vazio");
+        }
+        let max_steps = action
+            .args
+            .get("max_steps")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(6)
+            .clamp(1, 12) as usize;
+
+        let child_sid = {
+            let mut st = self.app.store.lock().unwrap();
+            let short: String = task.chars().take(40).collect();
+            match st.create_session(
+                &format!("subagente: {short}"),
+                &self.live.workspace.display().to_string(),
+                "job",
+            ) {
+                Ok(s) => s.id,
+                Err(e) => return ToolOutput::err(format!("agent.spawn: sessão do subagente falhou: {e}")),
+            }
+        };
+        // O spawn no pai fica auditado mesmo se o filho falhar (a ação do
+        // pai em si já nasce via ActionProposed; aqui vão os metadados).
+        {
+            let mut st = self.app.store.lock().unwrap();
+            let _ = st.audit(
+                &self.provenance,
+                self.current_action.as_deref().unwrap_or(&self.run_id),
+                "agent.spawn",
+                &json!({"child_session": child_sid, "max_steps": max_steps, "parent_run": self.run_id, "task_chars": task.len()}),
+            );
+        }
+        let child_run_id = {
+            let mut st = self.app.store.lock().unwrap();
+            match st.create_run(&child_sid, "") {
+                Ok(id) => {
+                    let _ = st.append_turn(&child_sid, "user", &task);
+                    id
+                }
+                Err(e) => {
+                    return ToolOutput::err(format!("agent.spawn: run do subagente falhou: {e}"));
+                }
+            }
+        };
+        self.event(
+            "agent.spawned",
+            json!({"run_id": self.run_id, "child_session": child_sid, "child_run": child_run_id, "max_steps": max_steps}),
+        );
+
+        let child_tools: Vec<kai_core::ToolSpec> = self
+            .app
+            .tools()
+            .into_iter()
+            .filter(|t| t.name != "agent.spawn")
+            .collect();
+        let mut child_cfg = self.live.agent_cfg.clone();
+        child_cfg.max_steps = max_steps;
+        let input = TurnInput {
+            system: self.app.system_prompt(Profile::Job),
+            history: Vec::new(),
+            summary: String::new(),
+            prompt: task,
+            attachments: Vec::new(),
+            tools: child_tools,
+            meta: RunMeta {
+                task_type: None,
+                local_only: false,
+                needs_tools: true,
+                needs_vision: false,
+                needs_audio_input: false,
+                needs_image_output: false,
+            },
+            policy: self.app.policy_context(Profile::Job, Some(&child_sid)),
+        };
+        let mut child_host = RunHost {
+            app: self.app.clone(),
+            live: self.live.clone(),
+            run_id: child_run_id.clone(),
+            session_id: child_sid.clone(),
+            profile: Profile::Job,
+            provenance: format!("agent.spawn:{}", self.run_id),
+            current_action: None,
+            cancel: self.cancel.clone(),
+            allow_spawn: false,
+        };
+        let outcome = run_turn(&child_cfg, &self.live.registry, input, &mut child_host);
+
+        {
+            let mut st = self.app.store.lock().unwrap();
+            if !outcome.text.trim().is_empty() {
+                let _ = st.append_turn(&child_sid, "assistant", &outcome.text);
+            }
+            let status = if outcome.cancelled {
+                "cancelled"
+            } else if outcome.error.is_some() {
+                "failed"
+            } else {
+                "completed"
+            };
+            let _ = st.finish_run(
+                &child_run_id,
+                status,
+                outcome.error.as_deref().unwrap_or(""),
+                outcome.usage.input as i64,
+                outcome.usage.output as i64,
+            );
+        }
+        self.event(
+            "agent.spawn_finished",
+            json!({"run_id": self.run_id, "child_session": child_sid, "child_run": child_run_id, "steps": outcome.steps, "status": if outcome.error.is_some() { "failed" } else { "completed" }}),
+        );
+
+        let text: String = outcome.text.chars().take(4000).collect();
+        let meta = format!(
+            "\n[subagente sessão={child_sid} run={child_run_id} passos={} teto={max_steps}]",
+            outcome.steps
+        );
+        match &outcome.error {
+            Some(e) => ToolOutput::err(format!(
+                "subagente falhou ({e}){meta}\n{}",
+                if text.is_empty() { "(sem texto final)".to_string() } else { text }
+            )),
+            None if text.trim().is_empty() => {
+                ToolOutput::ok(format!("(subagente sem texto final){meta}"))
+            }
+            None => ToolOutput::ok(format!("{text}{meta}")),
+        }
     }
 
     fn compress_output(&self, tool: &str, out: ToolOutput) -> ToolOutput {
@@ -568,6 +750,24 @@ impl TurnHost for RunHost {
                     "",
                 );
             }
+            return out;
+        }
+
+        // Skills sob demanda: o corpo completo só entra quando o modelo pede
+        // (o system prompt carrega apenas o índice — ADR-0017).
+        if action.tool == "skills.load" {
+            let out = self.exec_skills_load(&action.args);
+            self.finish_current(&out);
+            return out;
+        }
+
+        // Subagente delimitado: sessão/run próprios, perfil Job, sem a spec
+        // de agent.spawn no filho. Síncrono nesta thread: nenhum lock do
+        // store está segurado durante a chamada ao modelo, e o filho roda na
+        // mesma pilha — nada de esperar a si mesmo.
+        if action.tool == "agent.spawn" {
+            let out = self.exec_agent_spawn(action);
+            self.finish_current(&out);
             return out;
         }
 

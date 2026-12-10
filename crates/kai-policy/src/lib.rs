@@ -91,6 +91,23 @@ impl ProposedAction {
                 s("path"),
                 format!("escrever {}", s("path")),
             ),
+            "fs.edit" => (
+                ActionClass::WriteFs,
+                s("path"),
+                format!("editar {}", s("path")),
+            ),
+            "fs.glob" => {
+                let p = if s("pattern").is_empty() {
+                    ".".to_string()
+                } else {
+                    s("pattern")
+                };
+                (
+                    ActionClass::ReadFs,
+                    p.clone(),
+                    format!("buscar caminhos {p}"),
+                )
+            }
             "memory.write" => (
                 ActionClass::MemoryWrite,
                 s("path"),
@@ -199,6 +216,19 @@ impl ProposedAction {
                 s("id"),
                 format!("recuperar original comprimido {}", s("id")),
             ),
+            "skills.load" => (
+                ActionClass::ReadFs,
+                s("name"),
+                format!("carregar skill {}", s("name")),
+            ),
+            "agent.spawn" => {
+                let task = s("task");
+                (
+                    ActionClass::Shell,
+                    task.clone(),
+                    format!("delegar subagente: {}", truncate(&task, 60)),
+                )
+            }
             t if t.starts_with("mcp:") => (ActionClass::Mcp, t.to_string(), format!("chamar {t}")),
             other => return Err(anyhow!("unknown tool {other}")),
         };
@@ -713,5 +743,21 @@ mod tests {
     fn dots_dotdot_cannot_escape_workspace() {
         let a = ProposedAction::from_tool("fs.write", &json!({"path":"../../etc/passwd"})).unwrap();
         assert_eq!(Policy::classify(&a, &ctx()).verdict, Verdict::Deny);
+    }
+
+    #[test]
+    fn skills_load_is_a_plain_read() {
+        let a = ProposedAction::from_tool("skills.load", &json!({"name":"revisao"})).unwrap();
+        assert_eq!(a.class, ActionClass::ReadFs);
+        assert_eq!(Policy::classify(&a, &ctx()).verdict, Verdict::Allow);
+    }
+
+    #[test]
+    fn agent_spawn_is_sensitive_and_denied_for_autonomous_profiles() {
+        let a = ProposedAction::from_tool("agent.spawn", &json!({"task":"resuma o repo"})).unwrap();
+        assert_eq!(a.class, ActionClass::Shell);
+        assert_eq!(Policy::classify(&a, &ctx()).verdict, Verdict::Ask);
+        let job = ctx().with_profile(Profile::Job);
+        assert_eq!(Policy::classify(&a, &job).verdict, Verdict::Deny);
     }
 }

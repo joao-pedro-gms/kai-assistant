@@ -69,7 +69,7 @@ component StepDot inherits Rectangle {
                 text: done ? "✓" : index + 1;
                 color: done || current ? Theme.on-accent : Theme.text-2;
                 font-size: Theme.fs-caption;
-                font-weight: 700;
+                font-weight: 600;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
@@ -109,7 +109,7 @@ component PresetBtn inherits Rectangle {
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
-            Body { text: preset.id; font-weight: 650; wrap: no-wrap; overflow: elide; }
+            Body { text: preset.id; font-weight: 600; wrap: no-wrap; overflow: elide; }
             Caption { text: preset.base-url != "" ? preset.base-url : "sem rede (testes e demonstração)"; wrap: no-wrap; overflow: elide; }
         }
         if preset.configured: Badge { text: "chave guardada"; tone: Theme.success; y: (parent.height - self.height) / 2; }
@@ -131,7 +131,7 @@ export component OnboardingScreen inherits Glass {
         HorizontalLayout {
             spacing: Theme.sp-3;
             Image {
-                source: Icons.sparkles;
+                source: Icons.logo;
                 colorize: Theme.accent;
                 width: 28px;
                 height: 28px;
@@ -185,6 +185,7 @@ export component OnboardingScreen inherits Glass {
         ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
+                padding-right: Theme.sp-3;
                 spacing: Theme.sp-3;
 
                 if OnboardingState.step == 0: VerticalLayout {

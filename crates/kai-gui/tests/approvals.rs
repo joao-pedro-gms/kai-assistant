@@ -32,7 +32,6 @@ fn each_decision_button_sends_its_scope() {
         ("Permitir uma vez", "approve", "once"),
         ("Permitir nesta sessão", "approve", "session"),
         ("Negar", "deny", "once"),
-        ("Negar sempre", "deny", "always"),
     ] {
         let h = H::new();
         h.fake
@@ -51,6 +50,17 @@ fn each_decision_button_sends_its_scope() {
         assert_eq!(h.ui.global::<ApprovalsState>().get_items().row_count(), 0);
         assert_eq!(h.ui.global::<AppState>().get_pending_approvals(), 0);
     }
+}
+
+/// O daemon só lembra regras de permissão: um "Negar sempre" prometeria o que não faz.
+#[test]
+fn no_button_promises_a_permanent_denial() {
+    let h = H::new();
+    h.fake
+        .respond_with(pending_daemon(Rc::new(Cell::new(false))));
+    h.connect();
+    h.ui.global::<AppState>().set_screen("approvals".into());
+    assert!(!common::exists(&h.ui, "Negar sempre"));
 }
 
 #[test]

@@ -50,7 +50,7 @@ export global ToolsState {
 component ToolsList inherits Card {
     accessible-role: AccessibleRole.groupbox;
     accessible-label: "Ferramentas disponíveis";
-    SectionTitle { text: "FERRAMENTAS (" + ToolsState.tools.length + ")"; }
+    SectionTitle { text: "Ferramentas (" + ToolsState.tools.length + ")"; }
     Caption { text: "A classe é o tipo de ação; quem decide se ela roda é a política (Configurações e Aprovações)."; }
     if ToolsState.tools.length == 0 && !ToolsState.loading: EmptyState {
         icon: Icons.tools;
@@ -78,7 +78,7 @@ component ToolsList inherits Card {
 component ExplainCard inherits Card {
     accessible-role: AccessibleRole.groupbox;
     accessible-label: "Simular rota";
-    SectionTitle { text: "SIMULAR ROTA"; }
+    SectionTitle { text: "Simular rota"; }
     Field {
         label: "Prompt para simular";
         placeholder: "ex.: resuma este PDF";
@@ -121,7 +121,7 @@ component ExplainCard inherits Card {
 component RoutingCard inherits Card {
     accessible-role: AccessibleRole.groupbox;
     accessible-label: "Cadeias de roteamento";
-    SectionTitle { text: "CADEIAS DE ROTEAMENTO"; }
+    SectionTitle { text: "Cadeias de roteamento"; }
     Caption { text: "Uma entrada por linha, no formato provedor/modelo, em ordem de preferência."; }
     AreaField {
         label: "Cadeia padrão";
@@ -164,7 +164,6 @@ export component ToolsScreen inherits Rectangle {
         padding: Theme.sp-4;
         spacing: Theme.sp-3;
         ScreenHeader {
-            title: "Ferramentas e roteamento";
             subtitle: "O que o agente pode fazer e qual modelo atende cada pedido.";
             Btn {
                 text: "Atualizar";
@@ -181,6 +180,7 @@ export component ToolsScreen inherits Rectangle {
             ScrollView {
                 horizontal-stretch: 1;
                 VerticalLayout {
+                    padding-right: Theme.sp-3;
                     ToolsList { }
                     Rectangle { vertical-stretch: 1; }
                 }
@@ -188,6 +188,7 @@ export component ToolsScreen inherits Rectangle {
             ScrollView {
                 horizontal-stretch: 1;
                 VerticalLayout {
+                    padding-right: Theme.sp-3;
                     spacing: Theme.sp-3;
                     ExplainCard { }
                     RoutingCard { }
@@ -198,6 +199,7 @@ export component ToolsScreen inherits Rectangle {
         if !wide: ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
+                padding-right: Theme.sp-3;
                 spacing: Theme.sp-3;
                 ExplainCard { }
                 RoutingCard { }

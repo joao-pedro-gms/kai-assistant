@@ -77,7 +77,9 @@ fn entering_lists_tools_with_risk() {
     let tools: Vec<_> = st(&h).get_tools().iter().collect();
     assert_eq!(tools.len(), 3);
     assert_eq!(tools[0].name, "fs.read");
-    assert_eq!(tools[0].description, "Lê um arquivo");
+    // Ferramentas nativas ganham descrição em português; as demais mantêm a do daemon.
+    assert_eq!(tools[0].description, "Lê um arquivo de texto do workspace");
+    assert_eq!(tools[2].description, "Status do git");
     assert_eq!(tools[0].risk_level, "low");
     assert_eq!(tools[1].risk_level, "high");
     assert!(tools[1].risk.contains("shell"));

@@ -171,6 +171,27 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
                     return Err(anyhow!("sessão não encontrada: {sid}"));
                 }
             }
+            // Composição `/` e `@` no caminho central (ADR-0017): expande
+            // uma vez aqui para CLI, TUI, GUI e MCP herdarem igual.
+            let prompt = {
+                let skills_snapshot = app.skills.lock().unwrap().clone();
+                let cfg = app.cfg();
+                let projects: Vec<(String, PathBuf)> = cfg
+                    .projects
+                    .iter()
+                    .map(|x| (x.name.clone(), crate::config::expand_home(&x.path)))
+                    .collect();
+                let ws = app.workspace();
+                crate::compose::expand(
+                    &prompt,
+                    &crate::compose::ComposeCtx {
+                        workspace: &ws,
+                        skills: &skills_snapshot,
+                        projects: &projects,
+                        active_project: cfg.active_project.as_deref(),
+                    },
+                )
+            };
             let controller = format!("conn:{conn}");
             {
                 let mut st = app.store.lock().unwrap();
@@ -436,6 +457,26 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
         methods::SECRET_STATUS => settings::secret_status(p),
         methods::DAEMON_RELOAD => settings::reload(app, &actor(conn)),
         methods::AUDIT_LIST => settings::audit_list(app, p),
+        methods::PROJECT_LIST => Ok(settings::projects_list(app)),
+        methods::PROJECT_ADD => settings::project_add(app, p, &actor(conn)),
+        methods::PROJECT_USE => settings::project_use(app, p, &actor(conn)),
+        methods::PROJECT_SHOW => settings::project_show(app, p),
+        methods::PROJECT_REMOVE => settings::project_remove(app, p, &actor(conn)),
+        methods::SKILLS_LIST => {
+            let skills = app.skills.lock().unwrap().clone();
+            Ok(Value::Array(
+                skills
+                    .iter()
+                    .map(|s| {
+                        json!({
+                            "name": s.name,
+                            "task_type": s.task_type,
+                            "description": s.description.replace(['\n', '\r'], " ").chars().take(160).collect::<String>(),
+                        })
+                    })
+                    .collect(),
+            ))
+        }
         methods::SHUTDOWN => {
             eprintln!("[kai] shutdown solicitado");
             std::thread::spawn(|| {

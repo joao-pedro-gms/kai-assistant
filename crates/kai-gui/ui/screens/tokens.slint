@@ -73,10 +73,12 @@ export global TokensState {
 // Escolha entre poucas opções fixas; cada botão tem rótulo "<rótulo>: <opção>".
 component Segmented inherits VerticalLayout {
     in property <string> label;
+    in property <string> hint;
     in property <[string]> options;
     in-out property <string> value;
     spacing: 5px;
     Caption { text: root.label; color: Theme.text-2; font-weight: 600; }
+    Caption { text: root.hint; }
     HorizontalLayout {
         spacing: Theme.sp-1;
         alignment: start;
@@ -84,7 +86,7 @@ component Segmented inherits VerticalLayout {
             text: o;
             accessible-label: root.label + ": " + o;
             compact: true;
-            kind: root.value == o ? "primary" : "ghost";
+            kind: root.value == o ? "selected" : "ghost";
             clicked => { root.value = o; }
         }
     }
@@ -107,7 +109,7 @@ component Metric inherits Rectangle {
             text: root.value;
             color: Theme.text;
             font-size: Theme.fs-title;
-            font-weight: 700;
+            font-weight: 600;
         }
     }
 }
@@ -116,7 +118,7 @@ component StatsCard inherits Card {
     in property <bool> narrow: false;
     accessible-role: AccessibleRole.groupbox;
     accessible-label: "Economia de tokens";
-    SectionTitle { text: "ECONOMIA"; }
+    SectionTitle { text: "Economia"; }
     if !narrow: HorizontalLayout {
         spacing: Theme.sp-2;
         Metric { label: "Economizados"; value: TokensState.total-saved; }
@@ -142,7 +144,7 @@ component StatsCard inherits Card {
     KV { key: "RTK"; value: TokensState.rtk; }
     if TokensState.rtk-gain != "": KV { key: "Ganho do RTK"; value: TokensState.rtk-gain; }
     KV { key: "Headroom"; value: TokensState.headroom; }
-    if TokensState.by-kind.length > 0: SectionTitle { text: "POR TIPO"; }
+    if TokensState.by-kind.length > 0: SectionTitle { text: "Por tipo"; }
     for k in TokensState.by-kind: HorizontalLayout {
         spacing: Theme.sp-2;
         Badge { text: k.kind; }
@@ -154,7 +156,7 @@ component StatsCard inherits Card {
 component RecentCard inherits Card {
     accessible-role: AccessibleRole.groupbox;
     accessible-label: "Eventos recentes";
-    SectionTitle { text: "RECENTES"; }
+    SectionTitle { text: "Recentes"; }
     if TokensState.recent.length == 0: Caption { text: "Nenhuma compressão registrada ainda."; }
     for r in TokensState.recent: HorizontalLayout {
         spacing: Theme.sp-2;
@@ -168,7 +170,7 @@ component RecentCard inherits Card {
 component RetrieveCard inherits Card {
     accessible-role: AccessibleRole.groupbox;
     accessible-label: "Recuperação de original";
-    SectionTitle { text: "RECUPERAR ORIGINAL"; }
+    SectionTitle { text: "Original guardado"; }
     Caption { text: "Saídas comprimidas guardam o original; informe o ID que aparece na conversa."; }
     VerticalLayout {
         spacing: Theme.sp-2;
@@ -207,16 +209,16 @@ component RetrieveCard inherits Card {
 component OptCard inherits Card {
     accessible-role: AccessibleRole.groupbox;
     accessible-label: "Configuração da otimização";
-    SectionTitle { text: "CONFIGURAÇÃO (token_opt)"; }
+    SectionTitle { text: "Compressão"; }
     Caption { text: "Gravada pelo daemon; só vale depois de reiniciar o daemon."; }
-    Segmented { label: "Ponytail"; options: ["off", "lite", "full", "ultra"]; value <=> TokensState.o-ponytail; }
-    Segmented { label: "RTK"; options: ["auto", "off", "require"]; value <=> TokensState.o-rtk; }
+    Segmented { label: "Ponytail"; hint: "Pede ao modelo respostas e código mais enxutos."; options: ["off", "lite", "full", "ultra"]; value <=> TokensState.o-ponytail; }
+    Segmented { label: "RTK"; hint: "Filtra a saída dos comandos do shell antes de ela ir ao modelo."; options: ["auto", "off", "require"]; value <=> TokensState.o-rtk; }
     Field {
         label: "Binário do RTK";
         placeholder: "vazio = procurar no PATH";
         text <=> TokensState.o-rtk-binary;
     }
-    Segmented { label: "Headroom"; options: ["off", "native", "external"]; value <=> TokensState.o-headroom; }
+    Segmented { label: "Headroom"; hint: "Comprime resultados de ferramentas; o original continua recuperável."; options: ["off", "native", "external"]; value <=> TokensState.o-headroom; }
     Field {
         label: "Python do headroom";
         placeholder: "vazio = venv instalado pelo kAI";
@@ -258,7 +260,7 @@ component InstallCard inherits Card {
     in property <bool> narrow: false;
     accessible-role: AccessibleRole.groupbox;
     accessible-label: "Instalações";
-    SectionTitle { text: "INSTALAR"; }
+    SectionTitle { text: "Instalar"; }
     if !narrow: HorizontalLayout {
         spacing: Theme.sp-2;
         alignment: start;
@@ -313,7 +315,6 @@ export component TokensScreen inherits Rectangle {
         padding: Theme.sp-4;
         spacing: Theme.sp-3;
         ScreenHeader {
-            title: "Tokens";
             subtitle: "Quanto a compressão economizou e como ela está configurada.";
             Btn {
                 text: "Atualizar";
@@ -330,6 +331,7 @@ export component TokensScreen inherits Rectangle {
             ScrollView {
                 horizontal-stretch: 1;
                 VerticalLayout {
+                    padding-right: Theme.sp-3;
                     spacing: Theme.sp-3;
                     StatsCard { }
                     RetrieveCard { }
@@ -340,6 +342,7 @@ export component TokensScreen inherits Rectangle {
             ScrollView {
                 horizontal-stretch: 1;
                 VerticalLayout {
+                    padding-right: Theme.sp-3;
                     spacing: Theme.sp-3;
                     OptCard { }
                     InstallCard { }
@@ -350,6 +353,7 @@ export component TokensScreen inherits Rectangle {
         if !wide: ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
+                padding-right: Theme.sp-3;
                 spacing: Theme.sp-3;
                 StatsCard { narrow: root.narrow; }
                 RetrieveCard { }
