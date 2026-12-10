@@ -192,7 +192,7 @@ pub fn execute(tool: &str, args: &Value, cwd: &Path, cancel: &AtomicBool) -> Too
         "fs.read" => match confine(arg(args, "path"), cwd).and_then(|p| read_text(&p)) {
             Ok(mut s) => {
                 if s.len() > MAX_READ {
-                    s.truncate(MAX_READ);
+                    truncate_to_boundary(&mut s, MAX_READ);
                     s.push_str("\n[... truncado ...]");
                 }
                 ToolOutput::ok(s)
@@ -365,6 +365,19 @@ fn write_text(raw: &str, content: &str, cwd: &Path) -> Result<usize> {
     }
     std::fs::rename(&tmp, &path)?;
     Ok(content.len())
+}
+
+/// Trunca em `max` bytes sem partir um caractere UTF-8 (`String::truncate`
+/// entraria em pânico se `max` caísse no meio de um caractere).
+fn truncate_to_boundary(s: &mut String, max: usize) {
+    if s.len() <= max {
+        return;
+    }
+    let mut end = max;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
 }
 
 /// For writes the file may not exist yet, so resolve the parent and re-join the
@@ -650,11 +663,11 @@ fn run_shell(command: &str, cwd: &Path, timeout: Duration, cancel: &AtomicBool) 
     let _ = std::fs::remove_file(&err_path);
     let mut truncated = false;
     if stdout.len() > MAX_OUTPUT {
-        stdout.truncate(MAX_OUTPUT);
+        truncate_to_boundary(&mut stdout, MAX_OUTPUT);
         truncated = true;
     }
     if stderr.len() > MAX_OUTPUT {
-        stderr.truncate(MAX_OUTPUT);
+        truncate_to_boundary(&mut stderr, MAX_OUTPUT);
         truncated = true;
     }
     let mut text = String::from("$ ");
@@ -895,5 +908,16 @@ mod tests {
         let deep = execute("fs.glob", &json!({"pattern":"**/*.rs"}), &dir, &c);
         assert!(deep.content.contains("src/sub/lib.rs"), "{}", deep.content);
         assert!(!deep.content.contains("target"), "{}", deep.content);
+    }
+
+    #[test]
+    fn truncate_respects_utf8_boundary() {
+        // 'ç' ocupa 2 bytes: corte ímpar cairia no meio do caractere.
+        let mut s = "a".repeat(9) + "ççç";
+        truncate_to_boundary(&mut s, 10);
+        assert_eq!(s.len(), 9);
+        let mut short = "abc".to_string();
+        truncate_to_boundary(&mut short, 8000);
+        assert_eq!(short, "abc");
     }
 }
