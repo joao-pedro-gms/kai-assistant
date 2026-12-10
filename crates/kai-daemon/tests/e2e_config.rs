@@ -421,6 +421,65 @@ fn section_set_validates_by_type_and_refuses_socket() {
 }
 
 #[test]
+fn section_set_routing_validates_categories_in_pt_br() {
+    let h = setup("routingcat");
+    let before = h.file();
+    let base = json!({
+        "default": [{"provider": "mock", "model": "mock"}],
+        "local_only": [],
+        "rules": [],
+    });
+    // Categoria duplicada.
+    let mut v = base.clone();
+    v["decision"] = json!({
+        "enabled": true, "provider": "mock", "model": "mock-decision",
+        "routes": [
+            {"name": "codigo", "description": "código", "chain": [{"provider": "mock", "model": "mock"}]},
+            {"name": "Codigo", "description": "outra", "chain": [{"provider": "mock", "model": "mock"}]},
+        ],
+    });
+    let e = h.fail(methods::CONFIG_SECTION_SET, json!({"section": "routing", "value": v}));
+    assert!(e.contains("duplicada") && e.contains("Codigo"), "{e}");
+    // Categoria sem cadeia.
+    let mut v = base.clone();
+    v["decision"] = json!({
+        "enabled": true, "routes": [{"name": "vazia", "description": "x", "chain": []}],
+    });
+    let e = h.fail(methods::CONFIG_SECTION_SET, json!({"section": "routing", "value": v}));
+    assert!(e.contains("sem modelos") && e.contains("vazia"), "{e}");
+    // Provedor inexistente na cadeia.
+    let mut v = base.clone();
+    v["default"] = json!([{"provider": "nao-existe", "model": "m"}]);
+    let e = h.fail(methods::CONFIG_SECTION_SET, json!({"section": "routing", "value": v}));
+    assert!(e.contains("não está configurado") && e.contains("nao-existe"), "{e}");
+    // Rota de reserva inexistente.
+    let mut v = base.clone();
+    v["decision"] = json!({
+        "enabled": false, "fallback_route": "fantasma",
+        "routes": [{"name": "chat", "description": "conversa", "chain": [{"provider": "mock", "model": "mock"}]}],
+    });
+    let e = h.fail(methods::CONFIG_SECTION_SET, json!({"section": "routing", "value": v}));
+    assert!(e.contains("reserva") && e.contains("fantasma"), "{e}");
+    assert_eq!(h.file(), before);
+
+    // Válido: salva e config.get devolve as categorias com fallback_route.
+    let mut v = base.clone();
+    v["decision"] = json!({
+        "enabled": true, "provider": "mock", "model": "mock-decision",
+        "min_confidence": 0.55, "cache_secs": 300, "fallback_route": "chat",
+        "routes": [{"name": "chat", "description": "conversa simples",
+                    "chain": [{"provider": "mock", "model": "mock"}],
+                    "needs_tools": false}],
+    });
+    let r = h.call(methods::CONFIG_SECTION_SET, json!({"section": "routing", "value": v}));
+    assert_eq!(r["ok"], true, "{r}");
+    let cfg = h.call(methods::CONFIG_GET, json!({}));
+    assert_eq!(cfg["routing"]["decision"]["fallback_route"], "chat");
+    assert_eq!(cfg["routing"]["decision"]["routes"][0]["name"], "chat");
+    assert_eq!(cfg["routing"]["decision"]["routes"][0]["needs_tools"], false);
+}
+
+#[test]
 fn secrets_never_leak_and_status_reflects_store() {
     let h = setup("secrets");
     let value = "VALOR-SUPER-SECRETO-42";

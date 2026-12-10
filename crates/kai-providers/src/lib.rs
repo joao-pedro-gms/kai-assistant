@@ -1046,7 +1046,7 @@ impl Registry {
         let mut out: Vec<Value> = self
             .providers
             .values()
-            .map(|p| serde_json::json!({"name": p.name(), "kind": p.kind()}))
+            .map(|p| serde_json::json!({"name": p.name(), "kind": p.kind(), "operations": p.operations()}))
             .collect();
         out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
         out
