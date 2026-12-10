@@ -19,6 +19,10 @@ pub fn spawn_run(
     profile: Profile,
     provenance: String,
     attachments: Vec<Block>,
+    // `(provedor, modelo)` pedidos pelo cliente para este turno, se houver.
+    model_override: Option<(String, String)>,
+    // Esforço de raciocínio por turno (`low`/`medium`/`high`), se houver.
+    reasoning_effort: Option<String>,
 ) -> Result<String> {
     {
         let st = app.store.lock().unwrap();
@@ -49,7 +53,9 @@ pub fn spawn_run(
     app.emit(
         &session_id,
         "run.started",
-        json!({"run_id": run_id, "profile": format!("{profile:?}"), "prompt": prompt}),
+        json!({"run_id": run_id, "profile": format!("{profile:?}"), "prompt": prompt,
+               "model": model_override.as_ref().map(|(p, m)| format!("{p}/{m}")),
+               "reasoning_effort": reasoning_effort.as_ref()}),
     );
     let cancel = Arc::new(AtomicBool::new(false));
     app.runs
@@ -68,6 +74,8 @@ pub fn spawn_run(
             provenance,
             cancel,
             attachments,
+            model_override,
+            reasoning_effort,
         );
     });
     Ok(run_id)
@@ -83,6 +91,8 @@ fn execute_run(
     provenance: String,
     cancel: Arc<AtomicBool>,
     attachments: Vec<Block>,
+    model_override: Option<(String, String)>,
+    reasoning_effort: Option<String>,
 ) {
     // A Run inteira usa esta visão da configuração, mesmo que haja reload no meio.
     let live = app.live();
@@ -130,6 +140,8 @@ fn execute_run(
             needs_image_output: false,
         },
         policy,
+        model_override,
+        reasoning_effort,
     };
     let mut host = RunHost {
         app: app.clone(),
@@ -221,7 +233,11 @@ impl RunHost {
     }
 
     fn exec_skills_load(&self, args: &Value) -> ToolOutput {
-        let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let name = args
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
         let skills = self.app.skills.lock().unwrap().clone();
         if name.is_empty() {
             return ToolOutput::err("skills.load: parâmetro 'name' obrigatório");
@@ -232,7 +248,11 @@ impl RunHost {
                 let names = if skills.is_empty() {
                     "(nenhuma skill cadastrada)".to_string()
                 } else {
-                    skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")
+                    skills
+                        .iter()
+                        .map(|s| s.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 };
                 ToolOutput::err(format!(
                     "skills.load: skill desconhecida '{name}'. Disponíveis: {names}"
@@ -277,7 +297,9 @@ impl RunHost {
                 "job",
             ) {
                 Ok(s) => s.id,
-                Err(e) => return ToolOutput::err(format!("agent.spawn: sessão do subagente falhou: {e}")),
+                Err(e) => {
+                    return ToolOutput::err(format!("agent.spawn: sessão do subagente falhou: {e}"))
+                }
             }
         };
         // O spawn no pai fica auditado mesmo se o filho falhar (a ação do
@@ -332,6 +354,9 @@ impl RunHost {
                 needs_image_output: false,
             },
             policy: self.app.policy_context(Profile::Job, Some(&child_sid)),
+            // Subagente roda na rota padrão, sem herdar o override do pai.
+            model_override: None,
+            reasoning_effort: None,
         };
         let mut child_host = RunHost {
             app: self.app.clone(),
@@ -379,7 +404,11 @@ impl RunHost {
         match &outcome.error {
             Some(e) => ToolOutput::err(format!(
                 "subagente falhou ({e}){meta}\n{}",
-                if text.is_empty() { "(sem texto final)".to_string() } else { text }
+                if text.is_empty() {
+                    "(sem texto final)".to_string()
+                } else {
+                    text
+                }
             )),
             None if text.trim().is_empty() => {
                 ToolOutput::ok(format!("(subagente sem texto final){meta}"))

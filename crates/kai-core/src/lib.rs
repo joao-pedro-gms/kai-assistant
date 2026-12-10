@@ -111,6 +111,13 @@ pub struct TurnInput {
     pub tools: Vec<ToolSpec>,
     pub meta: RunMeta,
     pub policy: PolicyContext,
+    /// Cliente pediu provedor/modelo específicos neste turno
+    /// (`(provedor, modelo)`): vira cadeia de um elemento, sobrepondo o
+    /// roteamento só aqui. `None` = roteamento normal.
+    pub model_override: Option<(String, String)>,
+    /// Esforço de raciocínio por turno (`low`/`medium`/`high`), repassado ao
+    /// `ChatRequest` onde o adaptador aceitar. `None` = padrão do provedor.
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -179,7 +186,21 @@ pub fn run_turn(
 
     // Routing is decided once per turn: the decision model is asked at most
     // once, and fallback within the chosen chain stays inside that chain.
-    let routed = registry.route_turn(&input.meta, &input.prompt);
+    // Um override do cliente (provedor/modelo do turno) vira cadeia de um
+    // elemento e pula roteamento/decisão só neste turno.
+    let routed = match &input.model_override {
+        Some((provider, model)) => kai_providers::RouteOutcome {
+            chain: vec![kai_providers::RouteTarget {
+                provider: provider.clone(),
+                model: model.clone(),
+            }],
+            route: "manual".into(),
+            source: "client".into(),
+            confidence: 1.0,
+            detail: Value::Null,
+        },
+        None => registry.route_turn(&input.meta, &input.prompt),
+    };
     if routed.chain.is_empty() {
         outcome.error = Some(format!(
             "nenhuma rota de modelo disponível (rota: {}, motivo: {})",
@@ -221,6 +242,7 @@ pub fn run_turn(
             tools: input.tools.clone(),
             max_tokens: cfg.max_tokens_per_call,
             temperature: 0.0,
+            reasoning_effort: input.reasoning_effort.clone(),
             ..ChatRequest::default()
         };
 
@@ -644,6 +666,8 @@ mod tests {
             tools: vec![],
             meta: RunMeta::default(),
             policy: PolicyContext::interactive("/tmp/kai-ws", "/home/u"),
+            model_override: None,
+            reasoning_effort: None,
         }
     }
 
@@ -874,5 +898,92 @@ mod tests {
         let mut host = Host::default();
         let out = run_turn(&cfg, &reg, input("oi"), &mut host);
         assert!(out.error.unwrap().contains("orçamento"));
+    }
+
+    /// Gravador mínimo: memoriza (modelo, esforço) de cada pedido.
+    struct Recorder {
+        name: String,
+        seen: Arc<Mutex<Vec<(String, Option<String>)>>>,
+    }
+
+    impl Provider for Recorder {
+        fn name(&self) -> &str {
+            &self.name
+        }
+        fn kind(&self) -> &'static str {
+            "scripted"
+        }
+        fn chat(
+            &self,
+            req: &ChatRequest,
+            _on_event: &mut dyn FnMut(StreamEvent),
+        ) -> Result<Completion, ProviderError> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push((req.model.clone(), req.reasoning_effort.clone()));
+            Ok(Completion {
+                blocks: vec![Block::text("ok")],
+                usage: Usage::default(),
+                stop: StopReason::Stop,
+            })
+        }
+    }
+
+    #[test]
+    fn model_override_routes_to_the_chosen_provider_and_effort_reaches_it() {
+        let seen_a = Arc::new(Mutex::new(Vec::new()));
+        let seen_b = Arc::new(Mutex::new(Vec::new()));
+        let a = Arc::new(Recorder {
+            name: "a".into(),
+            seen: seen_a.clone(),
+        });
+        let b = Arc::new(Recorder {
+            name: "b".into(),
+            seen: seen_b.clone(),
+        });
+        let mut reg = registry(vec![a, b]);
+        // A rota padrão apontaria para "a"; o override deve vencer.
+        reg.router.default_chain = vec![RouteTarget {
+            provider: "a".into(),
+            model: "ma".into(),
+        }];
+        let mut inp = input("oi");
+        inp.model_override = Some(("b".into(), "mb/x".into()));
+        inp.reasoning_effort = Some("high".into());
+        let mut host = Host::default();
+        let out = run_turn(&AgentConfig::default(), &reg, inp, &mut host);
+        assert!(out.ok(), "{out:?}");
+        assert!(
+            seen_a.lock().unwrap().is_empty(),
+            "padrão não deveria ser usado"
+        );
+        assert_eq!(
+            *seen_b.lock().unwrap(),
+            vec![("mb/x".to_string(), Some("high".to_string()))]
+        );
+        assert!(
+            host.events.iter().any(|e| e.contains("manual")),
+            "{:?}",
+            host.events
+        );
+    }
+
+    #[test]
+    fn no_override_keeps_default_routing_without_effort() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let p = Arc::new(Recorder {
+            name: "a".into(),
+            seen: seen.clone(),
+        });
+        let mut reg = registry(vec![p]);
+        reg.router.default_chain = vec![RouteTarget {
+            provider: "a".into(),
+            model: "ma".into(),
+        }];
+        let mut host = Host::default();
+        let out = run_turn(&AgentConfig::default(), &reg, input("oi"), &mut host);
+        assert!(out.ok(), "{out:?}");
+        assert_eq!(*seen.lock().unwrap(), vec![("ma".to_string(), None)]);
     }
 }

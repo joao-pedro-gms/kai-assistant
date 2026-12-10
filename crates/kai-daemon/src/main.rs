@@ -75,6 +75,8 @@ fn main() -> Result<()> {
                     Profile::Job,
                     format!("job:{}", job.name),
                     vec![],
+                    None,
+                    None,
                 ) {
                     Ok(rid) => {
                         app.emit(
