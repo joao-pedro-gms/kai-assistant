@@ -325,6 +325,7 @@ mod tests {
             instructions: "INSTRUÇÕES_MARCADOR".to_string(),
             tools: vec![],
             disabled: false,
+            disable_model_invocation: false,
         }
     }
 

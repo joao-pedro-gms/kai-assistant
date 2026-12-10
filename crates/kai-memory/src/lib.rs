@@ -81,6 +81,24 @@ pub struct Skill {
     pub tools: Vec<String>,
     #[serde(default)]
     pub disabled: bool,
+    /// Claude Code marks slash-command-only skills with
+    /// `disable-model-invocation: true`. They stay loadable (and usable via
+    /// `@skill:<nome>` / `/skill <nome>`), but the model must not pick them
+    /// on its own, so they are left out of the system-prompt index.
+    #[serde(
+        default,
+        rename = "disable-model-invocation",
+        alias = "disable_model_invocation",
+        alias = "disableModelInvocation"
+    )]
+    pub disable_model_invocation: bool,
+}
+
+impl Skill {
+    /// Whether the skill belongs in the automatic system-prompt index.
+    pub fn auto_indexed(&self) -> bool {
+        !self.disabled && !self.disable_model_invocation
+    }
 }
 
 /// Skills are Markdown files with YAML front matter:
@@ -157,6 +175,26 @@ pub fn load_skills(dir: &Path) -> Vec<Skill> {
                 }
                 Err(_) => continue,
             }
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// Load skills from several roots, highest precedence first. On a name
+/// collision (case-insensitive) the first root wins; the result is sorted by
+/// name for a stable prompt. Both layouts are accepted by [`load_skills`]:
+/// flat `<root>/nome.md` and Agent Skills `<root>/<nome>/SKILL.md`.
+pub fn load_skills_from(roots: &[PathBuf]) -> Vec<Skill> {
+    let mut out: Vec<Skill> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for root in roots {
+        for s in load_skills(root) {
+            let key = s.name.trim().to_lowercase();
+            if key.is_empty() || !seen.insert(key) {
+                continue;
+            }
+            out.push(s);
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -261,6 +299,56 @@ mod tests {
         assert!(skills.iter().any(|s| s.name == "Flat"));
         assert!(skills.iter().any(|s| s.name == "Agente"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disable_model_invocation_is_parsed_and_not_auto_indexed() {
+        let s = parse_skill(
+            "---\nname: check\ndescription: roda o CI\ndisable-model-invocation: true\n---\ncorpo",
+        )
+        .unwrap();
+        assert!(s.disable_model_invocation);
+        assert!(!s.auto_indexed());
+        assert_eq!(s.instructions, "corpo");
+
+        let normal = parse_skill("---\nname: normal\ndescription: x\n---\ncorpo").unwrap();
+        assert!(!normal.disable_model_invocation);
+        assert!(normal.auto_indexed());
+    }
+
+    #[test]
+    fn load_skills_from_first_root_wins_on_name_collision() {
+        let base = std::env::temp_dir().join(format!("kai-skills-multi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let r1 = base.join("workspace/.claude/skills");
+        let r2 = base.join("home/.agents/skills");
+        std::fs::create_dir_all(&r1).unwrap();
+        std::fs::create_dir_all(r2.join("Compartilhada")).unwrap();
+        std::fs::write(
+            r1.join("compartilhada.md"),
+            "---\nname: Compartilhada\ndescription: raiz 1\n---\nprimeira",
+        )
+        .unwrap();
+        std::fs::write(
+            r2.join("Compartilhada/SKILL.md"),
+            "---\nname: compartilhada\ndescription: raiz 2\n---\nsegunda",
+        )
+        .unwrap();
+        std::fs::write(
+            r2.join("so-r2.md"),
+            "---\nname: So-r2\ndescription: exclusiva\n---\ncorpo",
+        )
+        .unwrap();
+
+        let skills = load_skills_from(&[r1, r2]);
+        assert_eq!(skills.len(), 2, "{skills:?}");
+        let shared = skills
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case("compartilhada"))
+            .unwrap();
+        assert_eq!(shared.instructions, "primeira", "primeira raiz deve vencer");
+        assert!(skills.iter().any(|s| s.name == "So-r2"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

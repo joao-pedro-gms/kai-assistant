@@ -42,19 +42,13 @@ fora). Não cobre ainda os múltiplos diretórios — ver item 2.
 
 ### 2. Não há descoberta de skills do projeto nem dos diretórios de agentes
 
-kAI não tem raiz de skills de projeto. `~/.agents/skills`,
+kAI não tinha raiz de skills de projeto. `~/.agents/skills`,
 `~/.config/opencode/skills`, `~/.claude/skills` e `<workspace>/.claude/skills`
-não são lidos em lugar nenhum. O daemon também não conhece
+não eram lidos em lugar nenhum. O daemon também não conhecia
 `disable-model-invocation` (só `disabled`).
 
-Correção mínima recomendada (pequena, mas é decisão de design):
-`Config::skills_dirs() -> Vec<PathBuf>` com precedência projeto > usuário >
-global, por exemplo `[skills_dir configurado, workspace/.claude/skills,
-~/.claude/skills, ~/.agents/skills, ~/.config/opencode/skills]`, e
-`reindex_memory` iterando todas (dedup por nome). Alternativa sem mudar
-config: apontar `memory.skills_dir` para `~/.agents/skills` (mas o
-`tokens ponytail-install` passa a escrever lá) ou criar links simbólicos em
-`~/.config/kai/skills`.
+**Corrigido (ver "Pós-fix" abaixo):** `Config::skills_dirs()` com precedência
+projeto > usuário > global e `reindex_memory` iterando todas as raízes.
 
 ### 3. A GUI não tem `/skills` (só a CLI tem)
 
@@ -93,10 +87,44 @@ skills, mas impede validar o fluxo com modelo real.
    precisa reiniciar o daemon para uma skill nova aparecer; `kai reload` não
    reindexa na hora, o watcher cobre em até 10 s.
 
+## Pós-fix: descoberta multi-raiz
+
+`Config::skills_dirs()` (`crates/kai-daemon/src/config.rs`) resolve, nesta
+ordem, as raízes varridas por `App::reindex_memory` via
+`kai_memory::load_skills_from`:
+
+1. `<workspace>/.claude/skills` (projeto; o workspace segue o projeto ativo)
+2. `<workspace>/.agents/skills` (projeto)
+3. `memory.skills_dir` configurado (ou `~/.config/kai/skills` quando ausente)
+4. `~/.agents/skills`
+5. `~/.config/opencode/skills`
+6. `~/.claude/skills`
+
+Regras:
+
+- **Colisão de nome:** a primeira raiz vence (comparação sem diferenciar
+  maiúsculas); a ordem é determinística e o resultado final é ordenado por
+  nome.
+- **Dedup de raiz:** por caminho canônico; um projeto que seja `$HOME` não
+  varre `~/.claude/skills` duas vezes. Raízes inexistentes são mantidas no
+  vetor (o loader ignora) para o watcher detectar a criação depois — a
+  assinatura inclui todas as raízes.
+- **`disable-model-invocation: true`** (front matter Claude): o campo vira
+  `Skill::disable_model_invocation`; a skill **não** entra no índice do
+  system prompt, mas permanece em `app.skills`, então `/skill <nome>`,
+  `@skill:<nome>` e `skills.load` continuam funcionando, e `skills.list`
+  (CLI `/skills`) a mostra. Não há descarte silencioso.
+- `memory.skills_dir` continua sendo a raiz de escrita de `kai tokens
+  ponytail-install`; as demais são somente leitura para descoberta.
+
 ## Checklist de correção
 
 - [x] `kai-memory`: aceitar `<nome>/SKILL.md` + teste (`47cb660`).
+- [x] `kai-memory`: `load_skills_from` multi-raiz, precedência e
+  `disable-model-invocation` + testes.
+- [x] `Config::skills_dirs()` com dedup canônico + testes de ordem/precedência.
+- [x] `App::reindex_memory`/`memory_signature` usando todas as raízes.
+- [x] `examples/config.yaml` documenta as raízes.
 - [ ] Rebuildar/reinstalar `kai-daemon` para o binário em uso pegar o fix.
-- [ ] Decidir as raízes de skills (item 2) e implementar `skills_dirs()`.
 - [ ] GUI: tratar `/skills` localmente com `skills.list` (outro filho).
 - [ ] Corrigir `routing.default` para o provedor real antes de testar.
