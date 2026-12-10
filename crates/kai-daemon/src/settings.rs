@@ -12,7 +12,8 @@
 
 use crate::app::{resolve_secret, resolved_key_for, secret_tool_bin, App, Live};
 use crate::config::{
-    Config, DaemonCfg, LimitsCfg, MediaCfg, MemoryCfg, ProviderCfg, RoutingCfg, TokenOptCfg,
+    Config, DaemonCfg, LimitsCfg, MediaCfg, MemoryCfg, ProjectCfg, ProviderCfg, RoutingCfg,
+    TokenOptCfg,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use kai_policy::{Policy, ProposedAction, Rule};
@@ -165,6 +166,27 @@ fn validate_config(cfg: &Config) -> Result<()> {
     }
     for (i, r) in cfg.policy.rules.iter().enumerate() {
         check_rule(i, r)?;
+    }
+    let mut project_names = std::collections::HashSet::new();
+    for p in &cfg.projects {
+        if !valid_secret_name(&p.name) {
+            bail!(
+                "nome de projeto inválido: '{}' (use [a-z0-9._-], de 1 a 64 caracteres)",
+                p.name
+            );
+        }
+        if !project_names.insert(p.name.as_str()) {
+            bail!("projeto duplicado na configuração: {}", p.name);
+        }
+        let path = crate::config::expand_home(&p.path);
+        if !path.is_dir() {
+            bail!("projeto '{}' não é um diretório existente: {}", p.name, path.display());
+        }
+    }
+    if let Some(active) = &cfg.active_project {
+        if !project_names.contains(active.as_str()) {
+            bail!("active_project aponta para projeto inexistente: {active}");
+        }
     }
     Ok(())
 }
@@ -406,6 +428,8 @@ pub fn config_get(app: &App) -> Value {
     json!({
         "path": app.config_path().map(|p| p.display().to_string()),
         "workspace": cfg.workspace,
+        "projects": cfg.projects,
+        "active_project": cfg.active_project,
         "workspace_path": live.workspace.display().to_string(),
         "providers": providers,
         "policy": {"rules": cfg.policy.rules},
@@ -721,6 +745,186 @@ pub fn section_set(app: &App, p: &Value, actor: &str) -> Result<Value> {
         },
     )?;
     Ok(out.json())
+}
+
+// ---------------------------------------------------------------- projetos
+
+fn project_view(cfg: &Config, p: &ProjectCfg) -> Value {
+    json!({
+        "name": p.name,
+        "path": crate::config::expand_home(&p.path).display().to_string(),
+        "active": cfg.active_project.as_deref() == Some(p.name.as_str()),
+    })
+}
+
+fn project_names(cfg: &Config) -> String {
+    if cfg.projects.is_empty() {
+        "(nenhum projeto cadastrado)".to_string()
+    } else {
+        cfg.projects
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+fn required_str(p: &Value, key: &str) -> Result<String> {
+    p.get(key)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| anyhow!("parâmetro '{key}' obrigatório"))
+}
+
+/// Resolve uma pasta de projeto existente para o caminho canônico em texto.
+fn canonical_project_dir(raw: &str) -> Result<String> {
+    let path = crate::config::expand_home(raw);
+    let canon = path
+        .canonicalize()
+        .map_err(|e| anyhow!("pasta de projeto acessível não encontrada: {} ({e})", path.display()))?;
+    if !canon.is_dir() {
+        bail!("projeto precisa ser uma pasta: {}", canon.display());
+    }
+    Ok(canon.display().to_string())
+}
+
+fn set_projects(doc: &mut serde_yaml::Value, projects: &[ProjectCfg]) -> Result<()> {
+    let root = root_map(doc)?;
+    root.insert(
+        ykey("projects"),
+        to_yaml(&serde_json::to_value(projects)?)?,
+    );
+    Ok(())
+}
+
+pub fn projects_list(app: &App) -> Value {
+    let cfg = app.cfg();
+    let projects: Vec<Value> = cfg.projects.iter().map(|p| project_view(&cfg, p)).collect();
+    json!({
+        "projects": projects,
+        "active_project": cfg.active_project,
+        "workspace": app.workspace().display().to_string(),
+    })
+}
+
+pub fn project_add(app: &App, p: &Value, actor: &str) -> Result<Value> {
+    let raw_path = required_str(p, "path")?;
+    let path = canonical_project_dir(&raw_path)?;
+    let name = match p.get("name").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+        Some(n) => n.to_string(),
+        None => Path::new(&path)
+            .file_name()
+            .map(|f| f.to_string_lossy().to_string())
+            .filter(|n| !n.is_empty())
+            .ok_or_else(|| anyhow!("não consegui derivar um nome da pasta {path}; use --name"))?,
+    };
+    if !valid_secret_name(&name) {
+        bail!("nome de projeto inválido: '{name}' (use [a-z0-9._-], de 1 a 64 caracteres)");
+    }
+    let mut projects = app.cfg().projects.clone();
+    if let Some(existing) = projects.iter_mut().find(|x| x.name == name) {
+        existing.path = path.clone();
+    } else {
+        projects.push(ProjectCfg { name: name.clone(), path: path.clone() });
+    }
+    let out = write_config(
+        app,
+        actor,
+        kai_protocol::methods::PROJECT_ADD,
+        &name,
+        move |doc| set_projects(doc, &projects),
+    )?;
+    let cfg = app.cfg();
+    let created = cfg
+        .projects
+        .iter()
+        .find(|x| x.name == name)
+        .map(|x| project_view(&cfg, x));
+    let mut v = out.json();
+    v["project"] = created.unwrap_or_else(|| json!({"name": name, "path": path}));
+    Ok(v)
+}
+
+pub fn project_use(app: &App, p: &Value, actor: &str) -> Result<Value> {
+    let cfg = app.cfg();
+    let arg = required_str(p, "name").or_else(|_| required_str(p, "path"))?;
+    let chosen = cfg
+        .projects
+        .iter()
+        .find(|x| x.name == arg)
+        .map(|x| x.name.clone())
+        .or_else(|| {
+            let canon = canonical_project_dir(&arg).ok()?;
+            cfg.projects
+                .iter()
+                .find(|x| crate::config::expand_home(&x.path).display().to_string() == canon)
+                .map(|x| x.name.clone())
+        })
+        .ok_or_else(|| {
+            anyhow!("projeto não encontrado: '{arg}' (disponíveis: {})", project_names(&cfg))
+        })?;
+    let active = chosen.clone();
+    let out = write_config(
+        app,
+        actor,
+        kai_protocol::methods::PROJECT_USE,
+        &chosen,
+        move |doc| {
+            let root = root_map(doc)?;
+            root.insert(ykey("active_project"), to_yaml(&json!(active))?);
+            Ok(())
+        },
+    )?;
+    let cfg = app.cfg();
+    let mut v = out.json();
+    v["active_project"] = json!(cfg.active_project);
+    v["workspace"] = json!(app.workspace().display().to_string());
+    Ok(v)
+}
+
+pub fn project_show(app: &App, p: &Value) -> Result<Value> {
+    let cfg = app.cfg();
+    let name = required_str(p, "name")
+        .ok()
+        .or_else(|| cfg.active_project.clone())
+        .ok_or_else(|| anyhow!("nenhum projeto ativo e nenhum nome informado (disponíveis: {})", project_names(&cfg)))?;
+    let project = cfg
+        .projects
+        .iter()
+        .find(|x| x.name == name)
+        .ok_or_else(|| anyhow!("projeto não encontrado: '{name}' (disponíveis: {})", project_names(&cfg)))?;
+    Ok(project_view(&cfg, project))
+}
+
+pub fn project_remove(app: &App, p: &Value, actor: &str) -> Result<Value> {
+    let cfg = app.cfg();
+    let name = required_str(p, "name")?;
+    if !cfg.projects.iter().any(|x| x.name == name) {
+        bail!("projeto não encontrado: '{name}' (disponíveis: {})", project_names(&cfg));
+    }
+    let was_active = cfg.active_project.as_deref() == Some(name.as_str());
+    let mut projects = cfg.projects.clone();
+    projects.retain(|x| x.name != name);
+    let item = name.clone();
+    let out = write_config(
+        app,
+        actor,
+        kai_protocol::methods::PROJECT_REMOVE,
+        &item,
+        move |doc| {
+            set_projects(doc, &projects)?;
+            if was_active {
+                root_map(doc)?.remove(ykey("active_project"));
+            }
+            Ok(())
+        },
+    )?;
+    let mut v = out.json();
+    v["removed"] = json!(name);
+    v["active_project"] = json!(app.cfg().active_project);
+    Ok(v)
 }
 
 pub fn provider_test(app: &App, p: &Value) -> Result<Value> {

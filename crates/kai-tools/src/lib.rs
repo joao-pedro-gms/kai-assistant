@@ -123,6 +123,26 @@ pub fn specs() -> Vec<ToolSpec> {
             description: "Append a note to long-term memory (Markdown).".into(),
             schema: json!({"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}),
         },
+        ToolSpec {
+            name: "skills.load".into(),
+            description: "Load the full body of a skill by name (the system prompt only carries the index). Executed by the daemon.".into(),
+            schema: json!({"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}),
+        },
+        ToolSpec {
+            name: "fs.edit".into(),
+            description: "Replace an exact text span in a workspace file. Fails unless the span matches exactly once, unless replace_all is true.".into(),
+            schema: json!({"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["path","old","new"]}),
+        },
+        ToolSpec {
+            name: "fs.glob".into(),
+            description: "Find workspace paths matching a glob pattern (*, ?, **), ignoring target/.git/build noise; at most 500 results.".into(),
+            schema: json!({"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"}},"required":["pattern"]}),
+        },
+        ToolSpec {
+            name: "agent.spawn".into(),
+            description: "Delegate a bounded task to a subagent in its own session (depth 1, limited steps); returns only its final text, truncated, plus session metadata. Executed by the daemon.".into(),
+            schema: json!({"type":"object","properties":{"task":{"type":"string"},"max_steps":{"type":"integer"}},"required":["task"]}),
+        },
     ]
 }
 
@@ -187,6 +207,20 @@ pub fn execute(tool: &str, args: &Value, cwd: &Path, cancel: &AtomicBool) -> Too
             Ok(s) => ToolOutput::ok(s),
             Err(e) => ToolOutput::err(format!("fs.search falhou: {e}")),
         },
+        "fs.edit" => match edit_text(
+            arg(args, "path"),
+            arg(args, "old"),
+            arg(args, "new"),
+            args.get("replace_all").and_then(|v| v.as_bool()).unwrap_or(false),
+            cwd,
+        ) {
+            Ok(msg) => ToolOutput::ok(msg),
+            Err(e) => ToolOutput::err(format!("fs.edit falhou: {e}")),
+        },
+        "fs.glob" => match glob_paths(arg(args, "pattern"), arg(args, "path"), cwd) {
+            Ok(s) => ToolOutput::ok(s),
+            Err(e) => ToolOutput::err(format!("fs.glob falhou: {e}")),
+        },
         "fs.write" => match write_text(arg(args, "path"), arg(args, "content"), cwd) {
             Ok(n) => ToolOutput::ok(format!("escrito {n} bytes")),
             Err(e) => ToolOutput::err(format!("fs.write falhou: {e}")),
@@ -216,6 +250,8 @@ pub fn execute(tool: &str, args: &Value, cwd: &Path, cancel: &AtomicBool) -> Too
             ToolOutput::err(format!("{other} é executada pelo daemon (media.*)"))
         }
         "headroom.retrieve" => ToolOutput::err("headroom.retrieve é executado pelo daemon"),
+        "skills.load" => ToolOutput::err("skills.load é executada pelo daemon"),
+        "agent.spawn" => ToolOutput::err("agent.spawn é executada pelo daemon"),
         other => ToolOutput::err(format!("ferramenta desconhecida: {other}")),
     }
 }
@@ -359,6 +395,136 @@ pub fn confine_write(raw: &str, cwd: &Path) -> Result<PathBuf> {
         return Err(anyhow!("escrita fora do workspace: {}", parent.display()));
     }
     Ok(parent.join(joined.file_name().unwrap_or_default()))
+}
+
+/// Edição exata: substitui `old` por `new` exigindo match único, salvo
+/// `replace_all`. Erros claros para 0 ou vários matches (fail-closed: nada
+/// é escrito nesses casos).
+fn edit_text(raw: &str, old: &str, new: &str, replace_all: bool, cwd: &Path) -> Result<String> {
+    if old.is_empty() {
+        return Err(anyhow!("trecho 'old' vazio"));
+    }
+    let path = confine(raw, cwd)?;
+    let text = read_text(&path)?;
+    let count = text.matches(old).count();
+    if count == 0 {
+        return Err(anyhow!("trecho não encontrado em {raw}"));
+    }
+    if count > 1 && !replace_all {
+        return Err(anyhow!(
+            "trecho aparece {count} vezes em {raw}; refine o trecho ou use replace_all"
+        ));
+    }
+    let edited = if replace_all {
+        text.replace(old, new)
+    } else {
+        text.replacen(old, new, 1)
+    };
+    let n = write_text(raw, &edited, cwd)?;
+    Ok(format!("editado {raw} ({n} bytes, {count} substituição(ões))"))
+}
+
+const GLOB_MAX_RESULTS: usize = 500;
+const GLOB_IGNORE: &[&str] = &["target", ".git", "node_modules", "dist", "build"];
+
+/// Casador de glob sem dependências nova: `*` (qualquer trecho sem `/`),
+/// `?` (um caractere sem `/`) e `**` (zero ou mais segmentos).
+fn seg_match(pattern: &str, text: &str) -> bool {
+    let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
+    // DP clássico de curingas sobre os dois vetores.
+    let mut dp = vec![vec![false; t.len() + 1]; p.len() + 1];
+    dp[0][0] = true;
+    for i in 1..=p.len() {
+        if p[i - 1] == '*' {
+            dp[i][0] = dp[i - 1][0];
+        }
+    }
+    for i in 1..=p.len() {
+        for j in 1..=t.len() {
+            dp[i][j] = match p[i - 1] {
+                '*' => dp[i - 1][j] || dp[i][j - 1],
+                '?' => dp[i - 1][j - 1],
+                c => c == t[j - 1] && dp[i - 1][j - 1],
+            };
+        }
+    }
+    dp[p.len()][t.len()]
+}
+
+fn glob_match(pattern: &[&str], path: &[&str]) -> bool {
+    if pattern.is_empty() {
+        return path.is_empty();
+    }
+    if pattern[0] == "**" {
+        return (0..=path.len()).any(|skip| glob_match(&pattern[1..], &path[skip..]));
+    }
+    if path.is_empty() {
+        return false;
+    }
+    seg_match(pattern[0], path[0]) && glob_match(&pattern[1..], &path[1..])
+}
+
+fn glob_paths(pattern: &str, raw_path: &str, cwd: &Path) -> Result<String> {
+    let pattern = pattern.trim();
+    if pattern.is_empty() {
+        return Err(anyhow!("padrão vazio"));
+    }
+    if pattern.split('/').any(|seg| seg == "..") {
+        return Err(anyhow!("padrão com '..' é recusado"));
+    }
+    let pattern = pattern.strip_prefix("./").unwrap_or(pattern);
+    let root = if raw_path.is_empty() {
+        cwd.to_path_buf()
+    } else {
+        confine(raw_path, cwd)?
+    };
+    let pat_segs: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
+    if pat_segs.is_empty() {
+        return Err(anyhow!("padrão vazio"));
+    }
+    let mut hits: Vec<String> = Vec::new();
+    glob_walk(&root, &root, &pat_segs, 0, &mut hits);
+    hits.sort();
+    hits.dedup();
+    if hits.is_empty() {
+        return Ok("(nenhum caminho)".to_string());
+    }
+    let truncated = hits.len() > GLOB_MAX_RESULTS;
+    hits.truncate(GLOB_MAX_RESULTS);
+    let mut out = hits.join("\n");
+    if truncated {
+        out.push_str(&format!("\n[... cortado em {GLOB_MAX_RESULTS} resultados ...]"));
+    }
+    Ok(out)
+}
+
+fn glob_walk(dir: &Path, root: &Path, pat: &[&str], depth: usize, hits: &mut Vec<String>) {
+    if depth > 12 || hits.len() > GLOB_MAX_RESULTS + 50 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if GLOB_IGNORE.contains(&name.as_str()) {
+            continue;
+        }
+        let full = entry.path();
+        if let Ok(rel) = full.strip_prefix(root) {
+            let segs: Vec<&str> = rel
+                .components()
+                .map(|c| c.as_os_str().to_str().unwrap_or(""))
+                .collect();
+            if glob_match(pat, &segs) {
+                hits.push(rel.display().to_string());
+            }
+        }
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if is_dir {
+            glob_walk(&full, root, pat, depth + 1, hits);
+        }
+    }
 }
 
 fn append_memory(raw: &str, content: &str, cwd: &Path) -> Result<usize> {
@@ -666,5 +832,68 @@ mod tests {
                 out.content
             );
         }
+    }
+
+    #[test]
+    fn edit_unique_span_replaces_once() {
+        let dir = tmpdir();
+        std::fs::write(dir.join("a.txt"), "um dois um").unwrap();
+        let c = AtomicBool::new(false);
+        let out = execute(
+            "fs.edit",
+            &json!({"path":"a.txt","old":"dois","new":"três"}),
+            &dir,
+            &c,
+        );
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "um três um");
+    }
+
+    #[test]
+    fn edit_zero_or_many_matches_fail_without_writing() {
+        let dir = tmpdir();
+        std::fs::write(dir.join("a.txt"), "um um").unwrap();
+        let c = AtomicBool::new(false);
+        let zero = execute(
+            "fs.edit",
+            &json!({"path":"a.txt","old":"zzz","new":"q"}),
+            &dir,
+            &c,
+        );
+        assert!(zero.is_error && zero.content.contains("não encontrado"), "{}", zero.content);
+        let many = execute(
+            "fs.edit",
+            &json!({"path":"a.txt","old":"um","new":"q"}),
+            &dir,
+            &c,
+        );
+        assert!(many.is_error && many.content.contains("replace_all"), "{}", many.content);
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "um um");
+        let all = execute(
+            "fs.edit",
+            &json!({"path":"a.txt","old":"um","new":"q","replace_all":true}),
+            &dir,
+            &c,
+        );
+        assert!(!all.is_error, "{}", all.content);
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "q q");
+    }
+
+    #[test]
+    fn glob_matches_with_star_and_globstar_ignoring_noise() {
+        let dir = tmpdir();
+        std::fs::create_dir_all(dir.join("src/sub")).unwrap();
+        std::fs::create_dir_all(dir.join("target")).unwrap();
+        std::fs::write(dir.join("src/main.rs"), "").unwrap();
+        std::fs::write(dir.join("src/sub/lib.rs"), "").unwrap();
+        std::fs::write(dir.join("target/pkg.rs"), "").unwrap();
+        let c = AtomicBool::new(false);
+        let shallow = execute("fs.glob", &json!({"pattern":"src/*.rs"}), &dir, &c);
+        assert!(!shallow.is_error, "{}", shallow.content);
+        assert!(shallow.content.contains("src/main.rs"), "{}", shallow.content);
+        assert!(!shallow.content.contains("lib.rs"), "{}", shallow.content);
+        let deep = execute("fs.glob", &json!({"pattern":"**/*.rs"}), &dir, &c);
+        assert!(deep.content.contains("src/sub/lib.rs"), "{}", deep.content);
+        assert!(!deep.content.contains("target"), "{}", deep.content);
     }
 }

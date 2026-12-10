@@ -56,7 +56,6 @@ export component DaemonScreen inherits Rectangle {
             padding: Theme.sp-4;
             spacing: Theme.sp-3;
             ScreenHeader {
-                title: "Daemon e diagnóstico";
                 subtitle: "Estado do processo, verificação da instalação, recarga da configuração e desligamento.";
                 if AppState.connected: Btn {
                     text: "Atualizar";
@@ -91,7 +90,7 @@ export component DaemonScreen inherits Rectangle {
             if AppState.connected: Card {
                 accessible-role: AccessibleRole.groupbox;
                 accessible-label: "Estado do daemon";
-                SectionTitle { text: "ESTADO"; }
+                SectionTitle { text: "Estado"; }
                 if DaemonState.loading: Caption { text: "Carregando…"; }
                 for kv in DaemonState.status: KV { key: kv.key; value: kv.value; }
             }
@@ -101,7 +100,7 @@ export component DaemonScreen inherits Rectangle {
                 accessible-label: "Diagnóstico";
                 HorizontalLayout {
                     spacing: Theme.sp-2;
-                    SectionTitle { text: "DIAGNÓSTICO"; horizontal-stretch: 1; vertical-alignment: center; }
+                    SectionTitle { text: "Diagnóstico"; horizontal-stretch: 1; vertical-alignment: center; }
                     Btn {
                         text: "Executar diagnóstico";
                         icon: Icons.check;
@@ -133,7 +132,7 @@ export component DaemonScreen inherits Rectangle {
             if AppState.connected: Card {
                 accessible-role: AccessibleRole.groupbox;
                 accessible-label: "Configuração";
-                SectionTitle { text: "CONFIGURAÇÃO"; }
+                SectionTitle { text: "Configuração"; }
                 Caption { text: "Relê o arquivo de configuração e aplica o que dá para aplicar sem reiniciar."; }
                 HorizontalLayout {
                     alignment: start;
@@ -157,7 +156,7 @@ export component DaemonScreen inherits Rectangle {
             if AppState.connected: Card {
                 accessible-role: AccessibleRole.groupbox;
                 accessible-label: "Desligar";
-                SectionTitle { text: "DESLIGAR"; }
+                SectionTitle { text: "Desligar"; }
                 Caption { text: "Encerra o processo do daemon. Execuções em andamento são interrompidas."; }
                 if !DaemonState.confirm-shutdown: HorizontalLayout {
                     alignment: start;

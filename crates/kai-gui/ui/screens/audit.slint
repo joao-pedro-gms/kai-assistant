@@ -73,8 +73,8 @@ export component AuditScreen inherits Rectangle {
         VerticalLayout {
             padding: Theme.sp-4;
             spacing: Theme.sp-3;
+            alignment: start;
             ScreenHeader {
-                title: "Auditoria";
                 subtitle: "Registro do que o daemon decidiu e alterou. Valores de segredo nunca são gravados.";
                 Btn {
                     text: "Atualizar";
@@ -143,15 +143,15 @@ export component AuditScreen inherits Rectangle {
                 if !narrow: HorizontalLayout {
                     spacing: Theme.sp-2;
                     Caption { text: AuditState.summary; vertical-alignment: center; horizontal-stretch: 1; }
-                    Btn {
+                    if AuditState.pages > 1: Btn {
                         text: "Página anterior";
                         compact: true;
                         kind: "ghost";
                         enabled: AuditState.page > 0;
                         clicked => { AuditState.prev-page(); }
                     }
-                    Caption { text: "Página " + (AuditState.page + 1) + " de " + AuditState.pages; vertical-alignment: center; }
-                    Btn {
+                    if AuditState.pages > 1: Caption { text: "Página " + (AuditState.page + 1) + " de " + AuditState.pages; vertical-alignment: center; }
+                    if AuditState.pages > 1: Btn {
                         text: "Próxima página";
                         compact: true;
                         kind: "ghost";
@@ -162,7 +162,7 @@ export component AuditScreen inherits Rectangle {
                 if narrow: VerticalLayout {
                     spacing: Theme.sp-2;
                     Caption { text: AuditState.summary; }
-                    HorizontalLayout {
+                    if AuditState.pages > 1: HorizontalLayout {
                         spacing: Theme.sp-2;
                         Btn {
                             text: "Página anterior";

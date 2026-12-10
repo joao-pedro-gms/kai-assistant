@@ -9,6 +9,8 @@ import { Dot, Caption } from "base.slint";
 component NavEntry inherits Rectangle {
     in property <string> id;
     in property <string> label;
+    // Nome completo para leitor de tela, quando o visível é abreviado.
+    in property <string> full-label: label;
     in property <image> icon;
     in property <int> badge;
     in property <bool> wide;
@@ -16,12 +18,12 @@ component NavEntry inherits Rectangle {
     callback activate();
 
     accessible-role: AccessibleRole.button;
-    accessible-label: label;
+    accessible-label: full-label;
     accessible-item-selectable: true;
     accessible-item-selected: active;
     accessible-action-default => { root.activate(); }
 
-    height: 42px;
+    height: 32px;
     border-radius: Theme.radius-m;
     background: active ? Theme.accent.with-alpha(Theme.dark ? 0.22 : 0.14)
         : touch.has-hover ? Theme.glass-hover : transparent;
@@ -40,8 +42,8 @@ component NavEntry inherits Rectangle {
     Image {
         source: root.icon;
         colorize: active ? Theme.accent : Theme.text-2;
-        width: 20px;
-        height: 20px;
+        width: 18px;
+        height: 18px;
         x: wide ? 14px : (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         animate x { duration: Theme.normal; easing: ease-in-out; }
@@ -53,7 +55,7 @@ component NavEntry inherits Rectangle {
         text: root.label;
         color: active ? Theme.text : Theme.text-2;
         font-size: Theme.fs-body;
-        font-weight: active ? 650 : 500;
+        font-weight: active ? 600 : 400;
         vertical-alignment: center;
         overflow: elide;
     }
@@ -66,9 +68,9 @@ component NavEntry inherits Rectangle {
         background: Theme.danger;
         badge-text := Text {
             text: root.badge > 99 ? "99+" : root.badge;
-            color: white;
-            font-size: 10.5px;
-            font-weight: 700;
+            color: Theme.bg-1;
+            font-size: 11px;
+            font-weight: 600;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -76,6 +78,24 @@ component NavEntry inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.activate(); }
+    }
+}
+
+component NavGroup inherits Rectangle {
+    in property <string> title;
+    in property <bool> wide;
+    height: wide ? 28px : 12px;
+    if wide: Caption {
+        x: 14px;
+        y: parent.height - self.height - 4px;
+        text: root.title;
+        wrap: no-wrap;
+    }
+    if !wide: Rectangle {
+        x: 12px;
+        width: parent.width - 24px;
+        height: 1px;
+        background: Theme.separator;
     }
 }
 
@@ -90,48 +110,76 @@ export component NavPanel inherits Rectangle {
 
         // Marca
         Rectangle {
-            height: 52px;
+            height: 44px;
             Image {
                 source: Icons.logo;
                 x: wide ? 12px : (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
-                width: 24px;
-                height: 24px;
-                colorize: @linear-gradient(135deg, Theme.accent 0%, Theme.accent-2 100%);
+                width: 20px;
+                height: 20px;
+                colorize: Theme.accent;
                 animate x { duration: Theme.normal; }
             }
             if wide: Text {
-                x: 46px;
+                x: 40px;
                 y: (parent.height - self.height) / 2;
                 text: "kAI Assistant";
                 color: Theme.text;
                 font-size: Theme.fs-title;
-                font-weight: 750;
+                font-weight: 600;
             }
         }
 
-        for item in [
-            { id: "chat", label: "Conversa", icon: Icons.chat },
-            { id: "approvals", label: "Aprovações", icon: Icons.shield },
-            { id: "sessions", label: "Sessões", icon: Icons.sessions },
-            { id: "jobs", label: "Jobs", icon: Icons.clock },
-            { id: "memory", label: "Memória", icon: Icons.memory },
-            { id: "providers", label: "Provedores", icon: Icons.providers },
-            { id: "tools", label: "Ferramentas e roteamento", icon: Icons.route },
-            { id: "tokens", label: "Tokens", icon: Icons.tokens },
-            { id: "media", label: "Mídia", icon: Icons.media },
-            { id: "daemon", label: "Daemon e diagnóstico", icon: Icons.daemon },
-            { id: "audit", label: "Auditoria", icon: Icons.audit },
-        ]: NavEntry {
-            id: item.id;
-            label: item.label;
-            icon: item.icon;
-            wide: root.wide;
-            badge: item.id == "approvals" ? AppState.pending-approvals : 0;
-            activate => { root.picked(item.id); }
+        // Rola quando a janela é baixa; os grupos seguem a ordem dos atalhos.
+        Flickable {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                spacing: 2px;
+                NavGroup { title: "Trabalho"; wide: root.wide; }
+                for item in [
+                    { id: "chat", label: "Conversa", full: "Conversa", icon: Icons.chat },
+                    { id: "approvals", label: "Aprovações", full: "Aprovações", icon: Icons.shield },
+                    { id: "sessions", label: "Sessões", full: "Sessões", icon: Icons.sessions },
+                    { id: "jobs", label: "Jobs", full: "Jobs", icon: Icons.clock },
+                    { id: "memory", label: "Memória", full: "Memória", icon: Icons.memory },
+                    { id: "media", label: "Mídia", full: "Mídia", icon: Icons.media },
+                ]: NavEntry {
+                    id: item.id;
+                    label: item.label;
+                    full-label: item.full;
+                    icon: item.icon;
+                    wide: root.wide;
+                    badge: item.id == "approvals" ? AppState.pending-approvals : 0;
+                    activate => { root.picked(item.id); }
+                }
+                NavGroup { title: "Configuração"; wide: root.wide; }
+                for item in [
+                    { id: "providers", label: "Provedores", full: "Provedores", icon: Icons.providers },
+                    { id: "tools", label: "Ferramentas", full: "Ferramentas e roteamento", icon: Icons.route },
+                    { id: "tokens", label: "Tokens", full: "Tokens", icon: Icons.tokens },
+                ]: NavEntry {
+                    id: item.id;
+                    label: item.label;
+                    full-label: item.full;
+                    icon: item.icon;
+                    wide: root.wide;
+                    activate => { root.picked(item.id); }
+                }
+                NavGroup { title: "Sistema"; wide: root.wide; }
+                for item in [
+                    { id: "daemon", label: "Daemon", full: "Daemon e diagnóstico", icon: Icons.daemon },
+                    { id: "audit", label: "Auditoria", full: "Auditoria", icon: Icons.audit },
+                ]: NavEntry {
+                    id: item.id;
+                    label: item.label;
+                    full-label: item.full;
+                    icon: item.icon;
+                    wide: root.wide;
+                    activate => { root.picked(item.id); }
+                }
+            }
         }
-
-        Rectangle { vertical-stretch: 1; }
 
         NavEntry {
             id: "settings";
