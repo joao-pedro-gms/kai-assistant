@@ -89,7 +89,10 @@ fn token_sizes() {
     assert!(specs_json.contains("skills.load"));
     assert!(specs_json.contains("agent.spawn"));
     assert!(
-        skill_interactive.len() - base_interactive.len() < 600,
+        // saturating: com skills reais do usuário (multi-raiz) e o teto de
+        // 4000 bytes do índice, o delta pode virar negativo por ruído de
+        // caminho/truncamento — a intenção é só "índice << corpo".
+        skill_interactive.len().saturating_sub(base_interactive.len()) < 600,
         "índice deveria custar bem menos que o corpo ({} vs {})",
         skill_interactive.len(),
         base_interactive.len()
