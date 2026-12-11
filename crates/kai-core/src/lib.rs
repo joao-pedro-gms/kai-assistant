@@ -78,6 +78,7 @@ pub enum AgentEvent {
         source: String,
         confidence: f64,
         chain: String,
+        effort: Option<String>,
     },
     Notice(String),
     Usage {
@@ -211,6 +212,7 @@ pub fn run_turn(
             .map(|t| format!("{}:{}", t.provider, t.model))
             .collect::<Vec<_>>()
             .join(" -> "),
+        effort: routed.effort.clone(),
     });
     let targets = routed.chain;
 
@@ -229,6 +231,7 @@ pub fn run_turn(
             tools: input.tools.clone(),
             max_tokens: cfg.max_tokens_per_call,
             temperature: 0.0,
+            reasoning_effort: routed.effort.clone(),
             ..ChatRequest::default()
         };
 
@@ -551,7 +554,9 @@ fn summarize(
 mod tests {
     use super::*;
     use kai_policy::PolicyContext;
-    use kai_providers::{Completion, Provider, Registry, RouteTarget, StopReason};
+    use kai_providers::{
+        Completion, DecisionRoute, DecisionRouter, Provider, Registry, RouteTarget, StopReason,
+    };
     use serde_json::json;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -611,6 +616,36 @@ mod tests {
                 kai_providers::ErrorKind::Transport,
                 "conexão recusada",
             ))
+        }
+    }
+
+    /// Provedor que registra o `reasoning_effort` recebido em cada chamada.
+    #[derive(Clone, Default)]
+    struct Recording {
+        efforts: Arc<Mutex<Vec<Option<String>>>>,
+    }
+
+    impl Provider for Recording {
+        fn name(&self) -> &str {
+            "rec"
+        }
+        fn kind(&self) -> &'static str {
+            "recording"
+        }
+        fn chat(
+            &self,
+            req: &ChatRequest,
+            _on_event: &mut dyn FnMut(StreamEvent),
+        ) -> Result<Completion, ProviderError> {
+            self.efforts
+                .lock()
+                .unwrap()
+                .push(req.reasoning_effort.clone());
+            Ok(Completion {
+                blocks: vec![Block::text("ok")],
+                usage: Usage::default(),
+                stop: StopReason::Stop,
+            })
         }
     }
 
@@ -707,6 +742,37 @@ mod tests {
         assert!(out.ok(), "{out:?}");
         assert_eq!(out.text, "olá");
         assert_eq!(out.steps, 1);
+    }
+
+    #[test]
+    fn routed_effort_is_applied_to_every_chat_request() {
+        let rec = Arc::new(Recording::default());
+        let mut reg = registry(vec![rec.clone()]);
+        reg.router.default_chain = vec![RouteTarget {
+            provider: "rec".into(),
+            model: "m".into(),
+        }];
+        reg.decision = DecisionRouter {
+            enabled: true,
+            routes: vec![DecisionRoute {
+                name: "coding".into(),
+                chain: vec![RouteTarget {
+                    provider: "rec".into(),
+                    model: "m".into(),
+                }],
+                effort: Some("high".into()),
+                ..Default::default()
+            }],
+            efforts: vec!["high".into()],
+            ..Default::default()
+        };
+        let mut host = Host::default();
+        let out = run_turn(&AgentConfig::default(), &reg, input("oi"), &mut host);
+        assert!(out.ok(), "{out:?}");
+        assert_eq!(
+            rec.efforts.lock().unwrap().as_slice(),
+            [Some("high".into())]
+        );
     }
 
     #[test]

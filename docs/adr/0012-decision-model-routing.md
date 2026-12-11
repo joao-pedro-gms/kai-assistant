@@ -5,9 +5,11 @@ Status: accepted (implementado na v0.1)
 O roteamento determinístico por regras cobre custo/privacidade/capacidades, mas não a
 escolha semântica "que tipo de trabalho é este turno". Adicionamos um roteador opcional
 que pergunta a um modelo `decisions` (OpenRouter Alpha Decisions, ex.: Jev) qual rota
-nomeada melhor descreve a tarefa, usando as descrições das rotas como critérios de uma
-pergunta `choice` e o estado do turno (texto truncado + flags de modalidade) como
-contexto. Rotas declaram guardas estáticas (modalidade, `local_only`, `task_type`,
+nomeada melhor descreve a tarefa, e opcionalmente qual esforço de raciocínio usar, usando
+as descrições das rotas como critérios de uma pergunta `choice` e o estado do turno
+(texto truncado + flags de modalidade) como contexto. O esforço escolhido é aplicado como
+`reasoning.effort` no chat (OpenRouter) e cada rota pode fixar um `effort` de fallback.
+Rotas declaram guardas estáticas (modalidade, `local_only`, `task_type`,
 `needs_tools`); guardas filtram candidatos antes de gastar uma chamada, e uma única rota
 elegível dispensa o modelo. Confiança mínima, cache por prompt+flags (decisões custam
 dinheiro) e fallback obrigatório para as regras em qualquer falha tornam o modelo um

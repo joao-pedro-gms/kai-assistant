@@ -791,22 +791,7 @@ impl App {
                 "rules": self.registry().router.rules.iter().map(|r| serde_json::json!({
                     "task_type": r.task_type, "needs_tools": r.needs_tools, "chain": r.chain
                 })).collect::<Vec<_>>(),
-                "decision": {
-                    "enabled": self.registry().decision.enabled,
-                    "provider": self.registry().decision.provider,
-                    "model": self.registry().decision.model,
-                    "min_confidence": self.registry().decision.min_confidence,
-                    "cache_secs": self.registry().decision.cache_secs,
-                    "routes": self.registry().decision.routes.iter().map(|r| serde_json::json!({
-                        "name": r.name, "description": r.description, "chain": r.chain,
-                        "guards": {
-                            "task_type": r.task_type, "only_local": r.only_local,
-                            "needs_tools": r.needs_tools, "needs_vision": r.needs_vision,
-                            "needs_audio_input": r.needs_audio_input,
-                            "needs_image_output": r.needs_image_output
-                        }
-                    })).collect::<Vec<_>>(),
-                }
+                "decision": self.registry().decision,
             },
         })
     }

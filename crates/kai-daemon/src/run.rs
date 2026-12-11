@@ -983,12 +983,13 @@ impl TurnHost for RunHost {
                 source,
                 confidence,
                 chain,
+                effort,
             } => {
                 self.event(
                     "routing.decided",
                     json!({
                         "run_id": self.run_id, "route": route, "source": source,
-                        "confidence": confidence, "chain": chain
+                        "confidence": confidence, "chain": chain, "effort": effort
                     }),
                 );
             }

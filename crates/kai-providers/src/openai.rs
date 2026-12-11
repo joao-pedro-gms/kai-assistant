@@ -952,6 +952,21 @@ mod tests {
     }
 
     #[test]
+    fn sends_reasoning_effort_in_the_chat_body() {
+        let sse = sse(vec![json!({"choices":[{"delta":{"content":"ok"}}]})]);
+        let (url, handle) = serve_once(200, "text/event-stream", &sse);
+        let p = OpenAiCompat::new("t", url, "k", "fallback");
+        let mut request = req();
+        request.reasoning_effort = Some("high".into());
+        let _ = p.chat(&request, &mut |_| {}).unwrap();
+        let sent = handle.join().unwrap();
+        assert!(
+            sent.contains("\"reasoning\":{\"effort\":\"high\"}"),
+            "{sent}"
+        );
+    }
+
+    #[test]
     fn streams_text_and_usage() {
         let sse = sse(vec![
             json!({"choices":[{"delta":{"content":"Olá "}}]}),

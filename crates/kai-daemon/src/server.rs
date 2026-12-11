@@ -601,6 +601,7 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
                 "route": outcome.route,
                 "source": outcome.source,
                 "confidence": outcome.confidence,
+                "effort": outcome.effort,
                 "chain": to_value(&outcome.chain),
                 "classifier": classifier,
                 "reason": routed_reason(&outcome),

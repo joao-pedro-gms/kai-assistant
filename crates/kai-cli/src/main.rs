@@ -531,6 +531,9 @@ fn main() -> Result<()> {
                     v["source"].as_str().unwrap_or(""),
                     v["confidence"].as_f64().unwrap_or(0.0)
                 );
+                if let Some(effort) = v["effort"].as_str().filter(|e| !e.is_empty()) {
+                    println!("esforço: {effort}");
+                }
                 let chain = v["chain"].as_array().cloned().unwrap_or_default();
                 if chain.is_empty() {
                     println!("cadeia: (vazia — o turno falharia fechado)");

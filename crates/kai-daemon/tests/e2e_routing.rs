@@ -136,6 +136,9 @@ fn decision_router(min_confidence: f64) -> DecisionRouter {
         provider: "mock".into(),
         model: "mock-decision".into(),
         instructions: String::new(),
+        efforts: vec!["low".into(), "high".into()],
+        default_effort: Some("low".into()),
+        effort_instructions: String::new(),
         min_confidence,
         cache_secs: 300,
         routes: vec![
@@ -155,6 +158,13 @@ fn explain_reports_decision_and_chain() {
     assert_eq!(coding["source"], "decision");
     assert_eq!(coding["chain"][0]["model"], "mock");
     assert!(coding["detail"]["probabilities"].is_object(), "{coding}");
+    assert!(
+        coding["effort"].is_string(),
+        "o modelo de decisão deve escolher/herdar um esforço: {coding}"
+    );
+    let cfg = h.call(methods::CONFIG_GET, json!({}));
+    assert_eq!(cfg["routing"]["decision"]["efforts"][0], "low", "{cfg}");
+    assert_eq!(cfg["routing"]["decision"]["default_effort"], "low");
 
     let image = h.explain("gere uma imagem de um gato astronauta");
     assert_eq!(image["route"], "image", "{image}");
@@ -227,6 +237,7 @@ fn a_run_emits_routing_decided_and_uses_the_route_model() {
         .expect("routing.decided");
     assert_eq!(routed.payload["route"], "chat", "{routed:?}");
     assert_eq!(routed.payload["source"], "decision");
+    assert!(routed.payload["effort"].is_string(), "{routed:?}");
     assert!(routed.payload["chain"]
         .as_str()
         .unwrap()

@@ -154,11 +154,19 @@ routing:
       Escolha a rota que melhor descreve o que o usuário quer agora.
       Prefira `coding` para código/testes/builds, `visual` para imagens,
       `deep` para raciocínio longo e `chat` para o resto.
+    # O modelo também escolhe o esforço de raciocínio (OpenRouter
+    # reasoning.effort). Lista vazia desliga a pergunta de esforço.
+    efforts: [low, medium, high]
+    default_effort: medium
+    effort_instructions: >-
+      Use low para conversa curta, medium para tarefas normais e high para
+      arquitetura, debugging difícil e raciocínio longo.
     fallback_route: chat
     routes:
       - name: coding
         description: editar código, compilar, rodar testes, depurar, revisar diff
         needs_tools: true
+        effort: high
         chain:
           - provider: local
             model: qwen2.5-coder
@@ -172,6 +180,7 @@ routing:
             model: google/gemini-2.5-flash
       - name: deep
         description: raciocínio longo, arquitetura, comparações e decisões difíceis
+        effort: high
         chain:
           - provider: openrouter
             model: anthropic/claude-sonnet-4
@@ -179,6 +188,7 @@ routing:
             model: gpt-4o-mini
       - name: chat
         description: conversa simples, perguntas gerais, resumos curtos
+        effort: low
         chain:
           - provider: openai
             model: gpt-4o-mini

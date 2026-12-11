@@ -181,16 +181,22 @@ routing:
     min_confidence: 0.55
     cache_secs: 300
     fallback_route: chat
+    efforts: [low, medium, high]
+    default_effort: medium
+    effort_instructions: Use low para conversa curta, medium para o normal e high para arquitetura e debugging.
     routes:
       - name: coding
         description: editar código, compilar, rodar testes, depurar
         needs_tools: true
+        effort: high
         chain: [{provider: local, model: qwen2.5-coder}]
       - name: deep
         description: arquitetura, comparações e decisões difíceis
+        effort: high
         chain: [{provider: openrouter, model: anthropic/claude-sonnet-4}]
       - name: chat
         description: conversa simples e perguntas gerais
+        effort: low
         chain: [{provider: openai, model: gpt-4o-mini}]
 ```
 
@@ -199,7 +205,10 @@ Como funciona:
 1. **Guardas estáticas** filtram rotas antes de qualquer chamada (modalidade, `local_only`,
    `task_type`, `needs_tools`). Se sobrar uma só, o modelo nem é consultado (`source: guards`).
 2. O modelo de decisão responde uma pergunta `choice` com as descrições das rotas e o
-   estado do turno (texto + flags de modalidade); a escolha vem com confiança.
+   estado do turno (texto + flags de modalidade) e, quando `efforts` está configurado, uma
+   segunda pergunta `choice` para o esforço de raciocínio. O esforço escolhido vira
+   `reasoning.effort` no chat (OpenRouter); cada rota também pode fixar um `effort` como
+   fallback.
 3. Confiança abaixo de `min_confidence`, escolha inválida, provedor ausente ou erro →
    volta para `default`/`rules` (nunca quebra a run; `source: rules` + motivo no detalhe).
 4. A decisão é **cacheada** por prompt+flags durante `cache_secs` (chamadas de decisão

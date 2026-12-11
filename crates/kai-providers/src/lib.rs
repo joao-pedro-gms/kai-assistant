@@ -556,6 +556,17 @@ pub trait Provider: Send + Sync {
     }
 }
 
+/// Níveis de esforço de raciocínio aceitos pelo OpenRouter. O modelo de
+/// decisão escolhe um deles; o valor vira `reasoning.effort` no chat.
+pub const REASONING_EFFORTS: &[&str] =
+    &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// Normaliza um nível de esforço; devolve `None` para valor desconhecido.
+pub fn normalize_reasoning_effort(value: &str) -> Option<String> {
+    let value = value.trim().to_ascii_lowercase();
+    REASONING_EFFORTS.contains(&value.as_str()).then_some(value)
+}
+
 /// One named routing destination the decision model can choose.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct DecisionRoute {
@@ -578,6 +589,10 @@ pub struct DecisionRoute {
     pub needs_audio_input: Option<bool>,
     #[serde(default)]
     pub needs_image_output: Option<bool>,
+    /// Reasoning effort applied when this route is chosen, unless the
+    /// decision model picked a specific effort.
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
 /// A decision-model router: ask a Decisions-capable model to pick one of the
@@ -593,6 +608,14 @@ pub struct DecisionRouter {
     pub model: String,
     #[serde(default)]
     pub instructions: String,
+    /// Níveis de esforço oferecidos ao modelo de decisão. Vazio desliga a
+    /// pergunta de esforço (compatível com configs antigas).
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    #[serde(default)]
+    pub default_effort: Option<String>,
+    #[serde(default)]
+    pub effort_instructions: String,
     /// Minimum confidence (0..1) to accept the model's choice.
     #[serde(default = "default_min_confidence")]
     pub min_confidence: f64,
@@ -621,6 +644,9 @@ impl Default for DecisionRouter {
             provider: String::new(),
             model: String::new(),
             instructions: String::new(),
+            efforts: Vec::new(),
+            default_effort: None,
+            effort_instructions: String::new(),
             min_confidence: 0.0,
             cache_secs: 300,
             routes: Vec::new(),
@@ -639,6 +665,10 @@ pub struct RouteOutcome {
     /// `decision` | `guards` | `rules` | `fallback` | `cache`
     pub source: String,
     pub confidence: f64,
+    /// Effort chosen by the decision model (or route/default when it did not
+    /// answer the effort question). Sent as `reasoning.effort` to the chat.
+    #[serde(default)]
+    pub effort: Option<String>,
     #[serde(default)]
     pub detail: Value,
 }
@@ -839,6 +869,7 @@ impl Registry {
                 route: r.name.clone(),
                 source: "guards".into(),
                 confidence: 1.0,
+                effort: self.effort_for(Some(r)),
                 detail: serde_json::json!({"reason": reason, "eligible": [r.name]}),
             });
         }
@@ -848,6 +879,7 @@ impl Registry {
                 route: "rules".into(),
                 source: "rules".into(),
                 confidence: 0.0,
+                effort: self.decision_effort(),
                 detail: serde_json::json!({"reason": "nenhuma rota elegível para o turno"}),
             });
         }
@@ -930,13 +962,33 @@ impl Registry {
         } else {
             &d.instructions
         };
-        let questions = serde_json::json!({
-            "route": {
-                "type": "choice",
-                "instructions": instructions,
-                "criteria": Value::Object(criteria),
+        let questions = {
+            let mut q = serde_json::json!({
+                "route": {
+                    "type": "choice",
+                    "instructions": instructions,
+                    "criteria": Value::Object(criteria),
+                }
+            });
+            if !d.efforts.is_empty() {
+                let criteria: serde_json::Map<String, Value> = d
+                    .efforts
+                    .iter()
+                    .map(|effort| (effort.clone(), Value::String(effort_hint(effort).into())))
+                    .collect();
+                let effort_instructions = if d.effort_instructions.is_empty() {
+                    "Escolha o esforço de raciocínio adequado para a tarefa. Use apenas os níveis oferecidos."
+                } else {
+                    &d.effort_instructions
+                };
+                q["effort"] = serde_json::json!({
+                    "type": "choice",
+                    "instructions": effort_instructions,
+                    "criteria": Value::Object(criteria),
+                });
             }
-        });
+            q
+        };
         let state = serde_json::json!({
             "task": truncate_chars(prompt, 4000),
             "needs_tools": meta.needs_tools,
@@ -976,11 +1028,21 @@ impl Registry {
             .pointer("/answers/route/probabilities")
             .cloned()
             .unwrap_or(Value::Null);
+        let effort = answer
+            .pointer("/answers/effort/choice")
+            .and_then(|c| c.as_str())
+            .and_then(normalize_reasoning_effort)
+            .filter(|picked| {
+                d.efforts.iter().any(|allowed| {
+                    normalize_reasoning_effort(allowed).as_deref() == Some(picked.as_str())
+                })
+            });
         let detail = serde_json::json!({
             "provider": provider_name,
             "model": d.model,
             "eligible": eligible.iter().map(|r| r.name.clone()).collect::<Vec<_>>(),
             "probabilities": probabilities,
+            "effort": effort,
         });
 
         let chosen = eligible.iter().find(|r| r.name == choice).copied();
@@ -1000,6 +1062,7 @@ impl Registry {
                     route: fb.name.clone(),
                     source: "fallback".into(),
                     confidence,
+                    effort: effort.clone().or_else(|| self.effort_for(Some(fb))),
                     detail,
                 };
             }
@@ -1011,6 +1074,7 @@ impl Registry {
                 route: "rules".into(),
                 source: "rules".into(),
                 confidence,
+                effort: effort.clone().or_else(|| self.effort_for(Some(chosen))),
                 detail: serde_json::json!({
                     "reason": format!("confiança {confidence:.2} abaixo do mínimo {:.2}", d.min_confidence),
                     "decision": detail,
@@ -1028,6 +1092,7 @@ impl Registry {
                 route: chosen.name.clone(),
                 source: "decision".into(),
                 confidence,
+                effort: effort.clone().or_else(|| self.effort_for(Some(chosen))),
                 detail: serde_json::json!({
                     "reason": format!("rota '{}' sem destino compatível com o turno", chosen.name),
                     "decision": detail,
@@ -1039,6 +1104,7 @@ impl Registry {
             route: chosen.name.clone(),
             source: "decision".into(),
             confidence,
+            effort: effort.or_else(|| self.effort_for(Some(chosen))),
             detail,
         };
         if d.cache_secs > 0 {
@@ -1050,12 +1116,30 @@ impl Registry {
         outcome
     }
 
+    fn decision_effort(&self) -> Option<String> {
+        if !self.decision.enabled || self.decision.efforts.is_empty() {
+            return None;
+        }
+        self.decision
+            .default_effort
+            .as_deref()
+            .and_then(normalize_reasoning_effort)
+    }
+
+    fn effort_for(&self, route: Option<&DecisionRoute>) -> Option<String> {
+        route
+            .and_then(|r| r.effort.as_deref())
+            .and_then(normalize_reasoning_effort)
+            .or_else(|| self.decision_effort())
+    }
+
     fn rules_fallback(&self, meta: &RunMeta, reason: &str) -> RouteOutcome {
         RouteOutcome {
             chain: self.route_filtered(meta),
             route: "rules".into(),
             source: "rules".into(),
             confidence: 0.0,
+            effort: self.decision_effort(),
             detail: serde_json::json!({"reason": reason}),
         }
     }
@@ -1136,6 +1220,19 @@ pub fn map_ureq_error(e: ureq::Error) -> ProviderError {
             ProviderError::new(kind, format!("HTTP {code}: {body}"))
         }
         ureq::Error::Transport(t) => ProviderError::new(ErrorKind::Transport, t.to_string()),
+    }
+}
+
+fn effort_hint(effort: &str) -> &'static str {
+    match effort.trim().to_ascii_lowercase().as_str() {
+        "none" => "sem raciocínio estendido; resposta direta",
+        "minimal" => "raciocínio mínimo para tarefas triviais",
+        "low" => "raciocínio curto para tarefas simples",
+        "medium" => "equilíbrio entre profundidade e custo",
+        "high" => "raciocínio profundo para tarefas complexas",
+        "xhigh" => "raciocínio muito profundo, para problemas difíceis",
+        "max" => "máximo esforço disponível, para o caso mais difícil",
+        _ => "esforço de raciocínio",
     }
 }
 
@@ -1245,7 +1342,12 @@ mod decision_routing_tests {
             _questions: Value,
         ) -> Result<Value, ProviderError> {
             self.hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(serde_json::json!({"answers": {"route": {"choice": "coding", "confidence": 1.0}}}))
+            Ok(serde_json::json!({
+                "answers": {
+                    "route": {"choice": "coding", "confidence": 1.0},
+                    "effort": {"choice": "high", "confidence": 0.9}
+                }
+            }))
         }
         fn operations(&self) -> &'static [&'static str] {
             &["decisions"]
@@ -1496,6 +1598,93 @@ mod decision_routing_tests {
         });
         assert_eq!(with_image.len(), 1, "{with_image:?}");
         assert_eq!(with_image[0].provider, "vision");
+    }
+
+    #[test]
+    fn decision_model_picks_effort_and_route_effort_is_fallback() {
+        let (mut r, _hits) = spy_registry(vec![
+            route("coding", "código", "mock"),
+            route("chat", "conversa", "mock"),
+        ]);
+        r.decision.efforts = vec!["low".into(), "high".into()];
+        r.decision.default_effort = Some("low".into());
+        let out = r.route_turn(
+            &RunMeta {
+                needs_tools: true,
+                ..Default::default()
+            },
+            "compilar e testar",
+        );
+        assert_eq!(out.source, "decision");
+        assert_eq!(out.effort.as_deref(), Some("high"), "{out:?}");
+        assert_eq!(out.detail["effort"], "high");
+
+        // Resposta de esforço fora da lista: herda o effort estático da rota.
+        let mut routes = vec![
+            route("coding", "código", "mock"),
+            route("chat", "conversa", "mock"),
+        ];
+        routes[0].effort = Some("medium".into());
+        let (mut r, _) = spy_registry(routes);
+        r.decision.efforts = vec!["low".into()];
+        r.decision.default_effort = Some("low".into());
+        // O Spy devolve high; não está em efforts, então cai no effort da rota.
+        let out = r.route_turn(&RunMeta::default(), "oi");
+        assert_eq!(out.effort.as_deref(), Some("medium"), "{out:?}");
+    }
+
+    #[test]
+    fn guards_and_rules_carry_effort_defaults() {
+        let mut only = route("coding", "código", "mock");
+        only.effort = Some("high".into());
+        let mut d = router(vec![only], 0.0);
+        d.efforts = vec!["low".into(), "high".into()];
+        d.default_effort = Some("low".into());
+        let r = registry(d);
+        let out = r.route_turn(
+            &RunMeta {
+                needs_tools: true,
+                ..Default::default()
+            },
+            "oi",
+        );
+        assert_eq!(out.source, "guards");
+        assert_eq!(out.effort.as_deref(), Some("high"));
+
+        let mut d = router(
+            vec![
+                route("coding", "código", "mock"),
+                route("chat", "conversa", "mock"),
+            ],
+            0.0,
+        );
+        d.provider = "nao-existe".into();
+        d.default_effort = Some("medium".into());
+        d.efforts = vec!["medium".into()];
+        let out = registry(d).route_turn(&RunMeta::default(), "oi");
+        assert_eq!(out.source, "rules");
+        assert_eq!(out.effort.as_deref(), Some("medium"));
+    }
+
+    #[test]
+    fn empty_efforts_disables_default_effort_even_when_enabled() {
+        let mut d = router(vec![route("coding", "código", "mock")], 0.0);
+        d.default_effort = Some("high".into());
+        d.efforts.clear();
+        let out = registry(d).route_turn(&RunMeta::default(), "oi");
+        assert_eq!(out.effort, None, "{out:?}");
+    }
+
+    #[test]
+    fn disabled_decision_never_applies_default_effort() {
+        let d = DecisionRouter {
+            default_effort: Some("high".into()),
+            ..Default::default()
+        };
+        let r = registry(d);
+        let out = r.route_turn(&RunMeta::default(), "oi");
+        assert_eq!(out.source, "rules");
+        assert_eq!(out.effort, None);
     }
 
     #[test]

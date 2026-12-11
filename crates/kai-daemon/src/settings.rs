@@ -18,6 +18,7 @@ use crate::config::{
 use anyhow::{anyhow, bail, Context, Result};
 use kai_policy::{Policy, ProposedAction, Rule};
 use kai_providers::presets::{AuthHint, Protocol};
+use kai_providers::{normalize_reasoning_effort, DecisionRouter};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -234,6 +235,67 @@ fn validate_config(cfg: &Config) -> Result<()> {
     if let Some(active) = &cfg.active_project {
         if !project_names.contains(active.as_str()) {
             bail!("active_project aponta para projeto inexistente: {active}");
+        }
+    }
+    if let Some(decision) = &cfg.routing.decision {
+        validate_decision(decision)?;
+    }
+    Ok(())
+}
+
+/// Valida o roteador por modelo de decisão: esforços conhecidos, rotas
+/// nomeadas sem duplicata, fallback existente e confiança no intervalo.
+/// Provedor/modelo ausentes são permitidos (o runtime cai para as regras),
+/// mas um roteador habilitado precisa de um modelo para consultar.
+fn validate_decision(d: &DecisionRouter) -> Result<()> {
+    if !(0.0..=1.0).contains(&d.min_confidence) || !d.min_confidence.is_finite() {
+        bail!("routing.decision.min_confidence deve estar entre 0 e 1");
+    }
+    if d.cache_secs > 86_400 {
+        bail!("routing.decision.cache_secs deve ser no máximo 86400");
+    }
+    let mut efforts = std::collections::HashSet::new();
+    for effort in &d.efforts {
+        let normalized = normalize_reasoning_effort(effort)
+            .ok_or_else(|| anyhow!("routing.decision.efforts: esforço desconhecido '{effort}'"))?;
+        if !efforts.insert(normalized) {
+            bail!("routing.decision.efforts tem duplicata: '{effort}'");
+        }
+    }
+    if let Some(default) = &d.default_effort {
+        let default = normalize_reasoning_effort(default)
+            .ok_or_else(|| anyhow!("routing.decision.default_effort desconhecido: '{default}'"))?;
+        if d.efforts.is_empty() {
+            bail!("routing.decision.default_effort exige efforts não vazio");
+        }
+        if !d
+            .efforts
+            .iter()
+            .any(|e| normalize_reasoning_effort(e).as_deref() == Some(default.as_str()))
+        {
+            bail!("routing.decision.default_effort precisa estar em efforts");
+        }
+    }
+    if d.enabled && d.model.trim().is_empty() {
+        bail!("routing.decision.enabled exige model");
+    }
+    let mut names = std::collections::HashSet::new();
+    for route in &d.routes {
+        let name = route.name.trim();
+        if name.is_empty() {
+            bail!("routing.decision.routes: toda rota precisa de name");
+        }
+        if !names.insert(name.to_string()) {
+            bail!("routing.decision.routes tem nome duplicado: '{name}'");
+        }
+        if let Some(effort) = &route.effort {
+            normalize_reasoning_effort(effort)
+                .ok_or_else(|| anyhow!("rota '{name}': effort desconhecido '{effort}'"))?;
+        }
+    }
+    if let Some(fallback) = &d.fallback_route {
+        if !names.contains(fallback.trim()) {
+            bail!("routing.decision.fallback_route não existe nas rotas: '{fallback}'");
         }
     }
     Ok(())
@@ -1466,6 +1528,53 @@ mod tests {
         assert!(!resumo.contains("sk-secreto-123"), "{resumo}");
         assert!(resumo.contains("***"), "{resumo}");
         assert!(!resumo.contains('\n'), "{resumo}");
+    }
+
+    #[test]
+    fn decision_router_validation_catches_bad_effort_and_routes() {
+        use kai_providers::{DecisionRoute, DecisionRouter, RouteTarget};
+        let route = |name: &str, effort: Option<&str>| DecisionRoute {
+            name: name.into(),
+            description: name.into(),
+            chain: vec![RouteTarget {
+                provider: "mock".into(),
+                model: "mock".into(),
+            }],
+            effort: effort.map(str::to_string),
+            ..Default::default()
+        };
+        let mut d = DecisionRouter {
+            enabled: true,
+            provider: "openrouter".into(),
+            model: "typesafe/jev-1.13".into(),
+            efforts: vec!["low".into(), "high".into()],
+            default_effort: Some("low".into()),
+            fallback_route: Some("chat".into()),
+            routes: vec![route("coding", Some("high")), route("chat", None)],
+            ..Default::default()
+        };
+        assert!(validate_decision(&d).is_ok());
+        d.efforts.push("turbo".into());
+        assert!(validate_decision(&d).is_err());
+        d.efforts.pop();
+        d.routes.push(route("coding", None));
+        assert!(validate_decision(&d).is_err());
+        d.routes.pop();
+        d.default_effort = Some("max".into());
+        assert!(validate_decision(&d).is_err());
+        d.default_effort = Some("low".into());
+        d.fallback_route = Some("nao-existe".into());
+        assert!(validate_decision(&d).is_err());
+        d.fallback_route = None;
+        d.efforts.clear();
+        assert!(validate_decision(&d).is_err(), "default sem efforts");
+        d.efforts = vec!["low".into(), "high".into()];
+        d.enabled = true;
+        d.model.clear();
+        assert!(validate_decision(&d).is_err());
+        d.model = "m".into();
+        d.provider.clear();
+        assert!(validate_decision(&d).is_ok(), "provedor vazio = automático");
     }
 
     #[test]
