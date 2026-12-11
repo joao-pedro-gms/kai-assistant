@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
 # Builds the source tarball expected by PKGBUILD (top-level dir kai-assistant-<ver>).
 set -euo pipefail
+
+# shellcheck source=../scripts/version.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../scripts/version.sh"
+
 cd "$(dirname "$0")/.."
 
-ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+if ! ver=$(workspace_version Cargo.toml); then
+  echo "ERRO: não foi possível extrair a versão do workspace no Cargo.toml." >&2
+  exit 1
+fi
 name=kai-assistant
 out="packaging/${name}-${ver}.tar.gz"
 

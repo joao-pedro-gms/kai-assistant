@@ -3,6 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# shellcheck source=scripts/version.sh
+source scripts/version.sh
+
 RESULTS=()
 
 print_summary() {
@@ -100,6 +103,7 @@ run_step "cargo test --workspace --locked" cargo test --workspace --locked
 run_step "cargo build --release --locked --bins" cargo build --release --locked --bins
 run_step "bash -n (sintaxe dos scripts shell)" check_shell_syntax
 run_step "shellcheck -x -S warning (scripts shell)" check_shellcheck
+run_step "check_versions (sincronia das 4 fontes de versão)" check_versions
 run_step "bash .github/scripts/test-release-source.sh" bash .github/scripts/test-release-source.sh
 run_step "python3/yaml (.github/workflows/*.yml, examples/config.yaml)" validate_yaml
 
