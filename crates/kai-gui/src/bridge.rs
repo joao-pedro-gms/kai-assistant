@@ -26,6 +26,21 @@ pub fn classify_error(error: anyhow::Error) -> String {
     }
 }
 
+/// Serializa um evento para emissão ao webview. Em caso de falha, registra o
+/// erro e devolve `None` — o chamador não emite nada (nunca `Value::Null`,
+/// que o listener do frontend não tolera como envelope de evento).
+fn event_payload<T: serde::Serialize>(ev: &T) -> Option<Value> {
+    match serde_json::to_value(ev) {
+        Ok(payload) => Some(payload),
+        Err(e) => {
+            eprintln!(
+                "kai-gui: falha ao serializar evento para o webview ({e}); evento descartado"
+            );
+            None
+        }
+    }
+}
+
 /// Estado gerenciado pelo Tauri: socket do daemon, cliente compartilhado
 /// entre o comando `rpc` e a thread de eventos, e as preferências da GUI.
 pub struct Bridge {
@@ -78,8 +93,9 @@ impl Bridge {
                     loop {
                         match client.poll_event() {
                             Ok(Some(ev)) => {
-                                let payload = serde_json::to_value(&ev).unwrap_or(Value::Null);
-                                let _ = app.emit("kai://event", payload);
+                                if let Some(payload) = event_payload(&ev) {
+                                    let _ = app.emit("kai://event", payload);
+                                }
                             }
                             Ok(None) => std::thread::sleep(Duration::from_millis(25)),
                             Err(_) => break,
@@ -170,6 +186,31 @@ mod tests {
     fn desconexao_antes_do_envio_eh_definitiva_sem_prefixo() {
         let erro = anyhow::Error::new(CallError::Disconnected);
         assert_eq!(classify_error(erro), "conexão com o daemon encerrada");
+    }
+
+    struct NaoSerializavel;
+
+    impl serde::Serialize for NaoSerializavel {
+        fn serialize<S>(&self, _serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            Err(serde::ser::Error::custom("falha forçada de serialização"))
+        }
+    }
+
+    #[test]
+    fn evento_serializavel_vira_payload() {
+        assert_eq!(
+            event_payload(&json!({"kind": "approval.requested"})),
+            Some(json!({"kind": "approval.requested"}))
+        );
+    }
+
+    #[test]
+    fn evento_nao_serializavel_vira_none_e_nao_null() {
+        // `None` sinaliza ao chamador para não emitir nada ao webview.
+        assert_eq!(event_payload(&NaoSerializavel), None);
     }
 
     #[test]
