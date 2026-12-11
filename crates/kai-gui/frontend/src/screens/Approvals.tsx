@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, RefreshCw, ShieldCheck, Terminal, TriangleAlert, X } from 'lucide-react';
-import { Badge, Button, EmptyState } from '../components/ui';
+import { Badge, Button, EmptyState, useLoadOnConnect } from '../components/ui';
 import * as bridge from '../lib/bridge';
 import { dayTime, short } from '../lib/fmt';
 import type { ApprovalInfo } from '../lib/protocol';
@@ -93,10 +93,8 @@ export function Approvals() {
       });
   }, [play]);
 
-  // Ao entrar na tela e a cada evento relevante, relê a lista.
-  useEffect(() => {
-    refresh();
-  }, [refresh]);
+  // Ao entrar na tela, ao reconectar e a cada evento relevante, relê a lista.
+  useLoadOnConnect(refresh);
 
   useEffect(() => {
     let cancelled = false;

@@ -3,7 +3,7 @@
 // edição da seção `token_opt` (`config.section_set`; vale só depois de
 // reiniciar o daemon). A lógica pura vive em `tokensLogic.ts`.
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useRef, useState, type FormEvent } from 'react';
 import { Check, Coins, Download, Info, RefreshCw, Search, TriangleAlert } from 'lucide-react';
 import {
   Badge,
@@ -17,6 +17,7 @@ import {
   TableHead,
   TableHeaderCell,
   TableRow,
+  useLoadOnConnect,
 } from '../components/ui';
 import * as bridge from '../lib/bridge';
 import { dayTime } from '../lib/fmt';
@@ -164,9 +165,7 @@ export function Tokens() {
     await Promise.all([refreshStats(), refreshOpt(true)]);
   }, [refreshOpt, refreshStats]);
 
-  useEffect(() => {
-    void refreshAll();
-  }, [refreshAll]);
+  useLoadOnConnect(refreshAll);
 
   const updateOpt = useCallback((patch: Partial<TokenOptForm>) => {
     optDirtyRef.current = true;

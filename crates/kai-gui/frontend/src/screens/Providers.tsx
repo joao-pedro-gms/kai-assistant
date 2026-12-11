@@ -7,7 +7,7 @@
 // a caminho de `secret.set` — o estado é limpo antes da chamada e o valor
 // nunca é logado nem volta do daemon. A tela só sabe "guardada/ausente".
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useRef, useState, type FormEvent } from 'react';
 import {
   Check,
   Info,
@@ -21,7 +21,17 @@ import {
   TriangleAlert,
 } from 'lucide-react';
 import { ModelSelect } from '../components/ModelSelect';
-import { Badge, Button, Card, EmptyState, Field, Input, Panel, Select } from '../components/ui';
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  Field,
+  Input,
+  Panel,
+  Select,
+  useLoadOnConnect,
+} from '../components/ui';
 import * as bridge from '../lib/bridge';
 import { useApp } from '../lib/store';
 import {
@@ -187,9 +197,7 @@ export function Providers() {
     setLoading(false);
   }, [play, refreshSecrets]);
 
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
+  useLoadOnConnect(refresh);
 
   const setBusy = useCallback((name: string, busy: string) => {
     setBusyByName((current) => {

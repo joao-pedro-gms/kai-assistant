@@ -6,7 +6,17 @@
 
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Ban, Clock, MessageSquare, RefreshCw } from 'lucide-react';
-import { Badge, Button, EmptyState, Field, Input, Panel, Select, Textarea } from '../components/ui';
+import {
+  Badge,
+  Button,
+  EmptyState,
+  Field,
+  Input,
+  Panel,
+  Select,
+  Textarea,
+  useLoadOnConnect,
+} from '../components/ui';
 import { rpc } from '../lib/bridge';
 import { short } from '../lib/fmt';
 import {
@@ -96,9 +106,7 @@ export function Jobs() {
     setLoading(false);
   }, [loadJobs, loadSessions]);
 
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
+  useLoadOnConnect(refresh);
 
   // Mantém a sessão escolhida só enquanto ela existir na lista.
   useEffect(() => {
