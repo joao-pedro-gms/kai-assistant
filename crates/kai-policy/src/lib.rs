@@ -604,8 +604,9 @@ impl Policy {
             }
         }
 
-        // 3. Remembered decisions (prefix semantics: "cargo test" covers
-        // "cargo test --all", a directory covers everything under it).
+        // 3. Remembered decisions (bounded prefix semantics: "cargo test"
+        // covers "cargo test --all" but not "cargo test-malicioso", and a
+        // directory covers only paths under it by component).
         if let Some(decision) = remember_match(ctx, action) {
             return if decision == "allow" {
                 Decision::allow("decisão lembrada")
@@ -722,6 +723,20 @@ fn truncate(s: &str, n: usize) -> String {
     }
 }
 
+/// Prefix match on a word boundary: the pattern matches the whole target or
+/// a prefix immediately followed by space, tab or `/`. So `cargo test` covers
+/// `cargo test --lib` but not `cargo test-malicioso`, and a domain pattern
+/// does not cover a longer hostname sharing its string prefix.
+fn string_prefix_with_boundary(target: &str, pattern: &str) -> bool {
+    if target == pattern {
+        return true;
+    }
+    target
+        .strip_prefix(pattern)
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(|c| matches!(c, ' ' | '\t' | '/'))
+}
+
 fn remember_match<'a>(ctx: &'a PolicyContext, action: &ProposedAction) -> Option<&'a str> {
     let kind = action.class.remember_kind();
     ctx.remembered
@@ -729,12 +744,13 @@ fn remember_match<'a>(ctx: &'a PolicyContext, action: &ProposedAction) -> Option
         .find(|(k, pattern, _)| {
             k == kind
                 && (if k == "write" || k == "read" || k == "media" {
-                    action.target.starts_with(pattern.as_str())
-                        || Path::new(&action.target).starts_with(pattern)
+                    // Component-wise comparison already carries the boundary:
+                    // `src` covers `src/x` but not `src_evil/x`.
+                    Path::new(&action.target).starts_with(pattern)
                 } else if k == "tool" {
                     action.tool == *pattern
                 } else {
-                    action.target.starts_with(pattern.as_str())
+                    string_prefix_with_boundary(&action.target, pattern)
                 })
         })
         .map(|(_, _, decision)| decision.as_str())
@@ -893,6 +909,73 @@ mod tests {
         let d =
             ProposedAction::from_tool("shell.exec", &json!({"command":"touch /tmp/x"})).unwrap();
         assert_eq!(Policy::classify(&d, &c).verdict, Verdict::Ask);
+    }
+
+    #[test]
+    fn remembered_path_pattern_respects_component_boundary() {
+        // Approving `src/main.rs` remembers its parent directory `src`.
+        let c = ctx().with_remembered(vec![("write".into(), "src".into(), "allow".into())]);
+        let inside = ProposedAction::from_tool("fs.write", &json!({"path":"src/x.rs"})).unwrap();
+        assert_eq!(Policy::classify(&inside, &c).verdict, Verdict::Allow);
+        // `src_evil` shares the string prefix `src` but no path component.
+        let evil = ProposedAction::from_tool("fs.write", &json!({"path":"src_evil/x.rs"})).unwrap();
+        assert_eq!(Policy::classify(&evil, &c).verdict, Verdict::Ask);
+    }
+
+    #[test]
+    fn remembered_shell_pattern_respects_word_boundary() {
+        let c = ctx().with_remembered(vec![("shell".into(), "cargo test".into(), "allow".into())]);
+        for (command, verdict) in [
+            ("cargo test", Verdict::Allow),
+            ("cargo test --lib", Verdict::Allow),
+            ("cargo test\t--lib", Verdict::Allow),
+            ("cargo test-malicioso", Verdict::Ask),
+        ] {
+            let a = ProposedAction::from_tool("shell.exec", &json!({"command": command})).unwrap();
+            assert_eq!(
+                Policy::classify(&a, &c).verdict,
+                verdict,
+                "{command}: {}",
+                Policy::classify(&a, &c).reason
+            );
+        }
+        // `/` also counts as a boundary; other continuations do not.
+        assert!(string_prefix_with_boundary("cargo/test", "cargo"));
+        assert!(!string_prefix_with_boundary("cargo-test", "cargo"));
+    }
+
+    #[test]
+    fn remembered_string_pattern_applies_boundary_to_other_kinds() {
+        let c = ctx().with_remembered(vec![(
+            "http".into(),
+            "openrouter.ai".into(),
+            "allow".into(),
+        )]);
+        let exact =
+            ProposedAction::from_tool("http.get", &json!({"url":"https://openrouter.ai/v1"}))
+                .unwrap();
+        assert_eq!(Policy::classify(&exact, &c).verdict, Verdict::Allow);
+        let lookalike = ProposedAction::from_tool(
+            "http.get",
+            &json!({"url":"https://openrouter.ai.evil.example/v1"}),
+        )
+        .unwrap();
+        assert_eq!(Policy::classify(&lookalike, &c).verdict, Verdict::Ask);
+    }
+
+    #[test]
+    fn remembered_tool_pattern_is_exact() {
+        let c = ctx().with_remembered(vec![("tool".into(), "mcp:foo:bar".into(), "allow".into())]);
+        let exact = ProposedAction::from_tool("mcp:foo:bar", &json!({})).unwrap();
+        assert_eq!(Policy::classify(&exact, &c).verdict, Verdict::Allow);
+        for tool in ["mcp:foo:barista", "mcp:foo:bar:baz"] {
+            let longer = ProposedAction::from_tool(tool, &json!({})).unwrap();
+            assert_eq!(
+                Policy::classify(&longer, &c).verdict,
+                Verdict::Ask,
+                "{tool}"
+            );
+        }
     }
 
     #[test]
