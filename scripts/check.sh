@@ -93,6 +93,29 @@ for path in sys.argv[1:]:
 PY
 }
 
+check_frontend() {
+  # Etapa de frontend (issue #18): roda antes do `cargo build --release` para
+  # o binário embutir o dist fresco. Não duplicar no ci.yml: o workflow já
+  # chama este script (fonte única do gate).
+  #
+  # npm ci: sempre no CI (CI=true; checkout limpo, instalação determinística
+  # a partir do lockfile). Local, pula quando node_modules já existe para não
+  # reinstalar à toa a cada gate; apague node_modules para forçar o ci.
+  if [[ -n "${CI:-}" || ! -d crates/kai-gui/frontend/node_modules ]]; then
+    npm ci --prefix crates/kai-gui/frontend --no-audit --no-fund || return 1
+  else
+    echo "node_modules ja existe (local); pulando npm ci."
+  fi
+  npm test --prefix crates/kai-gui/frontend || return 1
+  # Frescor pré-build: um dist sujo/tamperado na árvore falha já aqui (o build
+  # sobrescreveria a alteração e o diff pós-build não a veria).
+  git diff --exit-code -- crates/kai-gui/frontend/dist || { echo "dist desatualizado: rode npm run build e commite crates/kai-gui/frontend/dist" >&2; return 1; }
+  npm run build --prefix crates/kai-gui/frontend || return 1
+  # Frescor pós-build: em checkout limpo (CI) é este diff que detecta o dist
+  # commitado desatualizado em relação ao código-fonte do frontend.
+  git diff --exit-code -- crates/kai-gui/frontend/dist || { echo "dist desatualizado: rode npm run build e commite crates/kai-gui/frontend/dist" >&2; return 1; }
+}
+
 if [[ -n "${CARGO_BUILD_JOBS:-}" ]]; then
   printf 'CARGO_BUILD_JOBS=%s\n' "$CARGO_BUILD_JOBS"
 fi
@@ -100,6 +123,7 @@ fi
 run_step "cargo fmt --all -- --check" cargo fmt --all -- --check
 run_step "cargo clippy --workspace --all-targets --locked -- -D warnings" cargo clippy --workspace --all-targets --locked -- -D warnings
 run_step "cargo test --workspace --locked" cargo test --workspace --locked
+run_step "frontend (npm ci/test/build + dist fresco)" check_frontend
 run_step "cargo build --release --locked --bins" cargo build --release --locked --bins
 run_step "bash -n (sintaxe dos scripts shell)" check_shell_syntax
 run_step "shellcheck -x -S warning (scripts shell)" check_shellcheck
