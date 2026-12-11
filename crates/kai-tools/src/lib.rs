@@ -311,7 +311,8 @@ fn search(query: &str, raw_path: &str, cwd: &Path) -> Result<String> {
         confine(raw_path, cwd)?
     };
     let mut hits = Vec::new();
-    walk(&root, query, &mut hits, 0)?;
+    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.clone());
+    walk(&root, &canonical_root, query, &mut hits, 0)?;
     if hits.is_empty() {
         Ok("nenhum resultado".into())
     } else {
@@ -319,7 +320,7 @@ fn search(query: &str, raw_path: &str, cwd: &Path) -> Result<String> {
     }
 }
 
-fn walk(dir: &Path, query: &str, hits: &mut Vec<String>, depth: usize) -> Result<()> {
+fn walk(dir: &Path, root: &Path, query: &str, hits: &mut Vec<String>, depth: usize) -> Result<()> {
     if depth > 12 || hits.len() >= 400 {
         return Ok(());
     }
@@ -334,10 +335,26 @@ fn walk(dir: &Path, query: &str, hits: &mut Vec<String>, depth: usize) -> Result
         {
             continue;
         }
-        if path.is_dir() {
-            walk(&path, query, hits, depth + 1)?;
-        } else if path.is_file() {
-            let Ok(meta) = path.metadata() else { continue };
+        // `file_type()` é lstat (não segue symlink): link — para dentro ou
+        // para fora — nunca é atravessado nem lido (issue #4), como em
+        // `kai-daemon/src/files.rs`.
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
+            // Defesa em profundidade: bind mount/race não pode sair da raiz.
+            let Ok(canonical) = path.canonicalize() else {
+                continue;
+            };
+            if !canonical.starts_with(root) {
+                continue;
+            }
+            walk(&path, root, query, hits, depth + 1)?;
+        } else if file_type.is_file() {
+            let Ok(meta) = entry.metadata() else { continue };
             if meta.len() > 2 * 1024 * 1024 {
                 continue;
             }
@@ -813,6 +830,41 @@ mod tests {
         assert!(out.content.contains("agulha"));
         let out = execute("fs.search", &json!({"query":"agulha"}), &dir, &c);
         assert!(out.content.contains("b.txt:1"));
+    }
+
+    /// Regressão (issue #4): symlink aninhado para fora do workspace não é
+    /// seguido — arquivo lá fora com a query não vaza; o real dentro aparece.
+    #[test]
+    fn search_nao_segue_symlink_para_diretorio_fora_do_workspace() {
+        let base = tmpdir();
+        let dir = base.join("ws");
+        let outside = base.join("fora");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(dir.join("reais.txt"), "agulha-fora-teste dentro").unwrap();
+        std::fs::write(outside.join("id_rsa"), "agulha-fora-teste segredo-fora").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
+        let c = AtomicBool::new(false);
+        let out = execute("fs.search", &json!({"query":"agulha-fora-teste"}), &dir, &c);
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("reais.txt:1"), "{}", out.content);
+        assert!(!out.content.contains("link"), "{}", out.content);
+        assert!(!out.content.contains("segredo-fora"), "{}", out.content);
+        assert!(!out.content.contains("id_rsa"), "{}", out.content);
+    }
+
+    /// Symlink para arquivo dentro do workspace também é pulado
+    /// (consistente com `kai-daemon/src/files.rs`): só o real aparece.
+    #[test]
+    fn search_pula_symlink_para_arquivo_dentro_do_workspace() {
+        let dir = tmpdir();
+        std::fs::write(dir.join("real.txt"), "agulha-link-teste conteudo-real").unwrap();
+        std::os::unix::fs::symlink(dir.join("real.txt"), dir.join("link.txt")).unwrap();
+        let c = AtomicBool::new(false);
+        let out = execute("fs.search", &json!({"query":"agulha-link-teste"}), &dir, &c);
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("real.txt:1"), "{}", out.content);
+        assert!(!out.content.contains("link.txt"), "{}", out.content);
     }
 
     #[test]
