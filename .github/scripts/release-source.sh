@@ -50,6 +50,8 @@ if [[ "$mode" == validate ]]; then
   elif ! "$allow_create"; then
     fail "A tag do disparo não existe no checkout."
   fi
+  # Fora do Actions, evite o erro críptico de variável não definida do set -u.
+  [[ -n "${GITHUB_OUTPUT:-}" ]] || fail "GITHUB_OUTPUT não definido; rode dentro do GitHub Actions ou exporte o arquivo."
   printf 'tag=%s\nsha=%s\n' "$tag" "$sha" >> "$GITHUB_OUTPUT"
   exit 0
 fi
