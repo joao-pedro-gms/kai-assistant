@@ -679,6 +679,50 @@ fn create_capture_file(tag: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
     Err(last_err.unwrap_or_else(|| std::io::Error::other("sem nome livre")))
 }
 
+/// Mata o grupo inteiro do comando (filhos e netos em background
+/// incluídos): SIGTERM ao grupo, ~200 ms de graça e SIGKILL ao grupo,
+/// com `child.kill()` de reserva caso o grupo já tenha sumido.
+fn kill_process_group(child: &mut std::process::Child) {
+    let pgid = child.id() as libc::pid_t;
+    unsafe {
+        libc::kill(-pgid, libc::SIGTERM);
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    unsafe {
+        libc::kill(-pgid, libc::SIGKILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn capture_len(path: &Path) -> u64 {
+    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
+/// Lê no máximo MAX_OUTPUT + 1 bytes do arquivo de captura: nunca aloca
+/// o arquivo inteiro (o +1 preserva a detecção de truncamento do clip).
+/// Saída que não é UTF-8 válido (ou cortada no meio de um caractere)
+/// cai para leitura lossy limitada ao mesmo teto.
+fn read_capture_limited(path: &Path) -> String {
+    let Ok(file) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let mut text = String::new();
+    if file
+        .take((MAX_OUTPUT + 1) as u64)
+        .read_to_string(&mut text)
+        .is_ok()
+    {
+        return text;
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let mut buf = Vec::new();
+    let _ = file.take((MAX_OUTPUT + 1) as u64).read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
 fn run_shell(command: &str, cwd: &Path, timeout: Duration, cancel: &AtomicBool) -> ToolOutput {
     if command.trim().is_empty() {
         return ToolOutput::err("comando vazio");
@@ -709,6 +753,17 @@ fn run_shell(command: &str, cwd: &Path, timeout: Duration, cancel: &AtomicBool) 
             cmd.env(key, v);
         }
     }
+    // Sessão/grupo próprio: cancel/timeout/teto matam o grupo inteiro
+    // (issue #10), incluindo netos deixados em background pelo `sh`.
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -720,28 +775,34 @@ fn run_shell(command: &str, cwd: &Path, timeout: Duration, cancel: &AtomicBool) 
     let started = Instant::now();
     let mut killed_reason: Option<&str> = None;
     loop {
+        // Teto durante a execução, checado antes do try_wait: um comando
+        // rápido que já terminou acima do teto também é marcado (a
+        // saída dele nunca é lida por inteiro, ver read_capture_limited).
+        if capture_len(&out_path) + capture_len(&err_path) > (2 * MAX_OUTPUT) as u64 {
+            kill_process_group(&mut child);
+            killed_reason = Some("saída excedeu o teto");
+            break;
+        }
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) => {}
             Err(e) => return ToolOutput::err(format!("erro ao aguardar processo: {e}")),
         }
         if cancel.load(Ordering::SeqCst) {
-            let _ = child.kill();
-            let _ = child.wait();
+            kill_process_group(&mut child);
             killed_reason = Some("cancelado pelo usuário");
             break;
         }
         if started.elapsed() > timeout {
-            let _ = child.kill();
-            let _ = child.wait();
+            kill_process_group(&mut child);
             killed_reason = Some("timeout");
             break;
         }
         std::thread::sleep(Duration::from_millis(40));
     }
     let code = child.wait().ok().and_then(|s| s.code());
-    let mut stdout = std::fs::read_to_string(&out_path).unwrap_or_default();
-    let mut stderr = std::fs::read_to_string(&err_path).unwrap_or_default();
+    let mut stdout = read_capture_limited(&out_path);
+    let mut stderr = read_capture_limited(&err_path);
     let _ = std::fs::remove_file(&out_path);
     let _ = std::fs::remove_file(&err_path);
     let truncated = stdout.len() > MAX_OUTPUT || stderr.len() > MAX_OUTPUT;
@@ -994,6 +1055,140 @@ mod tests {
         );
         assert!(out.is_error);
         assert!(out.content.contains("timeout"));
+    }
+
+    /// Regressão (issue #10): saída acima do teto é interrompida rápido,
+    /// marcada com o motivo e nunca lida por inteiro (a saída devolvida
+    /// fica limitada ao clip de MAX_OUTPUT).
+    #[test]
+    fn shell_saida_acima_do_teto_mata_e_marca_motivo() {
+        let dir = tmpdir();
+        let c = AtomicBool::new(false);
+        let started = Instant::now();
+        let out = execute(
+            "shell.exec",
+            &json!({"command":"head -c 200000 /dev/zero | tr '\\0' x", "timeout_secs":5}),
+            &dir,
+            &c,
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "demorou {:?}",
+            started.elapsed()
+        );
+        assert!(out.is_error, "{}", out.content);
+        assert!(
+            out.content.contains("saída excedeu o teto"),
+            "{}",
+            out.content
+        );
+        assert!(out.content.contains("saída truncada"), "{}", out.content);
+        assert!(
+            out.content.len() <= MAX_OUTPUT + 1024,
+            "len={}",
+            out.content.len()
+        );
+    }
+
+    #[test]
+    fn shell_saida_pequena_continua_completa() {
+        let dir = tmpdir();
+        let c = AtomicBool::new(false);
+        let out = execute(
+            "shell.exec",
+            &json!({"command":"head -c 1000 /dev/zero | tr '\\0' x"}),
+            &dir,
+            &c,
+        );
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("exit Some(0)"), "{}", out.content);
+        assert!(!out.content.contains("truncada"), "{}", out.content);
+        assert!(!out.content.contains("excedeu o teto"), "{}", out.content);
+        assert!(out.content.matches('x').count() >= 1000, "{}", out.content);
+    }
+
+    fn pid_vivo(pid: i32) -> bool {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        let Some(end) = stat.rfind(')') else {
+            return false;
+        };
+        let state = stat[end + 1..].trim_start().chars().next().unwrap_or('?');
+        !matches!(state, 'Z' | 'X' | 'x')
+    }
+
+    fn assert_pid_morto(pid: i32) {
+        for _ in 0..50 {
+            if !pid_vivo(pid) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+        panic!("processo neto {pid} sobreviveu ao kill do grupo");
+    }
+
+    fn ler_pid_neto(dir: &Path) -> i32 {
+        let text =
+            std::fs::read_to_string(dir.join("neto.pid")).expect("neto.pid criado pelo comando");
+        text.trim().parse().expect("pid do neto válido")
+    }
+
+    /// Regressão (issue #10): neto em background (`sleep 30 &`) não
+    /// sobrevive ao timeout — o kill atinge o grupo, não só o `sh`.
+    #[test]
+    fn shell_timeout_mata_neto_em_background() {
+        let dir = tmpdir();
+        let c = AtomicBool::new(false);
+        let out = execute(
+            "shell.exec",
+            &json!({"command":"sleep 30 & echo $! > neto.pid; sleep 30", "timeout_secs":1}),
+            &dir,
+            &c,
+        );
+        assert!(out.is_error, "{}", out.content);
+        assert!(out.content.contains("timeout"), "{}", out.content);
+        assert_pid_morto(ler_pid_neto(&dir));
+    }
+
+    /// Regressão (issue #10): idem no cancelamento pelo usuário.
+    #[test]
+    fn shell_cancel_mata_neto_em_background() {
+        let dir = tmpdir();
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let cancel_thread = std::sync::Arc::clone(&cancel);
+        let dir_thread = dir.clone();
+        let handle = std::thread::spawn(move || {
+            execute(
+                "shell.exec",
+                &json!({"command":"sleep 30 & echo $! > neto.pid; sleep 30", "timeout_secs":10}),
+                &dir_thread,
+                &cancel_thread,
+            )
+        });
+        let mut neto: Option<i32> = None;
+        for _ in 0..50 {
+            if let Ok(text) = std::fs::read_to_string(dir.join("neto.pid")) {
+                if let Ok(pid) = text.trim().parse::<i32>() {
+                    neto = Some(pid);
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let neto = neto.expect("neto.pid não apareceu dentro do prazo");
+        cancel.store(true, Ordering::SeqCst);
+        let out = handle.join().expect("thread do shell.exec");
+        assert!(out.is_error, "{}", out.content);
+        assert!(
+            out.content.contains("cancelado pelo usuário"),
+            "{}",
+            out.content
+        );
+        assert_pid_morto(neto);
     }
 
     #[test]

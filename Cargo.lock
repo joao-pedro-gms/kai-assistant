@@ -2489,6 +2489,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "kai-protocol",
+ "libc",
  "serde_json",
  "ureq",
 ]

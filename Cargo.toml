@@ -19,6 +19,7 @@ ureq = { version = "2.10", features = ["json"] }
 sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
+libc = "0.2"
 ratatui = "0.30"
 # GUI: Tauri v2 + webview do sistema (ADR-0018).
 tauri = { version = "2", features = [] }
