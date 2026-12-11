@@ -5,6 +5,7 @@
 //! e `KAI_REDUCED_MOTION=1` têm precedência sobre o arquivo.
 
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -86,8 +87,20 @@ impl Prefs {
         }
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, text).map_err(at_path)?;
-        std::fs::rename(&tmp, path).map_err(at_path)
+        {
+            let mut file = std::fs::File::create(&tmp).map_err(at_path)?;
+            file.write_all(text.as_bytes()).map_err(at_path)?;
+            file.sync_all().map_err(at_path)?;
+        }
+        std::fs::rename(&tmp, path).map_err(at_path)?;
+        // Durabilidade do rename: fsync do diretório (tolerar plataformas
+        // que não suportam fsync em diretório).
+        if let Some(dir) = path.parent() {
+            if let Ok(dir_file) = std::fs::File::open(dir) {
+                let _ = dir_file.sync_all();
+            }
+        }
+        Ok(())
     }
 }
 
@@ -98,18 +111,25 @@ pub fn prefs_get(state: tauri::State<'_, crate::bridge::Bridge>) -> serde_json::
     serde_json::to_value(&*prefs).unwrap_or(serde_json::Value::Null)
 }
 
+/// Sanitiza `next`, grava em disco e só então substitui `guard` em memória.
+/// Se o save falhar, `guard` mantém o valor anterior (rollback natural).
+fn replace_and_save(guard: &mut Prefs, mut next: Prefs) -> Result<(), String> {
+    next.path = guard.path.clone();
+    next.sanitize();
+    next.save()?;
+    *guard = next;
+    Ok(())
+}
+
 /// Substitui as preferências vindas da interface, sanitiza e grava em disco.
 #[tauri::command]
 pub fn prefs_set(
     state: tauri::State<'_, crate::bridge::Bridge>,
     prefs: serde_json::Value,
 ) -> Result<(), String> {
-    let mut next: Prefs = serde_json::from_value(prefs).map_err(|e| e.to_string())?;
+    let next: Prefs = serde_json::from_value(prefs).map_err(|e| e.to_string())?;
     let mut guard = state.prefs.lock().unwrap();
-    next.path = guard.path.clone();
-    next.sanitize();
-    *guard = next;
-    guard.save()
+    replace_and_save(&mut guard, next)
 }
 
 #[cfg(test)]
@@ -159,6 +179,35 @@ mod tests {
         assert_eq!(saved.theme, "dark");
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn falha_ao_salvar_mantem_valor_anterior_em_memoria() {
+        let base = std::env::temp_dir().join(format!("kai-prefs-rollback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        // Arquivo comum ocupando o lugar do diretório-pai: o save falha
+        // logo no create_dir_all, forçando o erro.
+        let blocker = base.join("bloqueio");
+        std::fs::write(&blocker, b"x").unwrap();
+        let mut atual = Prefs {
+            theme: "dark".into(),
+            path: Some(blocker.join("gui.json")),
+            ..Prefs::default()
+        };
+        let anterior = atual.clone();
+        let next = Prefs {
+            theme: "light".into(),
+            reduce_motion: true,
+            sounds: false,
+            ..Prefs::default()
+        };
+        let erro = replace_and_save(&mut atual, next).unwrap_err();
+        assert!(erro.contains("gui.json"), "erro inesperado: {erro}");
+        assert_eq!(atual, anterior);
+        assert_eq!(atual.theme, "dark");
+        assert!(!atual.reduce_motion);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
