@@ -9,14 +9,14 @@ Um daemon (`kai-daemon`, `systemd --user`) concentra núcleo do agente, estado, 
 ```mermaid
 flowchart LR
     subgraph Clientes["Clientes (processos separados)"]
-        GUI["kai-gui<br/>Slint 1.19 + Skia"]
+        GUI["kai-gui<br/>Tauri v2 + React 19/TS<br/>frontend/dist embutido"]
         TUI["kai-tui<br/>ratatui · kai-motion"]
         CLI["kai<br/>clap · --json"]
         WIDGETS["kai-widgets<br/>vocabulário fechado · SVG"]
         EXT["Cliente MCP externo<br/>(editor/agente)"]
     end
     subgraph Daemon["kai-daemon (systemd --user)"]
-        IPC["kai-ipc<br/>UDS + JSON-RPC<br/>lease · replay por seq"]
+        IPC["kai-protocol + server.rs<br/>UDS + JSON-RPC<br/>lease · replay por seq"]
         CORE["kai-core<br/>sessões · loop do agente<br/>rota · compactação"]
         POL["kai-policy<br/>classificar · aprovar<br/>auditoria"]
         PROV["kai-providers<br/>OpenAI-compat · Anthropic<br/>Gemini · Ollama"]
@@ -33,7 +33,6 @@ flowchart LR
         DBUS["D-Bus da sessão<br/>segredos · notificações<br/>portal · tray"]
         WASM["kai-ext (Fase 7)<br/>Wasmtime + WIT"]
     end
-    GUI --> WIDGETS
     TUI --> WIDGETS
     CLI --> WIDGETS
     GUI --> IPC
@@ -59,7 +58,7 @@ flowchart LR
 ```
 
 ### Regras de dependência
-- Clientes (`kai`, `kai-tui`, `kai-gui`) dependem **só** de `kai-protocol`, `kai-client` e `kai-widgets` (mais `kai-motion` apenas em `kai-tui`) + preferências locais mínimas. Nunca de `kai-store`, `kai-core` ou dos adaptadores.
+- Clientes (`kai`, `kai-tui`) dependem **só** de `kai-protocol`, `kai-client` e `kai-widgets` (mais `kai-motion` apenas em `kai-tui`) + preferências locais mínimas. O Rust do `kai-gui` depende só de `kai-protocol`/`kai-client` (+ Tauri/plugins) e expõe comandos Tauri; o frontend React (`crates/kai-gui/frontend/src`) só chama esses comandos, não importa crate de domínio e parseia/renderiza localmente os blocos `kai-widget`. Nunca de `kai-store`, `kai-core` ou dos adaptadores.
 - `kai-core` não fala com provedor, disco ou rede diretamente: recebe portas (`trait`s) implementadas por `kai-providers`, `kai-tools`, `kai-store`, `kai-memory`, `kai-mcp`. Núcleo testável com fakes, sem rede e sem relógio real.
 - `kai-store` é o único dono do arquivo SQLite (writer único); clientes jamais o abrem.
 
@@ -84,8 +83,10 @@ crates/
   kai-motion/                 # easing + Motion por ocasião + MotionPrefs (TUI)
   kai-tokens/                 # Ponytail + bridge RTK + Headroom (nativo/externo) + CCR
   kai-widgets/                # blocos declarativos (linha/barra/pizza/tabela/métrica/escolhas/botões), SVG e texto simples
-  kai-gui/                    # bin `kai-gui` (Slint 1.19 + Skia; ver ADR-0016)
-docs/adr/                     # ADRs 0001–0016
+  kai-gui/                    # bin `kai-gui` (Tauri v2 + React 19/TS/Vite; ver ADR-0018)
+                              #   src/ Rust (main/bridge/local/prefs/audio/sound: só kai-client/kai-protocol + comandos Tauri)
+                              #   frontend/ React/TS (dist/ versionado e embutido pelo Tauri)
+docs/adr/                     # ADRs 0001–0020
 examples/config.yaml          # configuração comentada
 packaging/                    # PKGBUILD, unit systemd, .desktop, ícone, make-source.sh
 
@@ -109,7 +110,7 @@ Métodos em `kai-protocol` (`methods::ALL`):
 - Sessões, eventos e execuções: `session.create/list/get/send/cancel/rename/take_control/ask`, `events.subscribe` (stream de notificações), `run.get`.
 - Aprovações e auditoria: `approval.list/decide`, `audit.list`.
 - Jobs e memória: `job.list/add/cancel`, `memory.index/search`.
-- Provedores, ferramentas e roteamento: `provider.list/presets/test`, `tool.list`, `routing.explain`.
+- Provedores, ferramentas e roteamento: `provider.list/presets/test/models`, `tool.list`, `routing.explain`, `files.search`. Projetos por pasta (ADR-0019): `project.list/add/use/show/remove`.
 - Configuração e segredos (daemon valida, audita sem valores, grava 0600 + `.bak` e recarrega): `config.get`, `config.provider_upsert/provider_remove`, `config.policy_set/policy_preview`, `config.section_set`, `secret.set/delete/status`. O assistente de configuração (`setup.chat`, ADR-0020) lê um snapshot sem segredos e devolve propostas validadas; a GUI as aplica pelos RPCs acima, nunca por escrita direta.
 - Mídia e tokens: `media.models/image/tts/transcribe/embed/describe/listen/decide/rerank`, `tokens.stats/retrieve/headroom_install/ponytail_install`.
 - Daemon: `daemon.status`, `daemon.doctor`, `daemon.reload`, `daemon.shutdown`.
@@ -170,8 +171,8 @@ Turno → montar contexto (resumo compactado + voltas recentes
 
 ## 9. Integração desktop (KDE/Wayland) e systemd
 
-- **Tema GUI:** adaptador próprio lendo portal (`org.freedesktop.appearance/color-scheme` + accent quando disponível) e `kdeglobals` (grupos `Colors:*`, fonte de `General/font`), reload por sinal `SettingChanged` do portal + watcher no arquivo; mapeado para tokens do toolkit escolhido. Fora do KDE: portal genérico (dark/accent) com preset próprio.
-- **Tray:** processo GUI via `ksni` (StatusNotifierItem); ausência do host ⇒ degradação silenciosa (sem tray, resto funciona).
+- **Tema GUI:** preferência local `light`/`dark` do frontend (padrão `light`), persistida em `gui.json` pelo Rust do `kai-gui` (`prefs.rs`; override `KAI_GUI_THEME`) e aplicada por tokens CSS (`data-theme`) nos dois temas do design novo-brutalista (`crates/kai-gui/DESIGN.md`) — a GUI Tauri não lê portal/`kdeglobals`. A janela é sem decoração nativa (`decorations: false` em `tauri.conf.json`), com barra própria (arrasto, duplo clique para maximizar, minimizar/maximizar/fechar e alças de resize no frontend).
+- **Tray:** ainda não presente na GUI Tauri (sem tray, o resto funciona); `ksni` (StatusNotifierItem) é o caminho previsto quando entrar.
 - **Notificações:** daemon chama `notify-send` (libnotify → `org.freedesktop.Notifications`) para aprovações pendentes; funciona sem GUI aberta. Botões de ação na notificação ficam para depois do MVP.
 - **Segredos:** Secret Service (`org.freedesktop.secrets`) resolvido com `secret-tool` (libsecret) no processo do daemon — KWallet6 no Plasma fala o protocolo; `env://VAR` é opt-in explícito. Chaveiro travado ⇒ provedor marcado sem segredo em `kai doctor`.
 - **systemd --user:** `kai-daemon.service` simples (`Type=simple`, `Restart=on-failure`); unit instalada sem ser habilitada automaticamente; env via `environment.d` quando necessário (ex.: `QT_QPA_PLATFORMTHEME` só importa se algum componente Qt existir — não no caminho Rust puro).
@@ -187,7 +188,7 @@ Turno → montar contexto (resumo compactado + voltas recentes
 | ADR | Decisão |
 |---|---|
 | 0001 | IPC: UDS + JSON-RPC com lease/replay; sem gRPC/D-Bus no caminho de chat |
-| 0002 | GUI: Slint-alvo condicionado a portão de Fase 0 (fallback Iced; Qt fora da v1) |
+| 0002 | GUI: Slint-alvo condicionado a portão de Fase 0 (fallback Iced; Qt fora da v1) *(superseded na GUI por ADR-0018)* |
 | 0003 | IR de provedor, rota por regras, fallback por classe de falha |
 | 0004 | Política fail-closed; job nunca escala privilégio por ausência |
 | 0005 | Verdade dividida: SQLite operacional × arquivos de conhecimento, CAS na escrita do agente |
@@ -199,6 +200,10 @@ Turno → montar contexto (resumo compactado + voltas recentes
 | 0011 | Adaptador OpenRouter dedicado para multimodalidade; chat delega ao adaptador OpenAI-compatível |
 | 0012 | Roteamento por modelo de decisão com guardas, confiança e fallback para regras |
 | 0013 | Presets de provedor para planos de assinatura, com protocolo visível e tudo sobrescrevível |
-| 0014 | GUI em egui com sistema de motion compartilhado (`kai-motion`); TUI animada com o mesmo vocabulário *(superseded por ADR-0016 na GUI; `kai-motion` segue na TUI)* |
+| 0014 | GUI em egui com sistema de motion compartilhado (`kai-motion`); TUI animada com o mesmo vocabulário *(superseded na GUI por ADR-0016 e depois por ADR-0018; `kai-motion` segue restrito à TUI)* |
 | 0015 | Otimização de tokens em três camadas — Ponytail (prompt), RTK (shell), Headroom (resultados) |
-| 0016 | GUI reescrita em Slint 1.19 + Skia, com vidro translúcido, paridade total e configuração pelo daemon |
+| 0016 | GUI reescrita em Slint 1.19 + Skia, com vidro translúcido, paridade total e configuração pelo daemon *(superseded por ADR-0018)* |
+| 0017 | Skills sob demanda/composição (`/` e `@`), projetos e subagente único |
+| 0018 | GUI reescrita em Tauri v2 + React 19/TS, design novo-brutalista (sem gradiente/vidro/blur); `frontend/dist` versionado e embutido, Rust só `kai-client`/`kai-protocol` |
+| 0019 | Modelos por API (`provider.models`), `files.search`, subagentes paralelos e workspace por projeto/sessão |
+| 0020 | Assistente de configuração conversacional (`setup.chat`): daemon propõe sem segredos, GUI aplica só após confirmação por cartão |
