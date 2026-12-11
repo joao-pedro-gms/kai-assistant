@@ -171,11 +171,18 @@ impl Harness {
 }
 
 fn provider(name: &str, kind: &str, base_url: &str, key: &str) -> ProviderCfg {
+    // `api_key` literal é recusado: a chave de teste vai para uma env var
+    // dedicada e o provedor guarda só a referência `env://`.
+    let env_var = format!(
+        "KAI_TEST_PRESET_KEY_{}",
+        key.to_uppercase().replace(['-', '.'], "_")
+    );
+    std::env::set_var(&env_var, key);
     ProviderCfg {
         name: name.into(),
         kind: kind.into(),
         base_url: Some(base_url.into()),
-        api_key: Some(key.into()),
+        api_key: Some(format!("env://{env_var}")),
         model: Some("test-model".into()),
         include_usage: None,
         referer: None,

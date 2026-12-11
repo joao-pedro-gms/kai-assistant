@@ -44,6 +44,15 @@ reject() {
 }
 
 accept v1.2.3 "$GITHUB_SHA" # dispatch manual sem tag existente
+# Sem GITHUB_OUTPUT (fora do Actions): mensagem amigável, não erro do set -u
+(
+  unset GITHUB_OUTPUT
+  if bash "$script" validate >"$root/log" 2>&1; then
+    echo "A validação deveria falhar sem GITHUB_OUTPUT" >&2
+    exit 1
+  fi
+  grep -Fq 'GITHUB_OUTPUT não definido; rode dentro do GitHub Actions ou exporte o arquivo.' "$root/log" || { cat "$root/log" >&2; exit 1; }
+)
 (RELEASE_INPUT_TAG='' reject 'SemVer')
 (RELEASE_INPUT_TAG='v1.02.3' reject 'SemVer')
 (RELEASE_INPUT_TAG='v1.2.3-01' reject 'SemVer')
@@ -52,7 +61,10 @@ accept v1.2.3 "$GITHUB_SHA" # dispatch manual sem tag existente
 (RELEASE_INPUT_TAG='v1.2.4' reject 'não bate com a versão')
 (GITHUB_EVENT_NAME=pull_request reject 'Evento inválido')
 (GITHUB_REF=refs/tags/v1.2.4 reject 'ref do disparo')
-(GITHUB_EVENT_NAME=push reject 'SemVer')
+# push deriva a tag de GITHUB_REF: ref de branch falha no SemVer, mesmo com RELEASE_INPUT_TAG válida
+(GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main reject 'SemVer')
+# push com tag SemVer válida mas ref sem o prefixo refs/tags/: diverge de refs/tags/<tag>
+(GITHUB_EVENT_NAME=push GITHUB_REF=v1.2.3 reject 'ref do disparo')
 (GITHUB_SHA=invalid reject 'SHA do disparo inválido')
 (GITHUB_SHA=$original reject 'Checkout diverge')
 (GITHUB_EVENT_NAME=push GITHUB_REF=refs/tags/v1.2.3 reject 'não existe no checkout')
@@ -62,14 +74,22 @@ reject 'commit diferente da fonte'
 git tag -d v1.2.3 >/dev/null
 git tag v1.2.3 "$GITHUB_SHA"
 accept v1.2.3 "$GITHUB_SHA" # tag leve
+git push -q origin 'refs/tags/v1.2.3:refs/tags/v1.2.3' # mesma tag leve no origin
+[[ "$(git --git-dir="$root/origin.git" rev-parse 'refs/tags/v1.2.3^{commit}')" == "$GITHUB_SHA" ]]
+accept v1.2.3 "$GITHUB_SHA" # tag leve já existente (local e remota) no commit correto
+git --git-dir="$root/origin.git" update-ref -d refs/tags/v1.2.3 # restaura origin vazio para o prepare
 git tag -d v1.2.3 >/dev/null
 git tag -a v1.2.3 -m 'Tag de teste' "$GITHUB_SHA"
-(
-  GITHUB_EVENT_NAME=push
-  GITHUB_REF=refs/tags/v1.2.3
-  GITHUB_SHA=$(git rev-parse refs/tags/v1.2.3)
-  accept v1.2.3 "$RELEASE_BUILD_SHA" # tag anotada
-)
+saved_event_name=$GITHUB_EVENT_NAME
+saved_ref=$GITHUB_REF
+saved_sha=$GITHUB_SHA
+GITHUB_EVENT_NAME=push
+GITHUB_REF=refs/tags/v1.2.3
+GITHUB_SHA=$(git rev-parse refs/tags/v1.2.3)
+accept v1.2.3 "$RELEASE_BUILD_SHA" # tag anotada
+GITHUB_EVENT_NAME=$saved_event_name
+GITHUB_REF=$saved_ref
+GITHUB_SHA=$saved_sha
 git tag -d v1.2.3 >/dev/null
 
 (RELEASE_BUILD_SHA=$original reject 'diverge da tag ou do commit compilado' prepare)

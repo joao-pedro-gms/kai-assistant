@@ -105,90 +105,98 @@ function writeMockPrefs(prefs: Prefs): void {
   }
 }
 
+/**
+ * Transporte único: no Tauri chama o comando Rust; fora, resolve pelo mock.
+ * `isTauri()` é avaliado a cada chamada (não congele num objeto de módulo)
+ * para que testes possam alternar o ambiente entre chamadas.
+ */
+function via<T>(
+  cmd: string,
+  args: Record<string, unknown> | undefined,
+  mock: () => T | Promise<T>,
+): Promise<T> {
+  if (isTauri()) {
+    return args === undefined ? invoke<T>(cmd) : invoke<T>(cmd, args);
+  }
+  return Promise.resolve(mock());
+}
+
+/** Variante void de `via` para comandos sem retorno (mock padrão: no-op). */
+function viaVoid(
+  cmd: string,
+  args?: Record<string, unknown>,
+  mock: () => void | Promise<void> = () => undefined,
+): Promise<void> {
+  return via<void>(cmd, args, mock);
+}
+
+/** Variante de eventos: no mock devolve um unlisten no-op sem escutar. */
+function viaListen<T>(eventName: string, handler: (payload: T) => void): Promise<UnlistenFn> {
+  if (!isTauri()) return Promise.resolve(() => undefined);
+  return listen<T>(eventName, (event) => handler(event.payload));
+}
+
 /** Chama um método do protocolo do daemon (via Rust ou via fixtures). */
 export async function rpc<T = unknown>(method: string, params: unknown = {}): Promise<T> {
-  if (isTauri()) {
-    return invoke<T>('rpc', { method, params });
-  }
-  return mockRpc<T>(method, params);
+  return via<T>('rpc', { method, params }, () => mockRpc<T>(method, params));
 }
 
 /** Preferências atuais da GUI (arquivo no Tauri, localStorage no mock). */
 export async function getPrefs(): Promise<Prefs> {
-  if (isTauri()) {
-    const wire = await invoke<PrefsWire>('prefs_get');
-    return prefsFromWire(wire);
-  }
-  return readMockPrefs();
+  return via<PrefsWire>('prefs_get', undefined, () => prefsToWire(readMockPrefs())).then(
+    prefsFromWire,
+  );
 }
 
 /** Grava as preferências atuais da GUI. */
 export async function setPrefs(prefs: Prefs): Promise<void> {
-  if (isTauri()) {
-    await invoke('prefs_set', { prefs: prefsToWire(prefs) });
-    return;
-  }
-  writeMockPrefs(prefs);
+  return viaVoid('prefs_set', { prefs: prefsToWire(prefs) }, () => writeMockPrefs(prefs));
 }
 
 /** Caminho do socket do daemon em uso (diagnóstico). */
 export async function socketPath(): Promise<string> {
-  if (isTauri()) {
-    return invoke<string>('socket_path');
-  }
-  return MOCK_SOCKET;
+  return via<string>('socket_path', undefined, () => MOCK_SOCKET);
 }
 
 /** Estado atual da conexão (o evento inicial pode ter passado antes do listener). */
 export async function connectionState(): Promise<Connection> {
-  if (isTauri()) {
-    return invoke<Connection>('connection_state');
-  }
-  return { connected: true, note: null, socket: MOCK_SOCKET };
+  return via<Connection>('connection_state', undefined, () => ({
+    connected: true,
+    note: null,
+    socket: MOCK_SOCKET,
+  }));
 }
 
 /** Toca um efeito sonoro local (`send|done|approval|error`), se houver. */
 export function playSound(kind: string, volume: number): void {
-  if (!isTauri()) return;
-  void invoke('play_sound', { kind, volume }).catch(() => undefined);
+  void viaVoid('play_sound', { kind, volume }).catch(() => undefined);
 }
 
 /** Inicia o daemon localmente (systemd do usuário ou binário ao lado). */
 export async function startDaemon(socket?: string): Promise<unknown> {
-  if (isTauri()) {
-    return invoke('local_start_daemon', { socket: socket ?? null });
-  }
-  return { how: 'mock' };
+  return via<unknown>('local_start_daemon', { socket: socket ?? null }, () => ({ how: 'mock' }));
 }
 
 /** Abre o seletor de arquivos do sistema; tipos: `image`, `audio`. */
 export async function pickFile(startDir: string, kinds: string[]): Promise<unknown> {
-  if (isTauri()) {
-    return invoke('local_pick_file', { startDir, kinds });
-  }
-  return { path: `${startDir}/arquivo.png` };
+  return via<unknown>('local_pick_file', { startDir, kinds }, () => ({
+    path: `${startDir}/arquivo.png`,
+  }));
 }
 
 /** Abre um caminho com o aplicativo associado do sistema. */
 export async function openPath(path: string): Promise<unknown> {
-  if (isTauri()) {
-    return invoke('local_open_path', { path });
-  }
-  return { ok: true, path };
+  return via<unknown>('local_open_path', { path }, () => ({ ok: true, path }));
 }
 
 /** Assina mudanças de conexão com o daemon. No mock, nunca dispara. */
 export async function listenConnection(
   handler: (connection: Connection) => void,
 ): Promise<UnlistenFn> {
-  if (!isTauri()) return () => undefined;
-  return listen<Connection>('kai://connection', (event) => handler(event.payload));
+  return viaListen('kai://connection', handler);
 }
 
 /** Assina eventos do daemon. No mock, nunca dispara (fase 1). */
-export async function listenEvents(
-  handler: (event: InboundEvent) => void,
-): Promise<UnlistenFn> {
-  if (!isTauri()) return () => undefined;
-  return listen<InboundEvent>('kai://event', (event) => handler(event.payload));
+export async function listenEvents(handler: (event: InboundEvent) => void): Promise<UnlistenFn> {
+  return viaListen('kai://event', handler);
 }

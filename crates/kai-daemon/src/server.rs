@@ -14,8 +14,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::channel;
+use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 pub fn serve(app: Arc<App>, socket: PathBuf) -> Result<()> {
     if let Some(dir) = socket.parent() {
@@ -54,15 +55,23 @@ impl Drop for SocketGuard {
 
 fn handle_connection(app: Arc<App>, stream: UnixStream) {
     let conn_id = app.new_connection_id();
+    // Timeout de escrita antes do clone (as metades dividem o socket): um
+    // cliente que para de ler não pode travar o writer para sempre. Sem
+    // read_timeout — conexão idle é legítima.
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
     let read_stream = match stream.try_clone() {
         Ok(s) => s,
         Err(_) => return,
     };
     let writer = Arc::new(Mutex::new(stream));
-    let (tx, rx) = channel::<Frame>();
+    // Canal limitado: `broadcast` usa try_send e desconecta quem não lê,
+    // em vez de enfileirar sem teto a cada evento.
+    let (tx, rx) = sync_channel::<Frame>(256);
     app.register_connection(conn_id, tx);
     let writer_for_thread = writer.clone();
-    let broadcast_thread = std::thread::spawn(move || {
+    // Detached de propósito (sem join no fim): se travar num cliente que parou
+    // de ler, termina sozinho com o write_timeout acima ou ao fechar o par.
+    std::thread::spawn(move || {
         while let Ok(frame) = rx.recv() {
             let mut w = writer_for_thread.lock().unwrap();
             if write_frame(&mut *w, &frame).is_err() {
@@ -89,8 +98,10 @@ fn handle_connection(app: Arc<App>, stream: UnixStream) {
             }
         }
     }
+    // unregister dropa o Sender desta conexão da lista do broadcaster; sem
+    // join, o writer não segura esta thread se estiver bloqueado em
+    // write_frame — o rx fecha quando a fila esvaziar e ele termina sozinho.
     app.unregister_connection(conn_id);
-    let _ = broadcast_thread.join();
 }
 
 fn dispatch(app: &Arc<App>, req: &Request, conn: u64) -> Response {
@@ -1483,5 +1494,112 @@ mod tests {
                 .contains("workspace global"),
             "{turno}"
         );
+    }
+
+    #[test]
+    fn broadcast_com_canal_cheio_nao_bloqueia_e_remove_a_conexao() {
+        let app = app();
+        let (tx, rx) = sync_channel::<Frame>(2);
+        let frame = Frame::notification("event", json!({"seq": 1}));
+        // Canal cheio de propósito: ninguém lê do rx.
+        tx.try_send(frame.clone()).unwrap();
+        tx.try_send(frame.clone()).unwrap();
+        app.register_connection(42, tx);
+        let inicio = std::time::Instant::now();
+        app.broadcast(frame.clone());
+        assert!(
+            inicio.elapsed() < Duration::from_secs(2),
+            "broadcast bloqueou num canal cheio"
+        );
+        assert!(
+            app.broadcaster.lock().unwrap().is_empty(),
+            "cliente lento deve ser removido"
+        );
+        // Os frames já enfileirados continuam lá; o do broadcast cheio não entrou.
+        assert!(rx.try_recv().is_ok());
+        assert!(rx.try_recv().is_ok());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn broadcast_com_espaco_entrega_o_frame_e_mantem_a_conexao() {
+        let app = app();
+        let (tx, rx) = sync_channel::<Frame>(256);
+        app.register_connection(7, tx);
+        app.broadcast(Frame::notification(
+            "event",
+            json!({"seq": 9, "kind": "text.delta"}),
+        ));
+        assert_eq!(app.broadcaster.lock().unwrap().len(), 1);
+        let Frame::Notification(n) = rx.recv_timeout(Duration::from_secs(2)).unwrap() else {
+            panic!("frame inesperado");
+        };
+        assert_eq!(n.method, "event");
+        assert_eq!(n.params, json!({"seq": 9, "kind": "text.delta"}));
+    }
+
+    #[test]
+    fn broadcast_sem_receiver_remove_a_conexao() {
+        let app = app();
+        let (tx, rx) = sync_channel::<Frame>(256);
+        drop(rx);
+        app.register_connection(8, tx);
+        app.broadcast(Frame::notification("event", json!({"seq": 1})));
+        assert!(app.broadcaster.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn cliente_real_que_para_de_ler_eh_removido_e_handle_connection_retorna_sem_join() {
+        let app = app();
+        let (server_stream, client) = UnixStream::pair().unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let app_thread = app.clone();
+        std::thread::spawn(move || {
+            handle_connection(app_thread, server_stream);
+            let _ = done_tx.send(());
+        });
+        // Espera a conexão ser registrada de verdade na thread da conexão.
+        for _ in 0..500 {
+            if !app.broadcaster.lock().unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !app.broadcaster.lock().unwrap().is_empty(),
+            "conexão nunca foi registrada"
+        );
+
+        // Frames grandes: poucos enchem o buffer do socket (~208 KiB) e o
+        // writer trava no write; os próximos enchem o canal (256) até o
+        // try_send estourar e remover a conexão — sem bloquear quem publica.
+        // O harness e2e usa kai_client::Client, que lê em thread própria e
+        // não simula parada de leitura; por isso o par UnixStream direto aqui.
+        let frame = Frame::notification("event", json!({"blob": "x".repeat(64 * 1024)}));
+        let inicio = std::time::Instant::now();
+        let mut removida = false;
+        for _ in 0..600 {
+            app.broadcast(frame.clone());
+            if app.broadcaster.lock().unwrap().is_empty() {
+                removida = true;
+                break;
+            }
+        }
+        assert!(
+            inicio.elapsed() < Duration::from_secs(10),
+            "broadcast bloqueou floodando um cliente que parou de ler"
+        );
+        assert!(removida, "cliente que parou de ler não foi removido");
+
+        // EOF no lado de leitura do cliente (ele continua sem ler): o loop de
+        // leitura termina e handle_connection retorna na hora, mesmo com o
+        // writer bloqueado em write_frame — sem join pendurado. Com o join
+        // antigo, isto só voltaria no write-timeout (ou nunca).
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("handle_connection não retornou sem join");
+        // Fechar o par desbloqueia a escrita do writer destacado (EPIPE).
+        drop(client);
     }
 }

@@ -14,6 +14,7 @@ use kai_protocol::ToolSpec;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::io::{BufRead, Read};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1223,6 +1224,166 @@ pub fn map_ureq_error(e: ureq::Error) -> ProviderError {
     }
 }
 
+/// Teto de uma resposta JSON de provedor (issue #15): o mesmo dos caminhos
+/// não-streaming que já usavam `take(16 MiB)`.
+pub(crate) const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
+/// Teto do total de um stream SSE: um upstream que goteja para sempre não
+/// pode segurar o daemon indefinidamente.
+pub(crate) const MAX_SSE_STREAM_BYTES: u64 = 64 * 1024 * 1024;
+/// Teto de uma linha SSE, incluindo o terminador `\n`.
+pub(crate) const MAX_SSE_LINE_BYTES: usize = 1024 * 1024;
+
+/// Lê no máximo `max` bytes (+1 para detectar o estouro sem ler o resto).
+/// Acima do teto, devolve `Transport` citando o limite — nunca o conteúdo.
+pub(crate) fn read_limited<R: Read>(reader: R, max: u64) -> Result<Vec<u8>, ProviderError> {
+    let mut buf = Vec::new();
+    reader
+        .take(max.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| ProviderError::new(ErrorKind::Transport, e.to_string()))?;
+    if buf.len() as u64 > max {
+        return Err(ProviderError::new(
+            ErrorKind::Transport,
+            format!("resposta do provedor excede o limite de {max} bytes"),
+        ));
+    }
+    Ok(buf)
+}
+
+/// `read_limited` + parse JSON. Estouro do teto é `Transport` (de
+/// `read_limited`); JSON inválido continua `Server`, como antes.
+pub(crate) fn read_limited_json<R: Read>(reader: R, max: u64) -> Result<Value, ProviderError> {
+    let bytes = read_limited(reader, max)?;
+    serde_json::from_slice(&bytes).map_err(|e| ProviderError::new(ErrorKind::Server, e.to_string()))
+}
+
+/// Linhas de um stream SSE com tetos de linha e de total.
+///
+/// Equivale a `BufRead::lines` (terminador `\n` e `\r\n` removidos), mas
+/// copia no máximo `max_line + 1` bytes de cada linha e `max_total + 1` do
+/// stream: uma linha gigante falha sem nunca ser acumulada inteira, e um
+/// corpo que goteja falha ao passar do total em vez de crescer sem fim.
+pub(crate) struct SseLines<R: BufRead> {
+    reader: R,
+    total_read: u64,
+    max_total: u64,
+    max_line: usize,
+    done: bool,
+}
+
+impl<R: BufRead> SseLines<R> {
+    pub(crate) fn new(reader: R) -> Self {
+        Self::with_limits(reader, MAX_SSE_STREAM_BYTES, MAX_SSE_LINE_BYTES)
+    }
+
+    pub(crate) fn with_limits(reader: R, max_total: u64, max_line: usize) -> Self {
+        Self {
+            reader,
+            total_read: 0,
+            max_total,
+            max_line,
+            done: false,
+        }
+    }
+
+    fn next_line_bytes(&mut self) -> Result<Option<Vec<u8>>, ProviderError> {
+        if self.done {
+            return Ok(None);
+        }
+        let mut line: Vec<u8> = Vec::new();
+        loop {
+            let mut eof = false;
+            let (take_len, has_newline, chunk_len) = {
+                let buf = match self.reader.fill_buf() {
+                    Ok(buf) => buf,
+                    Err(e) => {
+                        self.done = true;
+                        return Err(ProviderError::new(ErrorKind::Transport, e.to_string()));
+                    }
+                };
+                if buf.is_empty() {
+                    eof = true;
+                    (0, false, 0)
+                } else {
+                    let newline = buf.iter().position(|&b| b == b'\n');
+                    let chunk_len = newline.map_or(buf.len(), |p| p + 1);
+                    // +1 de folga: para detectar o estouro basta ler um byte
+                    // além do teto, nunca a linha inteira.
+                    let line_budget = (self.max_line as u64)
+                        .saturating_add(1)
+                        .saturating_sub(line.len() as u64);
+                    let total_budget = self
+                        .max_total
+                        .saturating_add(1)
+                        .saturating_sub(self.total_read);
+                    let allowed = line_budget.min(total_budget);
+                    let take_len = (chunk_len as u64).min(allowed) as usize;
+                    line.extend_from_slice(&buf[..take_len]);
+                    (take_len, newline.is_some(), chunk_len)
+                }
+            };
+            if eof {
+                self.done = true;
+                return Ok(if line.is_empty() { None } else { Some(line) });
+            }
+            self.reader.consume(take_len);
+            self.total_read = self.total_read.saturating_add(take_len as u64);
+            if line.len() > self.max_line {
+                self.done = true;
+                return Err(ProviderError::new(
+                    ErrorKind::Transport,
+                    format!("linha SSE excede o limite de {} bytes", self.max_line),
+                ));
+            }
+            if self.total_read > self.max_total {
+                self.done = true;
+                return Err(ProviderError::new(
+                    ErrorKind::Transport,
+                    format!("stream SSE excede o limite de {} bytes", self.max_total),
+                ));
+            }
+            if has_newline && take_len == chunk_len {
+                return Ok(Some(line));
+            }
+            if take_len < chunk_len {
+                // Orçamento esgotado no meio da linha; os checks acima já
+                // disparam neste caso — isto só evita laço infinito.
+                self.done = true;
+                return Err(ProviderError::new(
+                    ErrorKind::Transport,
+                    format!("linha SSE excede o limite de {} bytes", self.max_line),
+                ));
+            }
+            // Sem newline neste chunk: completar a linha no próximo fill_buf.
+        }
+    }
+}
+
+impl<R: BufRead> Iterator for SseLines<R> {
+    type Item = Result<String, ProviderError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self.next_line_bytes() {
+            Ok(Some(mut bytes)) => {
+                if bytes.last() == Some(&b'\n') {
+                    bytes.pop();
+                    if bytes.last() == Some(&b'\r') {
+                        bytes.pop();
+                    }
+                }
+                let item = String::from_utf8(bytes)
+                    .map_err(|e| ProviderError::new(ErrorKind::Transport, e.to_string()));
+                if item.is_err() {
+                    self.done = true;
+                }
+                Some(item)
+            }
+            Ok(None) => None,
+            Err(e) => Some(Err(e)),
+        }
+    }
+}
+
 fn effort_hint(effort: &str) -> &'static str {
     match effort.trim().to_ascii_lowercase().as_str() {
         "none" => "sem raciocínio estendido; resposta direta",
@@ -1704,6 +1865,100 @@ mod decision_routing_tests {
             .as_str()
             .unwrap()
             .contains("não configurado"));
+    }
+}
+
+#[cfg(test)]
+mod leitura_limitada_tests {
+    use super::*;
+    use std::io::{BufReader, Cursor};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn read_limited_no_limite_passa_e_acima_falha() {
+        let no_limite = read_limited(Cursor::new(vec![b'x'; 64]), 64).unwrap();
+        assert_eq!(no_limite.len(), 64);
+
+        let err = read_limited(Cursor::new(vec![b'x'; 65]), 64).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Transport);
+        assert!(err.message.contains("64"), "{}", err.message);
+        assert!(!err.message.contains("xxxx"), "não ecoa o conteúdo");
+    }
+
+    #[test]
+    fn read_limited_json_estouro_eh_transporte_e_json_ruim_eh_server() {
+        let v = read_limited_json(Cursor::new(br#"{"ok":true}"#.to_vec()), 64).unwrap();
+        assert_eq!(v["ok"], true);
+
+        let err = read_limited_json(Cursor::new(vec![b'x'; 65]), 64).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Transport);
+
+        let err = read_limited_json(Cursor::new(b"nao-json".to_vec()), 64).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Server);
+    }
+
+    /// `Read` fake que gera `a`s sem newline sob demanda, contando quantos
+    /// bytes foram efetivamente puxados da fonte.
+    struct GeradorSemNewline {
+        restantes: u64,
+        produzidos: Arc<AtomicU64>,
+    }
+
+    impl Read for GeradorSemNewline {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = (self.restantes.min(buf.len() as u64)) as usize;
+            buf[..n].fill(b'a');
+            self.restantes -= n as u64;
+            self.produzidos.fetch_add(n as u64, Ordering::SeqCst);
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn linha_sse_gigante_falha_sem_consumir_o_corpo_inteiro() {
+        let produzidos = Arc::new(AtomicU64::new(0));
+        let corpo = 8 * 1024 * 1024u64;
+        let fake = GeradorSemNewline {
+            restantes: corpo,
+            produzidos: produzidos.clone(),
+        };
+        let mut lines = SseLines::new(BufReader::new(fake));
+        let err = lines.next().unwrap().unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Transport);
+        assert!(
+            err.message.contains(&MAX_SSE_LINE_BYTES.to_string()),
+            "{}",
+            err.message
+        );
+        // Só o teto (+ o buffer do BufReader) foi puxado da fonte — longe
+        // dos 8 MiB do corpo fake: a linha nunca foi acumulada inteira.
+        let puxados = produzidos.load(Ordering::SeqCst);
+        assert!(
+            puxados <= MAX_SSE_LINE_BYTES as u64 + 8192,
+            "puxou {puxados} de {corpo}"
+        );
+        assert!(puxados < corpo);
+        assert!(lines.next().is_none(), "após o erro o stream termina");
+    }
+
+    #[test]
+    fn sse_linhas_normais_e_final_sem_newline_pagam_como_lines() {
+        let body = Cursor::new(b"data: oi\r\n\r\ndata: tchau".to_vec());
+        let lines: Vec<String> = SseLines::new(BufReader::new(body))
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(lines, vec!["data: oi", "", "data: tchau"]);
+    }
+
+    #[test]
+    fn sse_total_acima_do_teto_falha() {
+        let body = Cursor::new(b"data: a\n".repeat(4));
+        let mut lines = SseLines::with_limits(BufReader::new(body), 16, 1024);
+        assert_eq!(lines.next().unwrap().unwrap(), "data: a");
+        assert_eq!(lines.next().unwrap().unwrap(), "data: a");
+        let err = lines.next().unwrap().unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Transport);
+        assert!(err.message.contains("16"), "{}", err.message);
     }
 }
 

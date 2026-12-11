@@ -4,6 +4,15 @@
 //! should never be tricked into (secrets, wide destruction, privilege
 //! escalation), then the user's ordered rules, then remembered decisions, then
 //! the class defaults. In autonomous profiles an `Ask` becomes `Deny`.
+//!
+//! The destructive-shell hard deny is a best-effort token heuristic, not a
+//! shell parser: it lowercases and collapses whitespace, then compares token
+//! basenames, so the known bypass spellings (privilege tools reached by path
+//! such as `/usr/bin/sudo` or `./doas`, `su -c`, split or long `rm` flags such
+//! as `-r -f`/`--recursive --force`, and extra spacing around `dd`) are caught.
+//! It does not promise to catch arbitrary obfuscation — quoting tricks, shell
+//! expansions/variables, command chaining and encodings can still slip past;
+//! anything not matched here still goes through rules and the `Ask` default.
 
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
@@ -424,31 +433,130 @@ fn is_sensitive(path: &Path) -> bool {
     sensitive.iter().any(|s| p.contains(s))
 }
 
+fn unquote(token: &str) -> &str {
+    token.trim_matches(|c| c == '"' || c == '\'')
+}
+
+fn token_basename(token: &str) -> &str {
+    let t = unquote(token);
+    t.rsplit('/').next().unwrap_or(t)
+}
+
+/// True for a short-flag cluster such as `-rf` (input is already lowercased,
+/// so `-R` arrives as `-r`); long flags (`--force`) are matched separately.
+fn short_flag_cluster_contains(token: &str, flag: char) -> bool {
+    let t = unquote(token);
+    t.starts_with('-') && !t.starts_with("--") && t[1..].contains(flag)
+}
+
 fn destructive_shell(command: &str) -> Option<&'static str> {
-    let c = command.to_lowercase();
-    let c = c.trim();
-    let patterns = [
-        ("sudo", "sudo exige controle humano fora do agente"),
-        ("mkfs", "formatação de dispositivo é destrutiva"),
-        ("dd if=", "escrita crua em dispositivo é destrutiva"),
-        ("rm -rf /", "remoção ampla da raiz"),
-        ("rm -rf ~", "remoção ampla do home"),
-        ("chmod -R 777 /", "permissão ampla na raiz"),
-        ("> /dev/sd", "escrita crua em dispositivo"),
-        ("shutdown", "desligamento do sistema"),
-        ("systemctl poweroff", "desligamento do sistema"),
-        ("passwd", "alteração de credenciais do sistema"),
-    ];
-    for (p, why) in patterns {
-        let hit = if p == "sudo" {
-            c.split_whitespace().any(|w| w == "sudo")
-        } else {
-            c.contains(p)
-        };
-        if hit {
-            return Some(why);
+    // Normalize first: case and repeated whitespace must not defeat matching
+    // (`DD  IF=...`, `rm  -rf  /`). Lowercasing also folds `-R` into `-r` and
+    // `$HOME` into `$home`, which the checks below rely on.
+    let normalized = command
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let tokens: Vec<&str> = normalized.split_whitespace().collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    let basenames: Vec<&str> = tokens.iter().map(|t| token_basename(t)).collect();
+    let is_recursive_flag = |t: &str| {
+        let t = unquote(t);
+        t == "--recursive" || short_flag_cluster_contains(t, 'r')
+    };
+    let is_force_flag = |t: &str| {
+        let t = unquote(t);
+        t == "--force" || short_flag_cluster_contains(t, 'f')
+    };
+
+    // Privilege escalation: any token whose basename is a privilege tool, so
+    // `/usr/bin/sudo` and `./doas` count. `su` only counts when invoked to run
+    // a command (`-c`, including clusters such as `-lc`); bare `su` stays Ask.
+    let su_runs_command = tokens.iter().any(|t| short_flag_cluster_contains(t, 'c'));
+    for base in &basenames {
+        match *base {
+            "sudo" => return Some("sudo exige controle humano fora do agente"),
+            "doas" => return Some("doas exige controle humano fora do agente"),
+            "su" if su_runs_command => return Some("su exige controle humano fora do agente"),
+            _ => {}
         }
     }
+
+    if basenames.iter().any(|b| b.starts_with("mkfs")) {
+        return Some("formatação de dispositivo é destrutiva");
+    }
+
+    // `dd` is only a hard deny when an `if=`/`of=` operand names a real
+    // device; a plain file copy (`dd if=arquivo of=outro`) stays an Ask.
+    // Pseudo-devices (`/dev/null`, `/dev/zero`, ...) are not destruction.
+    if basenames.contains(&"dd") {
+        let device_operand = tokens.iter().any(|t| {
+            let t = unquote(t);
+            let value = t.strip_prefix("if=").or_else(|| t.strip_prefix("of="));
+            value.is_some_and(|v| {
+                v.starts_with("/dev/")
+                    && !matches!(
+                        v,
+                        "/dev/null" | "/dev/zero" | "/dev/urandom" | "/dev/random" | "/dev/full"
+                    )
+            })
+        });
+        if device_operand {
+            return Some("escrita crua em dispositivo é destrutiva");
+        }
+    }
+
+    // `rm` as the first token (by basename, so `/bin/rm` counts) combining
+    // recursive + force flags against a root/home target. `rm -rf build/`
+    // deliberately stays an Ask: the target must be exactly root or home.
+    if basenames[0] == "rm"
+        && tokens[1..].iter().any(|t| is_recursive_flag(t))
+        && tokens[1..].iter().any(|t| is_force_flag(t))
+    {
+        for target in &tokens[1..] {
+            match unquote(target) {
+                "/" | "/*" => return Some("remoção ampla da raiz"),
+                "~" | "~/" | "~/*" | "$home" | "$home/" | "${home}" | "${home}/" => {
+                    return Some("remoção ampla do home")
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Recursive chmod to a world-writable/zeroed mode on the root only;
+    // `chmod -R 755 src` and `chmod -R 777 src` stay Asks.
+    if basenames.contains(&"chmod")
+        && tokens.iter().any(|t| is_recursive_flag(t))
+        && tokens
+            .iter()
+            .any(|t| matches!(unquote(t), "777" | "000" | "0777" | "0000"))
+        && tokens.iter().any(|t| matches!(unquote(t), "/" | "/*"))
+    {
+        return Some("permissão ampla na raiz");
+    }
+
+    if normalized.contains("> /dev/sd") || normalized.contains(">/dev/sd") {
+        return Some("escrita crua em dispositivo");
+    }
+
+    if basenames.contains(&"shutdown") {
+        return Some("desligamento do sistema");
+    }
+
+    if let Some(pos) = basenames.iter().position(|b| *b == "systemctl") {
+        if tokens[pos + 1..].iter().any(|t| unquote(t) == "poweroff") {
+            return Some("desligamento do sistema");
+        }
+    }
+
+    if basenames.contains(&"passwd") {
+        return Some("alteração de credenciais do sistema");
+    }
+
     None
 }
 
@@ -496,8 +604,9 @@ impl Policy {
             }
         }
 
-        // 3. Remembered decisions (prefix semantics: "cargo test" covers
-        // "cargo test --all", a directory covers everything under it).
+        // 3. Remembered decisions (bounded prefix semantics: "cargo test"
+        // covers "cargo test --all" but not "cargo test-malicioso", and a
+        // directory covers only paths under it by component).
         if let Some(decision) = remember_match(ctx, action) {
             return if decision == "allow" {
                 Decision::allow("decisão lembrada")
@@ -614,6 +723,20 @@ fn truncate(s: &str, n: usize) -> String {
     }
 }
 
+/// Prefix match on a word boundary: the pattern matches the whole target or
+/// a prefix immediately followed by space, tab or `/`. So `cargo test` covers
+/// `cargo test --lib` but not `cargo test-malicioso`, and a domain pattern
+/// does not cover a longer hostname sharing its string prefix.
+fn string_prefix_with_boundary(target: &str, pattern: &str) -> bool {
+    if target == pattern {
+        return true;
+    }
+    target
+        .strip_prefix(pattern)
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(|c| matches!(c, ' ' | '\t' | '/'))
+}
+
 fn remember_match<'a>(ctx: &'a PolicyContext, action: &ProposedAction) -> Option<&'a str> {
     let kind = action.class.remember_kind();
     ctx.remembered
@@ -621,12 +744,13 @@ fn remember_match<'a>(ctx: &'a PolicyContext, action: &ProposedAction) -> Option
         .find(|(k, pattern, _)| {
             k == kind
                 && (if k == "write" || k == "read" || k == "media" {
-                    action.target.starts_with(pattern.as_str())
-                        || Path::new(&action.target).starts_with(pattern)
+                    // Component-wise comparison already carries the boundary:
+                    // `src` covers `src/x` but not `src_evil/x`.
+                    Path::new(&action.target).starts_with(pattern)
                 } else if k == "tool" {
                     action.tool == *pattern
                 } else {
-                    action.target.starts_with(pattern.as_str())
+                    string_prefix_with_boundary(&action.target, pattern)
                 })
         })
         .map(|(_, _, decision)| decision.as_str())
@@ -639,6 +763,11 @@ mod tests {
 
     fn ctx() -> PolicyContext {
         PolicyContext::interactive("/work/proj", "/home/u")
+    }
+
+    fn shell_decision(command: &str) -> Decision {
+        let a = ProposedAction::from_tool("shell.exec", &json!({"command": command})).unwrap();
+        Policy::classify(&a, &ctx())
     }
 
     #[test]
@@ -675,6 +804,67 @@ mod tests {
         assert_eq!(Policy::classify(&b, &ctx()).verdict, Verdict::Deny);
         let c = ProposedAction::from_tool("shell.exec", &json!({"command":"cargo test"})).unwrap();
         assert_eq!(Policy::classify(&c, &ctx()).verdict, Verdict::Ask);
+    }
+
+    #[test]
+    fn known_bypasses_are_hard_denied() {
+        let cases: &[(&str, &str)] = &[
+            // Privilege escalation reached by path or alternate tool.
+            ("/usr/bin/sudo apt install x", "sudo"),
+            ("./doas id", "doas"),
+            ("/usr/bin/doas id", "doas"),
+            ("su -c id", "su"),
+            ("/bin/su -c id", "su"),
+            // rm: split/long flags, path-prefixed rm, root-glob and home targets.
+            ("rm -r -f /", "remoção ampla da raiz"),
+            ("rm --recursive --force /", "remoção ampla da raiz"),
+            ("RM -RF /", "remoção ampla da raiz"),
+            ("/bin/rm -rf /", "remoção ampla da raiz"),
+            ("rm -rf /*", "remoção ampla da raiz"),
+            ("rm  -rf  /", "remoção ampla da raiz"),
+            ("rm -rf ~", "remoção ampla do home"),
+            ("rm -rf ~/", "remoção ampla do home"),
+            ("rm -Rf $HOME", "remoção ampla do home"),
+            // dd: extra spacing defeated the old substring; a device operand denies.
+            ("dd  if=/dev/zero of=/dev/sda", "dispositivo"),
+            ("dd if=arquivo.img of=/dev/sdb", "dispositivo"),
+            ("/bin/dd if=/dev/sda of=backup.img", "dispositivo"),
+            // chmod: long recursive flag and zeroed mode against the root.
+            ("chmod -R 777 /", "permissão ampla"),
+            ("chmod --recursive 000 /", "permissão ampla"),
+            // Patterns that must stay hard denies.
+            ("mkfs.ext4 /dev/sda1", "formatação"),
+            ("echo x > /dev/sda", "escrita crua"),
+            ("shutdown -h now", "desligamento"),
+            ("systemctl poweroff", "desligamento"),
+            ("passwd", "credenciais"),
+        ];
+        for (command, reason) in cases {
+            let d = shell_decision(command);
+            assert_eq!(d.verdict, Verdict::Deny, "{command}: {}", d.reason);
+            assert!(!d.reason.is_empty(), "{command}");
+            assert!(d.reason.contains(reason), "{command} -> {}", d.reason);
+        }
+    }
+
+    #[test]
+    fn legitimate_shell_use_stays_ask() {
+        // None of these may become a hard deny: recursive rm on a workspace
+        // path, chmod away from the root, dd between plain files (or from a
+        // pseudo-device), and bare `su` without `-c`.
+        for command in [
+            "rm -rf build/",
+            "rm -r build/",
+            "rm -rf ~/docs",
+            "chmod -R 755 src",
+            "chmod -R 777 src",
+            "dd if=arquivo of=outro",
+            "dd if=/dev/zero of=saida.txt",
+            "su",
+        ] {
+            let d = shell_decision(command);
+            assert_eq!(d.verdict, Verdict::Ask, "{command}: {}", d.reason);
+        }
     }
 
     #[test]
@@ -719,6 +909,73 @@ mod tests {
         let d =
             ProposedAction::from_tool("shell.exec", &json!({"command":"touch /tmp/x"})).unwrap();
         assert_eq!(Policy::classify(&d, &c).verdict, Verdict::Ask);
+    }
+
+    #[test]
+    fn remembered_path_pattern_respects_component_boundary() {
+        // Approving `src/main.rs` remembers its parent directory `src`.
+        let c = ctx().with_remembered(vec![("write".into(), "src".into(), "allow".into())]);
+        let inside = ProposedAction::from_tool("fs.write", &json!({"path":"src/x.rs"})).unwrap();
+        assert_eq!(Policy::classify(&inside, &c).verdict, Verdict::Allow);
+        // `src_evil` shares the string prefix `src` but no path component.
+        let evil = ProposedAction::from_tool("fs.write", &json!({"path":"src_evil/x.rs"})).unwrap();
+        assert_eq!(Policy::classify(&evil, &c).verdict, Verdict::Ask);
+    }
+
+    #[test]
+    fn remembered_shell_pattern_respects_word_boundary() {
+        let c = ctx().with_remembered(vec![("shell".into(), "cargo test".into(), "allow".into())]);
+        for (command, verdict) in [
+            ("cargo test", Verdict::Allow),
+            ("cargo test --lib", Verdict::Allow),
+            ("cargo test\t--lib", Verdict::Allow),
+            ("cargo test-malicioso", Verdict::Ask),
+        ] {
+            let a = ProposedAction::from_tool("shell.exec", &json!({"command": command})).unwrap();
+            assert_eq!(
+                Policy::classify(&a, &c).verdict,
+                verdict,
+                "{command}: {}",
+                Policy::classify(&a, &c).reason
+            );
+        }
+        // `/` also counts as a boundary; other continuations do not.
+        assert!(string_prefix_with_boundary("cargo/test", "cargo"));
+        assert!(!string_prefix_with_boundary("cargo-test", "cargo"));
+    }
+
+    #[test]
+    fn remembered_string_pattern_applies_boundary_to_other_kinds() {
+        let c = ctx().with_remembered(vec![(
+            "http".into(),
+            "openrouter.ai".into(),
+            "allow".into(),
+        )]);
+        let exact =
+            ProposedAction::from_tool("http.get", &json!({"url":"https://openrouter.ai/v1"}))
+                .unwrap();
+        assert_eq!(Policy::classify(&exact, &c).verdict, Verdict::Allow);
+        let lookalike = ProposedAction::from_tool(
+            "http.get",
+            &json!({"url":"https://openrouter.ai.evil.example/v1"}),
+        )
+        .unwrap();
+        assert_eq!(Policy::classify(&lookalike, &c).verdict, Verdict::Ask);
+    }
+
+    #[test]
+    fn remembered_tool_pattern_is_exact() {
+        let c = ctx().with_remembered(vec![("tool".into(), "mcp:foo:bar".into(), "allow".into())]);
+        let exact = ProposedAction::from_tool("mcp:foo:bar", &json!({})).unwrap();
+        assert_eq!(Policy::classify(&exact, &c).verdict, Verdict::Allow);
+        for tool in ["mcp:foo:barista", "mcp:foo:bar:baz"] {
+            let longer = ProposedAction::from_tool(tool, &json!({})).unwrap();
+            assert_eq!(
+                Policy::classify(&longer, &c).verdict,
+                Verdict::Ask,
+                "{tool}"
+            );
+        }
     }
 
     #[test]

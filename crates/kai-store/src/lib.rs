@@ -1230,11 +1230,19 @@ impl Store {
     }
 
     pub fn retrieve_original(&self, id: &str) -> Result<Option<(String, String, String)>> {
+        // Só o formato gerado pelo store (`hr_` + alfanuméricos) pode casar;
+        // wildcard, substring, vazio ou qualquer outro formato nem toca o banco.
+        let valid = id.strip_prefix("hr_").is_some_and(|suffix| {
+            !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+        });
+        if !valid {
+            return Ok(None);
+        }
         let row = self
             .conn
             .query_row(
-                "SELECT tool, original, ts FROM headroom_store WHERE id = ? OR id LIKE ?",
-                params![id, format!("%{id}%")],
+                "SELECT tool, original, ts FROM headroom_store WHERE id = ?",
+                params![id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
@@ -1361,6 +1369,41 @@ mod tests {
         // Same content -> same id (dedup).
         assert_eq!(s.store_original("shell.exec", &original).unwrap(), id);
         assert!(s.retrieve_original("hr_naoexiste").unwrap().is_none());
+    }
+
+    #[test]
+    fn retrieve_original_rejeita_wildcard_e_substring() {
+        let mut s = Store::open_memory().unwrap();
+        let id = s
+            .store_original("shell.exec", "segredo\n".repeat(50).as_str())
+            .unwrap();
+        let mut wildcard = id.clone();
+        wildcard.replace_range(3..4, "_");
+        // Substrings do id real (com e sem o prefixo) e wildcards do LIKE.
+        let probes: Vec<String> = vec![
+            "%".into(),
+            "_".into(),
+            "".into(),
+            "hr_".into(),
+            "hr_%".into(),
+            format!("%{id}%"),
+            format!("{id}%"),
+            format!("{id}_"),
+            wildcard,
+            id[3..7].to_string(),
+            id[..8].to_string(),
+            id[3..].to_string(),
+        ];
+        for probe in &probes {
+            assert!(
+                s.retrieve_original(probe).unwrap().is_none(),
+                "{probe:?} não deveria casar"
+            );
+        }
+        // O id exato continua funcionando depois das sondas.
+        let (tool, original, _) = s.retrieve_original(&id).unwrap().unwrap();
+        assert_eq!(tool, "shell.exec");
+        assert!(original.contains("segredo"));
     }
 
     #[test]

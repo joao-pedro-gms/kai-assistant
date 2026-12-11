@@ -12,7 +12,39 @@ import {
   type TextareaHTMLAttributes,
 } from 'react';
 import { CircleCheckBig, Info, TriangleAlert, X, XCircle } from 'lucide-react';
-import type { ToastItem } from '../lib/store';
+import { useApp, type ToastItem } from '../lib/store';
+
+/**
+ * Carga inicial de tela que também se repete ao reconectar: executa `fn` na
+ * montagem e de novo quando `connection.connected` transita de `false` para
+ * `true`. Mantém a `fn` mais recente numa ref — identidade nova a cada
+ * render não redispara — e não dispara em dobro quando já nasce conectado
+ * (o efeito de transição só guarda o estado na primeira execução).
+ */
+export function useLoadOnConnect(fn: () => void | Promise<unknown>): void {
+  const { connection } = useApp();
+  const connected = connection.connected;
+
+  const fnRef = useRef(fn);
+  fnRef.current = fn;
+
+  const prevConnectedRef = useRef<boolean | null>(null);
+
+  // Montagem: carrega uma vez, conectado ou não — como as telas já faziam.
+  useEffect(() => {
+    void fnRef.current();
+  }, []);
+
+  // Reconexão (false -> true): relê os dados.
+  useEffect(() => {
+    const wasConnected = prevConnectedRef.current;
+    prevConnectedRef.current = connected;
+    if (wasConnected === null) return;
+    if (!wasConnected && connected) {
+      void fnRef.current();
+    }
+  }, [connected]);
+}
 
 export type ButtonVariant = 'primary' | 'default' | 'danger' | 'ghost';
 export type ButtonSize = 'md' | 'sm' | 'icon';

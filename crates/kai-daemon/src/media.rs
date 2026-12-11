@@ -136,23 +136,16 @@ fn save_bytes(app: &App, raw: &str, bytes: &[u8]) -> Result<PathBuf> {
 }
 
 fn download(url: &str) -> Result<Vec<u8>> {
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        bail!("URL não-http(s): {url}");
-    }
+    // Anti-SSRF (issue #13): a URL devolvida pelo provedor precisa ser
+    // http(s) para host público e cada redirect é revalidado antes do GET
+    // (CDNs públicas seguem permitidas; IPs privados/loopback, não).
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(std::time::Duration::from_secs(15))
         .timeout_read(std::time::Duration::from_secs(120))
+        .redirects(0)
         .build();
-    let resp = agent
-        .get(url)
-        .call()
-        .map_err(|e| anyhow!("download falhou: {e}"))?;
-    let mut bytes = Vec::new();
-    resp.into_reader()
-        .take(MAX_DOWNLOAD_BYTES)
-        .read_to_end(&mut bytes)
-        .map_err(|e| anyhow!("download falhou: {e}"))?;
-    Ok(bytes)
+    kai_tools::net::fetch_limited(&agent, url, MAX_DOWNLOAD_BYTES)
+        .map_err(|e| anyhow!("download falhou: {e}"))
 }
 
 fn image_bytes(img: &GeneratedImage) -> Result<Vec<u8>> {
@@ -577,5 +570,28 @@ pub fn exec_tool(app: &App, tool: &str, args: &Value) -> ToolOutput {
     match result {
         Ok((text, _detail)) => ToolOutput::ok(text),
         Err(e) => ToolOutput::err(format!("{tool} falhou: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regressão (issue #13): URL de provedor para IP privado/loopback é
+    /// recusada antes de qualquer conexão (validação literal, sem rede).
+    #[test]
+    fn download_recusa_url_privada_do_provedor() {
+        for url in [
+            "http://127.0.0.1:9999/imagem.png",
+            "https://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.1/imagem.png",
+            "http://192.168.1.1/imagem.png",
+            "https://[::1]/imagem.png",
+            "http://localhost/imagem.png",
+            "file:///etc/passwd",
+        ] {
+            let err = download(url).expect_err(&format!("deveria recusar {url}"));
+            assert!(err.to_string().contains("download falhou"), "{url}: {err}");
+        }
     }
 }

@@ -93,6 +93,22 @@ const INITIAL_CONNECTION: ConnectionState = {
   model: null,
 };
 
+/**
+ * Trata um evento bruto do daemon (`kai://event`): só processa payload
+ * objeto com `kind` string; qualquer outra forma (ex.: `null` de uma
+ * serialização falha na ponte) é ignorada sem exceção, para um payload
+ * inválido nunca derrubar o listener do Tauri.
+ */
+export function handleInboundEvent(
+  event: unknown,
+  onApprovalRequested: () => void,
+): void {
+  if (typeof event !== 'object' || event === null) return;
+  const kind = (event as { kind?: unknown }).kind;
+  if (typeof kind !== 'string') return;
+  if (kind === 'approval.requested') onApprovalRequested();
+}
+
 export function AppProvider({ children }: { children: ReactNode }) {
   const [demo] = useState(() => !bridge.isTauri());
   const [connection, setConnection] = useState<ConnectionState>(INITIAL_CONNECTION);
@@ -228,9 +244,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         .catch(() => undefined);
       void bridge
         .listenEvents((event) => {
-          if (event.kind === 'approval.requested') {
-            toast('warning', 'Nova aprovação pendente de decisão.');
-          }
+          handleInboundEvent(event, () =>
+            toast('warning', 'Nova aprovação pendente de decisão.'),
+          );
         })
         .then((unlisten) => {
           if (cancelled) unlisten();

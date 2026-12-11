@@ -20,28 +20,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Dependências de sistema (GUI Slint + Skia)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config libwayland-dev libxkbcommon-dev libfontconfig1-dev libfreetype-dev
-
-      - name: Rust (stable + rustfmt + clippy)
-        uses: dtolnay/rust-toolchain@stable
+      - name: Setup Rust + deps Tauri
+        uses: ./.github/actions/setup-rust-ci
         with:
+          system-deps: tauri
+          rust: true
           components: rustfmt, clippy
 
-      - name: Cache do Cargo
-        uses: Swatinem/rust-cache@v2
+      - name: ShellCheck
+        run: |
+          sudo apt-get install -y --no-install-recommends shellcheck
+          shopt -s nullglob
+          files=(scripts/*.sh .github/scripts/*.sh packaging/make-source.sh .claude/hooks/*.sh)
+          shellcheck -x -S warning "${files[@]}"
 
-      - name: Formatação
-        run: cargo fmt --all -- --check
-
-      - name: Clippy (warnings como erro)
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      - name: Testes
-        run: cargo test --workspace --locked
-
-      - name: Build release (binários)
-        run: cargo build --release --locked --bins
+      - name: Check completo
+        run: bash scripts/check.sh

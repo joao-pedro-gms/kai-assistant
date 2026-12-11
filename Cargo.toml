@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 license = "MIT"
 
@@ -16,15 +16,18 @@ thiserror = "2"
 rusqlite = { version = "0.32", features = ["bundled"] }
 clap = { version = "4", features = ["derive"] }
 ureq = { version = "2.10", features = ["json"] }
+url = "2"
 sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
+libc = "0.2"
 ratatui = "0.30"
 # GUI: Tauri v2 + webview do sistema (ADR-0018).
 tauri = { version = "2", features = [] }
 tauri-build = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
 crossterm = "0.29"
 
 kai-protocol = { path = "crates/kai-protocol" }

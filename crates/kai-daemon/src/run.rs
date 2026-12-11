@@ -33,6 +33,144 @@ pub struct RunAccepted {
     pub request_id: Option<String>,
 }
 
+/// Trava um mutex recuperando o interior se ele foi envenenado por um panic
+/// enquanto estava travado. Usado só na limpeza de fim de run: um panic em
+/// cascata (`lock().unwrap()` envenenado) não pode impedir o encerramento.
+fn lock_unpoisoned<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
+    let message = if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "payload de pânico não textual".to_string()
+    };
+    let clipped: String = message.chars().take(1000).collect();
+    if clipped.trim().is_empty() {
+        "pânico sem mensagem".to_string()
+    } else {
+        clipped
+    }
+}
+
+fn remove_run_token(app: &App, run_id: &str) {
+    lock_unpoisoned(&app.runs).remove(run_id);
+}
+
+/// Marca a run como `failed` (evento terminal `run.error`, o mesmo do fluxo
+/// normal de erro) e remove o token de `app.runs`. É o caminho de limpeza
+/// quando o encerramento normal não aconteceu — panic na thread da run ou
+/// retorno precoce. Devolve se o encerramento foi persistido. Nunca panica
+/// por mutex envenenado: recupera o interior e publica sob `catch_unwind`.
+fn finalize_failed_run(
+    app: &App,
+    session_id: &str,
+    run_id: &str,
+    request_id: Option<&str>,
+    error: &str,
+) -> bool {
+    let result = {
+        let mut st = lock_unpoisoned(&app.store);
+        st.complete_run(kai_store::RunEnd {
+            session: session_id,
+            run_id,
+            status: "failed",
+            error,
+            text: "",
+            tokens: (0, 0),
+            summary: None,
+            kind: "run.error",
+            payload: json!({"run_id": run_id, "status": "failed", "error": error, "request_id": request_id}),
+        })
+    };
+    let persisted = match result {
+        Ok(event) => {
+            let published =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.publish(&event)));
+            if published.is_err() {
+                eprintln!(
+                    "[kai] falha ao publicar o evento terminal da run {run_id} (erro: {error})"
+                );
+            }
+            true
+        }
+        Err(e) => {
+            eprintln!("[kai] falha ao encerrar a run {run_id} como failed: {e}");
+            false
+        }
+    };
+    remove_run_token(app, run_id);
+    persisted
+}
+
+/// Guarda RAII da thread da run: se o caminho normal não marcou a conclusão
+/// como persistida (`mark_finished`), o `Drop` encerra a run como `failed`,
+/// publicando o evento terminal e removendo o token — nenhum `return` ou
+/// panic deixa a linha da run presa em `running` até o próximo boot.
+struct RunGuard {
+    app: Arc<App>,
+    session_id: String,
+    run_id: String,
+    request_id: Option<String>,
+    finished: AtomicBool,
+}
+
+impl RunGuard {
+    fn new(app: Arc<App>, session_id: String, run_id: String, request_id: Option<String>) -> Self {
+        Self {
+            app,
+            session_id,
+            run_id,
+            request_id,
+            finished: AtomicBool::new(false),
+        }
+    }
+
+    fn mark_finished(&self) {
+        self.finished.store(true, Ordering::SeqCst);
+    }
+
+    fn finalize_with_error(&self, error: &str) {
+        if self.finished.load(Ordering::SeqCst) {
+            remove_run_token(&self.app, &self.run_id);
+            return;
+        }
+        if finalize_failed_run(
+            &self.app,
+            &self.session_id,
+            &self.run_id,
+            self.request_id.as_deref(),
+            error,
+        ) {
+            self.mark_finished();
+        }
+    }
+}
+
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        // Nunca panicar no Drop: durante um unwind isso abortaria o processo.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if self.finished.load(Ordering::SeqCst) {
+                remove_run_token(&self.app, &self.run_id);
+            } else if std::thread::panicking() {
+                self.finalize_with_error("pânico na thread da run");
+            } else {
+                self.finalize_with_error("run encerrada sem conclusão");
+            }
+        }));
+        if result.is_err() {
+            eprintln!(
+                "[kai] guarda da run {} falhou na limpeza final",
+                self.run_id
+            );
+        }
+    }
+}
+
 pub fn spawn_run(app: Arc<App>, req: RunRequest) -> Result<RunAccepted> {
     let stored_prompt = {
         let mut text = req.prompt.clone();
@@ -76,7 +214,23 @@ pub fn spawn_run(app: Arc<App>, req: RunRequest) -> Result<RunAccepted> {
     };
     let app2 = app.clone();
     std::thread::spawn(move || {
-        execute_run(app2, run_id, turn, req, cancel);
+        let guard = RunGuard::new(
+            app2.clone(),
+            req.session_id.clone(),
+            run_id.clone(),
+            req.request_id.clone(),
+        );
+        let panicked_run_id = run_id.clone();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            execute_run(app2, run_id, turn, req, cancel, &guard);
+        }));
+        if let Err(payload) = result {
+            let message = panic_payload_message(&*payload);
+            eprintln!("[kai] panic na run {panicked_run_id}: {message}");
+            guard.finalize_with_error(&format!("pânico na thread da run: {message}"));
+        }
+        // Se `execute_run` retornou sem concluir (ex.: persistir a conclusão
+        // falhou), o Drop da guarda encerra a run aqui.
     });
     Ok(accepted)
 }
@@ -117,13 +271,30 @@ pub(crate) fn session_workspace(_app: &App, session: &SessionInfo, live: &Live) 
     }
 }
 
-fn execute_run(app: Arc<App>, run_id: String, turn: i64, req: RunRequest, cancel: Arc<AtomicBool>) {
+/// Marcador do prompt que injeta um panic controlado no caminho da run
+/// (só em testes; ver `panico_na_thread_da_run_libera_a_sessao`).
+#[cfg(test)]
+const TEST_PANIC_MARKER: &str = "__kai_teste_panico_run__";
+
+fn execute_run(
+    app: Arc<App>,
+    run_id: String,
+    turn: i64,
+    req: RunRequest,
+    cancel: Arc<AtomicBool>,
+    guard: &RunGuard,
+) {
+    #[cfg(test)]
+    if req.prompt.contains(TEST_PANIC_MARKER) {
+        panic!("pânico de teste injetado (issue #14)");
+    }
     let session_id = req.session_id.clone();
     let session = match app.store.lock().unwrap().get_session(&session_id) {
         Ok(Some(s)) => s,
         _ => {
             finish_orphan(&app, &run_id, &session_id, "sessão removida antes da run");
-            app.runs.lock().unwrap().remove(&run_id);
+            guard.mark_finished();
+            remove_run_token(&app, &run_id);
             return;
         }
     };
@@ -239,15 +410,20 @@ fn execute_run(app: Arc<App>, run_id: String, turn: i64, req: RunRequest, cancel
             kind,
             payload,
         }) {
-            Ok(event) => app.publish(&event),
+            Ok(event) => {
+                // Conclusão persistida: a guarda não deve encerrá-la de novo
+                // se `publish` (ou o resto deste bloco) panicar.
+                guard.mark_finished();
+                app.publish(&event);
+            }
             Err(e) => eprintln!("[kai] falha ao encerrar a run {run_id}: {e}"),
         }
     }
-    app.runs.lock().unwrap().remove(&run_id);
+    remove_run_token(&app, &run_id);
 }
 
 fn finish_orphan(app: &Arc<App>, run_id: &str, session: &str, reason: &str) {
-    let mut st = app.store.lock().unwrap();
+    let mut st = lock_unpoisoned(&app.store);
     let error = json!({"run_id": run_id, "status": "failed", "error": reason});
     let _ = st.complete_run(kai_store::RunEnd {
         session,
@@ -1601,6 +1777,107 @@ mod tests {
             prompt.contains(&format!("Workspace: {}", canon_proj.display())),
             "{prompt}"
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn panico_na_thread_da_run_libera_a_sessao() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static SEQ: AtomicU32 = AtomicU32::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "kai-run-panico-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let ws = base.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let mut cfg = crate::config::Config::default();
+        cfg.daemon.notify = false;
+        cfg.workspace = Some(ws.display().to_string());
+        let app = App::new(cfg, base.join("kai.sock"), base.join("kai.db")).unwrap();
+        let session = app
+            .store
+            .lock()
+            .unwrap()
+            .create_session("teste pânico", &ws.display().to_string(), "interactive")
+            .unwrap();
+        let nova_pedido = |prompt: &str, request_id: &str| RunRequest {
+            session_id: session.id.clone(),
+            prompt: prompt.to_string(),
+            profile: Profile::Interactive,
+            provenance: "teste".to_string(),
+            attachments: Vec::new(),
+            local_only: false,
+            request_id: Some(request_id.to_string()),
+            job_id: None,
+            controller: None,
+        };
+        let aceita = spawn_run(
+            app.clone(),
+            nova_pedido(&format!("{TEST_PANIC_MARKER} olá"), "req-panico-14"),
+        )
+        .unwrap();
+        let esperar_fim = |run_id: &str| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let ocupada = app.store.lock().unwrap().running_run(&session.id).unwrap();
+                let tem_token = app.runs.lock().unwrap().contains_key(run_id);
+                if ocupada.is_none() && !tem_token {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "run {run_id} não terminou: ocupada={ocupada:?} token={tem_token}"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        esperar_fim(&aceita.run_id);
+
+        // (a) A sessão não está mais `running`: a linha virou `failed` com a
+        // mensagem do panic no erro.
+        let run = app
+            .store
+            .lock()
+            .unwrap()
+            .get_run(&aceita.run_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.status, "failed", "erro={}", run.error);
+        assert!(
+            run.error.contains("pânico de teste injetado"),
+            "{}",
+            run.error
+        );
+        // (b) O token saiu de `app.runs` (o laço acima também exige isso).
+        assert!(!app.runs.lock().unwrap().contains_key(&aceita.run_id));
+        // (c) O evento terminal `run.error` foi persistido com a mensagem.
+        let eventos = app
+            .store
+            .lock()
+            .unwrap()
+            .events_since(Some(&session.id), 0, 100)
+            .unwrap();
+        assert!(
+            eventos.iter().any(|e| {
+                e.kind == "run.error"
+                    && e.payload["run_id"].as_str() == Some(aceita.run_id.as_str())
+                    && e.payload["error"]
+                        .as_str()
+                        .is_some_and(|erro| erro.contains("pânico de teste injetado"))
+            }),
+            "eventos={}",
+            eventos
+                .iter()
+                .map(|e| e.kind.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        // (d) Uma nova run na mesma sessão é aceita e termina.
+        let aceita2 = spawn_run(app.clone(), nova_pedido("olá de novo", "req-panico-14b"))
+            .expect("sessão liberada aceita uma nova run");
+        esperar_fim(&aceita2.run_id);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -197,7 +197,7 @@ pub(crate) fn validate_limits(limits: &LimitsCfg) -> Result<()> {
 }
 
 /// Validações que o `Config` sozinho não garante.
-fn validate_config(cfg: &Config) -> Result<()> {
+pub(crate) fn validate_config(cfg: &Config) -> Result<()> {
     validate_limits(&cfg.limits)?;
     if cfg.providers.is_empty() {
         bail!("a configuração precisa de ao menos um provedor");
@@ -207,6 +207,11 @@ fn validate_config(cfg: &Config) -> Result<()> {
         validate_provider_name(p.name.trim())?;
         if !seen.insert(p.name.as_str()) {
             bail!("provedor duplicado na configuração: {}", p.name);
+        }
+        if let Some(api_key) = p.api_key.as_deref() {
+            if !api_key.trim().is_empty() {
+                validate_api_key(api_key)?;
+            }
         }
     }
     for (i, r) in cfg.policy.rules.iter().enumerate() {
@@ -1433,6 +1438,28 @@ mod tests {
         ] {
             let e = validate_api_key(bad).unwrap_err().to_string();
             assert!(!e.contains("sk-abc"), "{e}");
+        }
+    }
+
+    #[test]
+    fn validate_config_rejeita_api_key_literal_sem_ecoar() {
+        let literal = "sk-LITERAL-NAO-PODE-VAZAR";
+        let mut cfg = Config::default();
+        cfg.providers[0].api_key = Some(literal.into());
+        let err = validate_config(&cfg).unwrap_err();
+        assert!(err.to_string().contains("api_key"), "{err}");
+        assert!(!format!("{err:?}").contains(literal), "{err:?}");
+        assert!(!err.to_string().contains(literal), "{err}");
+
+        for ok in [
+            None,
+            Some(""),
+            Some("secret://openrouter"),
+            Some("env://X_Y"),
+        ] {
+            let mut cfg = Config::default();
+            cfg.providers[0].api_key = ok.map(str::to_string);
+            assert!(validate_config(&cfg).is_ok(), "{ok:?}");
         }
     }
 

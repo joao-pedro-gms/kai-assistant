@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, RefreshCw, ShieldCheck, Terminal, TriangleAlert, X } from 'lucide-react';
-import { Badge, Button, EmptyState } from '../components/ui';
+import { Badge, Button, EmptyState, useLoadOnConnect } from '../components/ui';
 import * as bridge from '../lib/bridge';
 import { dayTime, short } from '../lib/fmt';
 import type { ApprovalInfo } from '../lib/protocol';
@@ -47,7 +47,7 @@ export function Approvals() {
   const sendingRef = useRef<Set<string>>(new Set());
   const loadingRef = useRef(false);
   const queuedRef = useRef(false);
-  const stampTimersRef = useRef<Array<number>>([]);
+  const stampTimersRef = useRef<Map<string, number>>(new Map());
 
   const play = useCallback(
     (kind: string) => {
@@ -93,10 +93,8 @@ export function Approvals() {
       });
   }, [play]);
 
-  // Ao entrar na tela e a cada evento relevante, relê a lista.
-  useEffect(() => {
-    refresh();
-  }, [refresh]);
+  // Ao entrar na tela, ao reconectar e a cada evento relevante, relê a lista.
+  useLoadOnConnect(refresh);
 
   useEffect(() => {
     let cancelled = false;
@@ -126,16 +124,23 @@ export function Approvals() {
   useEffect(() => {
     const timers = stampTimersRef.current;
     return () => {
-      for (const timer of timers) window.clearTimeout(timer);
+      for (const timer of timers.values()) window.clearTimeout(timer);
+      timers.clear();
     };
   }, []);
 
   const showStamp = useCallback((stamp: Stamp) => {
     setStamps((current) => [...current.filter((item) => item.id !== stamp.id), stamp]);
+    // Carimbo repetido para o mesmo id: o timer anterior é cancelado em vez
+    // de empilhar — só o mais recente decide quando o carimbo sai.
+    const previous = stampTimersRef.current.get(stamp.id);
+    if (previous !== undefined) window.clearTimeout(previous);
     const timer = window.setTimeout(() => {
+      // Ao disparar, o timer sai do mapa: disparados não se acumulam.
+      stampTimersRef.current.delete(stamp.id);
       setStamps((current) => current.filter((item) => item.id !== stamp.id));
     }, 4000);
-    stampTimersRef.current.push(timer);
+    stampTimersRef.current.set(stamp.id, timer);
   }, []);
 
   const decide = useCallback(

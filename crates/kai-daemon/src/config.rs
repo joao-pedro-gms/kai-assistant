@@ -361,6 +361,8 @@ impl Config {
         let text = std::fs::read_to_string(path)?;
         let cfg: Config =
             serde_yaml::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+        crate::settings::validate_config(&cfg)
+            .with_context(|| format!("configuração inválida em {}", path.display()))?;
         Ok(cfg)
     }
 

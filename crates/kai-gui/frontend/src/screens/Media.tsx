@@ -9,7 +9,7 @@
 // sugerir no campo "modelo"; se a listagem falhar, ela só avisa — as
 // operações que não dependem dela seguem funcionando.
 
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { FolderOpen, Play } from 'lucide-react';
 import {
   Button,
@@ -24,6 +24,7 @@ import {
   TableRow,
   Tabs,
   Textarea,
+  useLoadOnConnect,
 } from '../components/ui';
 import { openPath, pickFile, rpc } from '../lib/bridge';
 import {
@@ -137,29 +138,36 @@ export function Media() {
     setResults((prev) => ({ ...prev, [target]: { ...prev[target], ...patch } }));
   };
 
-  // Modelos disponíveis ao entrar (sugestões para o campo "modelo").
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const v = await rpc<unknown>('media.models', {});
-        if (cancelled) return;
-        setModelRows(parseMediaModels(v));
-        setModelsError('');
-      } catch (e) {
-        if (!cancelled) {
-          setModelsError(
-            `Não foi possível listar os modelos agora (${errText(e)}). As operações seguem disponíveis com provedor/modelo manuais.`,
-          );
-        }
-      } finally {
-        if (!cancelled) setModelsLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
+  // Modelos disponíveis ao entrar (sugestões para o campo "modelo"); ao
+  // reconectar, relê. O contador descarta a resposta se uma leitura mais
+  // nova começou ou se a tela saiu (o `cancelled` do efeito original).
+  const modelsRequestRef = useRef(0);
+  const loadModels = useCallback(async () => {
+    const request = ++modelsRequestRef.current;
+    setModelsLoading(true);
+    try {
+      const v = await rpc<unknown>('media.models', {});
+      if (request !== modelsRequestRef.current) return;
+      setModelRows(parseMediaModels(v));
+      setModelsError('');
+    } catch (e) {
+      if (request !== modelsRequestRef.current) return;
+      setModelsError(
+        `Não foi possível listar os modelos agora (${errText(e)}). As operações seguem disponíveis com provedor/modelo manuais.`,
+      );
+    } finally {
+      if (request === modelsRequestRef.current) setModelsLoading(false);
+    }
   }, []);
+
+  useLoadOnConnect(loadModels);
+
+  useEffect(
+    () => () => {
+      modelsRequestRef.current += 1;
+    },
+    [],
+  );
 
   const onPick = async (kind: 'image' | 'audio') => {
     if (picking) return;

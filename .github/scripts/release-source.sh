@@ -37,11 +37,10 @@ esac
 sha=$(git rev-parse --verify "${GITHUB_SHA}^{commit}") || fail "Commit do disparo indisponível."
 [[ "$(git rev-parse --verify HEAD)" == "$sha" ]] || fail "Checkout diverge do SHA do disparo."
 
-version=$(awk '
-  /^\[workspace\.package\][[:space:]]*$/ { in_package = 1; next }
-  /^\[/ { in_package = 0 }
-  in_package && /^[[:space:]]*version[[:space:]]*=/ { split($0, fields, "\""); print fields[2]; exit }
-' Cargo.toml)
+# shellcheck source=../../scripts/version.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../../scripts/version.sh"
+
+version=$(workspace_version Cargo.toml) || fail "Não foi possível extrair a versão do workspace no Cargo.toml."
 [[ "$tag" == "v$version" ]] || fail "A tag não bate com a versão do workspace no Cargo.toml."
 
 if [[ "$mode" == validate ]]; then
@@ -51,6 +50,8 @@ if [[ "$mode" == validate ]]; then
   elif ! "$allow_create"; then
     fail "A tag do disparo não existe no checkout."
   fi
+  # Fora do Actions, evite o erro críptico de variável não definida do set -u.
+  [[ -n "${GITHUB_OUTPUT:-}" ]] || fail "GITHUB_OUTPUT não definido; rode dentro do GitHub Actions ou exporte o arquivo."
   printf 'tag=%s\nsha=%s\n' "$tag" "$sha" >> "$GITHUB_OUTPUT"
   exit 0
 fi

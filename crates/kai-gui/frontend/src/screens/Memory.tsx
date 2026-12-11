@@ -53,13 +53,23 @@ export function Memory() {
   const indexingRef = useRef(false);
   const openingRef = useRef(false);
   const lastQueryRef = useRef('');
+  // Limite atualizado a cada tecla: a recarga pós-reindexação lê daqui na
+  // hora de executar, nunca do `limitText` capturado no closure do clique.
+  const limitRef = useRef(String(MEMORY_LIMIT_DEFAULT));
+  // Busca pedida durante um voo (em geral a recarga pós-reindexação):
+  // enfileirada em vez de descartada. A última intenção vence e chamadas
+  // repetidas coalescem numa só recarga.
+  const pendingQueryRef = useRef<string | null>(null);
 
   const play = (kind: string) => {
     if (prefs.sounds) bridge.playSound(kind, prefs.volume);
   };
 
-  const search = async (rawQuery: string, rawLimit: string) => {
-    if (loadingRef.current) return;
+  // Executa uma busca assumindo que não há outra em voo. Ao terminar, roda
+  // a recarga enfileirada durante o voo, se houver — com o limite mais
+  // recente da ref, lido só agora. O pending é consumido antes de rodar,
+  // então a recarga não se repete em loop nem duplica.
+  const runSearch = async (rawQuery: string, rawLimit: string) => {
     const trimmed = rawQuery.trim();
     if (!trimmed) return;
     const limit = clampLimit(rawLimit);
@@ -81,7 +91,25 @@ export function Memory() {
     } finally {
       loadingRef.current = false;
       setLoading(false);
+      const pendingQuery = pendingQueryRef.current;
+      pendingQueryRef.current = null;
+      if (pendingQuery) {
+        void runSearch(pendingQuery, limitRef.current);
+      }
     }
+  };
+
+  const search = async (rawQuery: string, rawLimit: string) => {
+    const trimmed = rawQuery.trim();
+    if (!trimmed) return;
+    if (loadingRef.current) {
+      // Busca em voo: enfileira a intenção em vez de descartar. Quem está
+      // em voo roda até o fim e o `finally` de `runSearch` executa isto
+      // uma única vez, com o estado mais recente.
+      pendingQueryRef.current = trimmed;
+      return;
+    }
+    await runSearch(trimmed, rawLimit);
   };
 
   const reindex = async () => {
@@ -95,9 +123,11 @@ export function Memory() {
       const chunks = typeof reply.chunks === 'number' ? reply.chunks : 0;
       const files = typeof reply.files === 'number' ? reply.files : 0;
       setIndexNote(`Memória reindexada: ${chunks} trechos de ${files} arquivos.`);
-      // Recarrega a busca com a última consulta enviada, se houver.
+      // Recarrega a busca com a última consulta enviada, se houver. Se
+      // houver busca em voo, `search` enfileira a recarga em vez de
+      // descartá-la — o limite é relido da ref quando ela executa.
       if (lastQueryRef.current) {
-        void search(lastQueryRef.current, limitText);
+        void search(lastQueryRef.current, limitRef.current);
       }
     } catch (error) {
       setIndexError(`Não foi possível reindexar a memória: ${errText(error)}`);
@@ -127,7 +157,7 @@ export function Memory() {
   const onQueryKey = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') {
       event.preventDefault();
-      void search(query, limitText);
+      void search(query, limitRef.current);
     }
   };
 
@@ -168,12 +198,15 @@ export function Memory() {
                 max={50}
                 inputMode="numeric"
                 value={limitText}
-                onChange={(event) => setLimitText(event.target.value)}
+                onChange={(event) => {
+                  limitRef.current = event.target.value;
+                  setLimitText(event.target.value);
+                }}
               />
             </Field>
           </div>
           <div className="memory-search-action">
-            <Button variant="primary" onClick={() => void search(query, limitText)} disabled={loading}>
+            <Button variant="primary" onClick={() => void search(query, limitRef.current)} disabled={loading}>
               <Search size={16} aria-hidden="true" />
               {loading ? 'Buscando…' : 'Buscar'}
             </Button>

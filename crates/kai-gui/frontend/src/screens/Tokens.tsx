@@ -3,7 +3,7 @@
 // edição da seção `token_opt` (`config.section_set`; vale só depois de
 // reiniciar o daemon). A lógica pura vive em `tokensLogic.ts`.
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useRef, useState, type FormEvent } from 'react';
 import { Check, Coins, Download, Info, RefreshCw, Search, TriangleAlert } from 'lucide-react';
 import {
   Badge,
@@ -17,6 +17,7 @@ import {
   TableHead,
   TableHeaderCell,
   TableRow,
+  useLoadOnConnect,
 } from '../components/ui';
 import * as bridge from '../lib/bridge';
 import { dayTime } from '../lib/fmt';
@@ -160,13 +161,19 @@ export function Tokens() {
   );
 
   const refreshAll = useCallback(async () => {
-    optDirtyRef.current = false;
-    await Promise.all([refreshStats(), refreshOpt(true)]);
+    // Atualizar/reconexão nunca apaga rascunho não salvo: `refreshOpt()` sem
+    // forçar mantém `optForm` sujo (mas atualiza `loadedOpt`) e o aviso
+    // deixa claro que o rascunho foi mantido — mesmo tom do Settings.
+    const hadDirtyOpt = optDirtyRef.current;
+    await Promise.all([refreshStats(), refreshOpt()]);
+    if (hadDirtyOpt) {
+      setOptNotice(
+        'Configuração recarregada. Suas alterações não salvas na compressão foram mantidas; salve-as ou descarte-as para voltar ao valor do daemon.',
+      );
+    }
   }, [refreshOpt, refreshStats]);
 
-  useEffect(() => {
-    void refreshAll();
-  }, [refreshAll]);
+  useLoadOnConnect(refreshAll);
 
   const updateOpt = useCallback((patch: Partial<TokenOptForm>) => {
     optDirtyRef.current = true;
@@ -203,6 +210,7 @@ export function Tokens() {
     optDirtyRef.current = false;
     setOptForm({ ...loadedOpt });
     setOptError('');
+    setOptNotice('');
   };
 
   const install = async (what: 'headroom' | 'ponytail') => {

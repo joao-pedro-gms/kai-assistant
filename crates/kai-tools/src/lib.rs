@@ -11,8 +11,12 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+pub mod net;
+
 pub const MAX_READ: usize = 256 * 1024;
 pub const MAX_OUTPUT: usize = 64 * 1024;
+/// Teto de download do `http.get` antes do recorte de saída (issue #13).
+const HTTP_GET_MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct ToolOutput {
@@ -311,7 +315,8 @@ fn search(query: &str, raw_path: &str, cwd: &Path) -> Result<String> {
         confine(raw_path, cwd)?
     };
     let mut hits = Vec::new();
-    walk(&root, query, &mut hits, 0)?;
+    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.clone());
+    walk(&root, &canonical_root, query, &mut hits, 0)?;
     if hits.is_empty() {
         Ok("nenhum resultado".into())
     } else {
@@ -319,7 +324,7 @@ fn search(query: &str, raw_path: &str, cwd: &Path) -> Result<String> {
     }
 }
 
-fn walk(dir: &Path, query: &str, hits: &mut Vec<String>, depth: usize) -> Result<()> {
+fn walk(dir: &Path, root: &Path, query: &str, hits: &mut Vec<String>, depth: usize) -> Result<()> {
     if depth > 12 || hits.len() >= 400 {
         return Ok(());
     }
@@ -334,10 +339,26 @@ fn walk(dir: &Path, query: &str, hits: &mut Vec<String>, depth: usize) -> Result
         {
             continue;
         }
-        if path.is_dir() {
-            walk(&path, query, hits, depth + 1)?;
-        } else if path.is_file() {
-            let Ok(meta) = path.metadata() else { continue };
+        // `file_type()` é lstat (não segue symlink): link — para dentro ou
+        // para fora — nunca é atravessado nem lido (issue #4), como em
+        // `kai-daemon/src/files.rs`.
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
+            // Defesa em profundidade: bind mount/race não pode sair da raiz.
+            let Ok(canonical) = path.canonicalize() else {
+                continue;
+            };
+            if !canonical.starts_with(root) {
+                continue;
+            }
+            walk(&path, root, query, hits, depth + 1)?;
+        } else if file_type.is_file() {
+            let Ok(meta) = entry.metadata() else { continue };
             if meta.len() > 2 * 1024 * 1024 {
                 continue;
             }
@@ -372,8 +393,63 @@ fn write_text(raw: &str, content: &str, cwd: &Path) -> Result<usize> {
     Ok(content.len())
 }
 
-/// For writes the file may not exist yet, so resolve the parent and re-join the
-/// final component (which prevents symlinked parents from escaping).
+/// Normalização lexical (sem tocar o disco): descarta `CurDir` e resolve
+/// `ParentDir` com `pop`, preservando raiz/prefixo como em `confine`.
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut norm = PathBuf::new();
+    for c in path.components() {
+        use std::path::Component;
+        match c {
+            Component::ParentDir => {
+                norm.pop();
+            }
+            Component::CurDir => {}
+            other => norm.push(other.as_os_str()),
+        }
+    }
+    norm
+}
+
+/// Recusa `path` se qualquer componente estritamente abaixo de `base` que
+/// exista (`symlink_metadata`) for um symlink. Componentes inexistentes não
+/// têm link a seguir; o próprio `base` é ignorado (a raiz canônica já o
+/// resolveu). Vale também para o componente final (arquivo/link).
+fn reject_symlink_components(path: &Path, base: &Path) -> Result<()> {
+    let mut cur = PathBuf::new();
+    for c in path.components() {
+        use std::path::Component;
+        match c {
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                cur.pop();
+                continue;
+            }
+            other => cur.push(other.as_os_str()),
+        }
+        if cur == base || !cur.starts_with(base) {
+            continue;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return Err(anyhow!(
+                    "escrita recusada: componente symlink no caminho: {}",
+                    cur.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// For writes the file may not exist yet, so canonicalize the nearest
+/// existing ancestor of the parent, require it to stay inside the
+/// workspace, and rebuild the resolved path from it plus the remaining
+/// (nonexistent) components and the final file name. This closes the
+/// escape where the parent does not exist yet (`link/novo/file.txt` with
+/// `link` pointing outside): a purely lexical `starts_with` check would
+/// pass and `create_dir_all` would then follow the link out of the
+/// workspace. Any existing symlink component below the workspace is also
+/// refused outright (fail-closed), including a symlinked final file.
 pub fn confine_write(raw: &str, cwd: &Path) -> Result<PathBuf> {
     if raw.trim().is_empty() {
         return Err(anyhow!("path vazio"));
@@ -389,17 +465,32 @@ pub fn confine_write(raw: &str, cwd: &Path) -> Result<PathBuf> {
     } else {
         cwd.join(raw)
     };
+    let norm = normalize_lexical(&joined);
     let root = cwd.canonicalize()?;
-    let parent = joined.parent().unwrap_or(cwd);
-    let parent = if parent.exists() {
-        parent.canonicalize()?
-    } else {
-        parent.to_path_buf()
-    };
-    if !parent.starts_with(&root) {
-        return Err(anyhow!("escrita fora do workspace: {}", parent.display()));
+    let parent = norm
+        .parent()
+        .ok_or_else(|| anyhow!("path sem diretório pai: {}", norm.display()))?;
+    let file_name = norm
+        .file_name()
+        .ok_or_else(|| anyhow!("path sem nome de arquivo: {}", norm.display()))?;
+    let ancestor = parent
+        .ancestors()
+        .find(|preset| preset.exists())
+        .ok_or_else(|| anyhow!("nenhum ancestral existente para: {}", parent.display()))?;
+    let canonical_ancestor = ancestor.canonicalize()?;
+    if !canonical_ancestor.starts_with(&root) {
+        return Err(anyhow!(
+            "escrita fora do workspace: {}",
+            canonical_ancestor.display()
+        ));
     }
-    Ok(parent.join(joined.file_name().unwrap_or_default()))
+    let remaining = parent
+        .strip_prefix(ancestor)
+        .map_err(|_| anyhow!("ancestral não é prefixo do caminho: {}", parent.display()))?;
+    let resolved = canonical_ancestor.join(remaining).join(file_name);
+    reject_symlink_components(&norm, &normalize_lexical(cwd))?;
+    reject_symlink_components(&resolved, &root)?;
+    Ok(resolved)
 }
 
 /// Edição exata: substitui `old` por `new` exigindo match único, salvo
@@ -592,6 +683,50 @@ fn create_capture_file(tag: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
     Err(last_err.unwrap_or_else(|| std::io::Error::other("sem nome livre")))
 }
 
+/// Mata o grupo inteiro do comando (filhos e netos em background
+/// incluídos): SIGTERM ao grupo, ~200 ms de graça e SIGKILL ao grupo,
+/// com `child.kill()` de reserva caso o grupo já tenha sumido.
+fn kill_process_group(child: &mut std::process::Child) {
+    let pgid = child.id() as libc::pid_t;
+    unsafe {
+        libc::kill(-pgid, libc::SIGTERM);
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    unsafe {
+        libc::kill(-pgid, libc::SIGKILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn capture_len(path: &Path) -> u64 {
+    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
+/// Lê no máximo MAX_OUTPUT + 1 bytes do arquivo de captura: nunca aloca
+/// o arquivo inteiro (o +1 preserva a detecção de truncamento do clip).
+/// Saída que não é UTF-8 válido (ou cortada no meio de um caractere)
+/// cai para leitura lossy limitada ao mesmo teto.
+fn read_capture_limited(path: &Path) -> String {
+    let Ok(file) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let mut text = String::new();
+    if file
+        .take((MAX_OUTPUT + 1) as u64)
+        .read_to_string(&mut text)
+        .is_ok()
+    {
+        return text;
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let mut buf = Vec::new();
+    let _ = file.take((MAX_OUTPUT + 1) as u64).read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
 fn run_shell(command: &str, cwd: &Path, timeout: Duration, cancel: &AtomicBool) -> ToolOutput {
     if command.trim().is_empty() {
         return ToolOutput::err("comando vazio");
@@ -622,6 +757,17 @@ fn run_shell(command: &str, cwd: &Path, timeout: Duration, cancel: &AtomicBool) 
             cmd.env(key, v);
         }
     }
+    // Sessão/grupo próprio: cancel/timeout/teto matam o grupo inteiro
+    // (issue #10), incluindo netos deixados em background pelo `sh`.
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -633,28 +779,34 @@ fn run_shell(command: &str, cwd: &Path, timeout: Duration, cancel: &AtomicBool) 
     let started = Instant::now();
     let mut killed_reason: Option<&str> = None;
     loop {
+        // Teto durante a execução, checado antes do try_wait: um comando
+        // rápido que já terminou acima do teto também é marcado (a
+        // saída dele nunca é lida por inteiro, ver read_capture_limited).
+        if capture_len(&out_path) + capture_len(&err_path) > (2 * MAX_OUTPUT) as u64 {
+            kill_process_group(&mut child);
+            killed_reason = Some("saída excedeu o teto");
+            break;
+        }
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) => {}
             Err(e) => return ToolOutput::err(format!("erro ao aguardar processo: {e}")),
         }
         if cancel.load(Ordering::SeqCst) {
-            let _ = child.kill();
-            let _ = child.wait();
+            kill_process_group(&mut child);
             killed_reason = Some("cancelado pelo usuário");
             break;
         }
         if started.elapsed() > timeout {
-            let _ = child.kill();
-            let _ = child.wait();
+            kill_process_group(&mut child);
             killed_reason = Some("timeout");
             break;
         }
         std::thread::sleep(Duration::from_millis(40));
     }
     let code = child.wait().ok().and_then(|s| s.code());
-    let mut stdout = std::fs::read_to_string(&out_path).unwrap_or_default();
-    let mut stderr = std::fs::read_to_string(&err_path).unwrap_or_default();
+    let mut stdout = read_capture_limited(&out_path);
+    let mut stderr = read_capture_limited(&err_path);
     let _ = std::fs::remove_file(&out_path);
     let _ = std::fs::remove_file(&err_path);
     let truncated = stdout.len() > MAX_OUTPUT || stderr.len() > MAX_OUTPUT;
@@ -688,22 +840,17 @@ fn run_shell(command: &str, cwd: &Path, timeout: Duration, cancel: &AtomicBool) 
 }
 
 fn http_get(url: &str) -> Result<String> {
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err(anyhow!("somente http/https"));
-    }
+    // Anti-SSRF (issue #13): redirects manuais com revalidação de cada
+    // salto em `net::fetch_limited`; o corpo devolvido segue limitado a
+    // MAX_OUTPUT e exigindo UTF-8 válido, como antes.
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(Duration::from_secs(30))
+        .redirects(0)
         .build();
-    let resp = agent
-        .get(url)
-        .set("User-Agent", "kai-assistant/0.1")
-        .call()?;
-    let mut body = String::new();
-    resp.into_reader()
-        .take(MAX_OUTPUT as u64)
-        .read_to_string(&mut body)?;
-    Ok(body)
+    let mut bytes = net::fetch_limited(&agent, url, HTTP_GET_MAX_BYTES)?;
+    bytes.truncate(MAX_OUTPUT);
+    String::from_utf8(bytes).map_err(|_| anyhow!("corpo não é UTF-8"))
 }
 
 #[cfg(test)]
@@ -745,6 +892,41 @@ mod tests {
         assert!(out.content.contains("b.txt:1"));
     }
 
+    /// Regressão (issue #4): symlink aninhado para fora do workspace não é
+    /// seguido — arquivo lá fora com a query não vaza; o real dentro aparece.
+    #[test]
+    fn search_nao_segue_symlink_para_diretorio_fora_do_workspace() {
+        let base = tmpdir();
+        let dir = base.join("ws");
+        let outside = base.join("fora");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(dir.join("reais.txt"), "agulha-fora-teste dentro").unwrap();
+        std::fs::write(outside.join("id_rsa"), "agulha-fora-teste segredo-fora").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
+        let c = AtomicBool::new(false);
+        let out = execute("fs.search", &json!({"query":"agulha-fora-teste"}), &dir, &c);
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("reais.txt:1"), "{}", out.content);
+        assert!(!out.content.contains("link"), "{}", out.content);
+        assert!(!out.content.contains("segredo-fora"), "{}", out.content);
+        assert!(!out.content.contains("id_rsa"), "{}", out.content);
+    }
+
+    /// Symlink para arquivo dentro do workspace também é pulado
+    /// (consistente com `kai-daemon/src/files.rs`): só o real aparece.
+    #[test]
+    fn search_pula_symlink_para_arquivo_dentro_do_workspace() {
+        let dir = tmpdir();
+        std::fs::write(dir.join("real.txt"), "agulha-link-teste conteudo-real").unwrap();
+        std::os::unix::fs::symlink(dir.join("real.txt"), dir.join("link.txt")).unwrap();
+        let c = AtomicBool::new(false);
+        let out = execute("fs.search", &json!({"query":"agulha-link-teste"}), &dir, &c);
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("real.txt:1"), "{}", out.content);
+        assert!(!out.content.contains("link.txt"), "{}", out.content);
+    }
+
     #[test]
     fn confinement_blocks_escape() {
         let dir = tmpdir();
@@ -758,6 +940,91 @@ mod tests {
         assert!(out.is_error);
         let out = execute("fs.read", &json!({"path":"/etc/passwd"}), &dir, &c);
         assert!(out.is_error);
+    }
+
+    /// Regressão (issue #3): `link -> fora` com pai ainda inexistente
+    /// (`link/novo/file.txt`) escapava — a checagem lexical passava e
+    /// `create_dir_all` seguia o symlink para fora do workspace.
+    #[test]
+    fn write_through_symlink_with_nonexistent_parent_is_refused() {
+        let base = tmpdir();
+        let dir = base.join("ws");
+        let outside = base.join("fora");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
+        let c = AtomicBool::new(false);
+        let out = execute(
+            "fs.write",
+            &json!({"path":"link/novo/file.txt","content":"x"}),
+            &dir,
+            &c,
+        );
+        assert!(out.is_error, "{}", out.content);
+        assert!(
+            !outside.join("novo/file.txt").exists(),
+            "fs.write criou arquivo fora do workspace"
+        );
+        assert!(
+            !outside.join("novo").exists(),
+            "fs.write criou diretório fora do workspace"
+        );
+        let out = execute(
+            "memory.write",
+            &json!({"path":"link/novo/nota.md","content":"x"}),
+            &dir,
+            &c,
+        );
+        assert!(out.is_error, "{}", out.content);
+        assert!(!outside.join("novo").exists());
+    }
+
+    /// Componente final que já é symlink também é recusado (append e
+    /// `fs::write` seguiriam o link; nada é criado/alterado fora).
+    #[test]
+    fn write_to_symlinked_file_is_refused() {
+        let base = tmpdir();
+        let dir = base.join("ws");
+        let outside = base.join("fora");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("alvo.txt"), "original").unwrap();
+        std::os::unix::fs::symlink(outside.join("alvo.txt"), dir.join("link.txt")).unwrap();
+        let c = AtomicBool::new(false);
+        let out = execute(
+            "memory.write",
+            &json!({"path":"link.txt","content":"x"}),
+            &dir,
+            &c,
+        );
+        assert!(out.is_error, "{}", out.content);
+        assert_eq!(
+            std::fs::read_to_string(outside.join("alvo.txt")).unwrap(),
+            "original"
+        );
+    }
+
+    #[test]
+    fn write_inside_workspace_still_works_and_dotdot_refused() {
+        let dir = tmpdir();
+        let c = AtomicBool::new(false);
+        // Caminho normal, com subdiretórios ainda inexistentes.
+        let out = execute(
+            "fs.write",
+            &json!({"path":"real/novo/sub/file.txt","content":"conteúdo"}),
+            &dir,
+            &c,
+        );
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("real/novo/sub/file.txt")).unwrap(),
+            "conteúdo"
+        );
+        // `..` continua recusado, inclusive fora do início do path.
+        for path in ["../escape.txt", "real/../../escape.txt"] {
+            let out = execute("fs.write", &json!({"path": path, "content": "x"}), &dir, &c);
+            assert!(out.is_error, "{path}: {}", out.content);
+        }
     }
 
     #[test]
@@ -787,6 +1054,140 @@ mod tests {
         );
         assert!(out.is_error);
         assert!(out.content.contains("timeout"));
+    }
+
+    /// Regressão (issue #10): saída acima do teto é interrompida rápido,
+    /// marcada com o motivo e nunca lida por inteiro (a saída devolvida
+    /// fica limitada ao clip de MAX_OUTPUT).
+    #[test]
+    fn shell_saida_acima_do_teto_mata_e_marca_motivo() {
+        let dir = tmpdir();
+        let c = AtomicBool::new(false);
+        let started = Instant::now();
+        let out = execute(
+            "shell.exec",
+            &json!({"command":"head -c 200000 /dev/zero | tr '\\0' x", "timeout_secs":5}),
+            &dir,
+            &c,
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "demorou {:?}",
+            started.elapsed()
+        );
+        assert!(out.is_error, "{}", out.content);
+        assert!(
+            out.content.contains("saída excedeu o teto"),
+            "{}",
+            out.content
+        );
+        assert!(out.content.contains("saída truncada"), "{}", out.content);
+        assert!(
+            out.content.len() <= MAX_OUTPUT + 1024,
+            "len={}",
+            out.content.len()
+        );
+    }
+
+    #[test]
+    fn shell_saida_pequena_continua_completa() {
+        let dir = tmpdir();
+        let c = AtomicBool::new(false);
+        let out = execute(
+            "shell.exec",
+            &json!({"command":"head -c 1000 /dev/zero | tr '\\0' x"}),
+            &dir,
+            &c,
+        );
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("exit Some(0)"), "{}", out.content);
+        assert!(!out.content.contains("truncada"), "{}", out.content);
+        assert!(!out.content.contains("excedeu o teto"), "{}", out.content);
+        assert!(out.content.matches('x').count() >= 1000, "{}", out.content);
+    }
+
+    fn pid_vivo(pid: i32) -> bool {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        let Some(end) = stat.rfind(')') else {
+            return false;
+        };
+        let state = stat[end + 1..].trim_start().chars().next().unwrap_or('?');
+        !matches!(state, 'Z' | 'X' | 'x')
+    }
+
+    fn assert_pid_morto(pid: i32) {
+        for _ in 0..50 {
+            if !pid_vivo(pid) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+        panic!("processo neto {pid} sobreviveu ao kill do grupo");
+    }
+
+    fn ler_pid_neto(dir: &Path) -> i32 {
+        let text =
+            std::fs::read_to_string(dir.join("neto.pid")).expect("neto.pid criado pelo comando");
+        text.trim().parse().expect("pid do neto válido")
+    }
+
+    /// Regressão (issue #10): neto em background (`sleep 30 &`) não
+    /// sobrevive ao timeout — o kill atinge o grupo, não só o `sh`.
+    #[test]
+    fn shell_timeout_mata_neto_em_background() {
+        let dir = tmpdir();
+        let c = AtomicBool::new(false);
+        let out = execute(
+            "shell.exec",
+            &json!({"command":"sleep 30 & echo $! > neto.pid; sleep 30", "timeout_secs":1}),
+            &dir,
+            &c,
+        );
+        assert!(out.is_error, "{}", out.content);
+        assert!(out.content.contains("timeout"), "{}", out.content);
+        assert_pid_morto(ler_pid_neto(&dir));
+    }
+
+    /// Regressão (issue #10): idem no cancelamento pelo usuário.
+    #[test]
+    fn shell_cancel_mata_neto_em_background() {
+        let dir = tmpdir();
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let cancel_thread = std::sync::Arc::clone(&cancel);
+        let dir_thread = dir.clone();
+        let handle = std::thread::spawn(move || {
+            execute(
+                "shell.exec",
+                &json!({"command":"sleep 30 & echo $! > neto.pid; sleep 30", "timeout_secs":10}),
+                &dir_thread,
+                &cancel_thread,
+            )
+        });
+        let mut neto: Option<i32> = None;
+        for _ in 0..50 {
+            if let Ok(text) = std::fs::read_to_string(dir.join("neto.pid")) {
+                if let Ok(pid) = text.trim().parse::<i32>() {
+                    neto = Some(pid);
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let neto = neto.expect("neto.pid não apareceu dentro do prazo");
+        cancel.store(true, Ordering::SeqCst);
+        let out = handle.join().expect("thread do shell.exec");
+        assert!(out.is_error, "{}", out.content);
+        assert!(
+            out.content.contains("cancelado pelo usuário"),
+            "{}",
+            out.content
+        );
+        assert_pid_morto(neto);
     }
 
     #[test]

@@ -19,6 +19,7 @@ import {
   proposalRequests,
   proposalSummary,
   questionAnswer,
+  sanitizeProposalForDisplay,
   secretNameFromRef,
   summarizeCurrentConfig,
   type AssistantChatMessage,
@@ -59,6 +60,20 @@ function errText(error: unknown): string {
 
 function formatNumber(value: number | null): string {
   return value === null ? '—' : value.toLocaleString('pt-BR');
+}
+
+/**
+ * "JSON completo" da proposta: serializa a cópia sanitizada, nunca a
+ * proposta crua — uma `api_key` literal vinda na proposta aparece só como
+ * marcador, enquanto `secret://`/`env://` continuam visíveis.
+ */
+export function ProposalJsonDetails({ proposal }: { proposal: AssistantProposal }) {
+  return (
+    <details className="assistant-proposal-json">
+      <summary>JSON completo</summary>
+      <pre>{JSON.stringify(sanitizeProposalForDisplay(proposal), null, 2)}</pre>
+    </details>
+  );
 }
 
 export function Assistant() {
@@ -157,15 +172,19 @@ export function Assistant() {
     composerRef.current?.focus();
   };
 
-  const sendText = async (rawText: string, opts?: { retry?: boolean }) => {
+  // Retorna `true` só quando o turno foi aceito e iniciado; vazio, thinking,
+  // desconectado ou texto bloqueado devolvem `false` sem enviar nada. Os
+  // handlers do compositor limpam o rascunho apenas no `true` — nos demais
+  // casos o texto fica na tela para o usuário continuar digitando.
+  const sendText = (rawText: string, opts?: { retry?: boolean }): boolean => {
     const text = rawText.trim();
-    if (!text || thinkingRef.current || !connected) return;
+    if (!text || thinkingRef.current || !connected) return false;
     // Portão de segredo: não envia, não entra no histórico — o rascunho fica
     // na tela para o usuário corrigir e usar o campo seguro da proposta.
     if (looksLikeSecret(text)) {
       setSecretBlocked(true);
       focusComposer();
-      return;
+      return false;
     }
     setSecretBlocked(false);
     if (!opts?.retry) {
@@ -178,52 +197,51 @@ export function Assistant() {
       ...historyRef.current,
       { role: 'user' as const, content: text },
     ].slice(-20);
-    try {
-      const raw = await bridge.rpc<unknown>('setup.chat', {
-        messages: history,
-        locale: 'pt-BR',
-      });
-      const parsed = parseAssistantReply(raw);
-      historyRef.current = [...history, { role: 'assistant', content: parsed.reply }];
-      setTurns((current) => [
-        ...current,
-        { id: nextTurnId(), role: 'assistant', content: parsed.reply, reply: parsed },
-      ]);
-      const secretNames = parsed.proposals
-        .filter((proposal) => proposal.kind === 'provider')
-        .map((proposal) =>
-          secretNameFromRef((proposal as Extract<AssistantProposal, { kind: 'provider' }>).provider.api_key),
-        )
-        .filter((name): name is string => name !== null);
-      if (secretNames.length > 0) void refreshSecretStatus(secretNames);
-    } catch (caught) {
-      setTurns((current) => [
-        ...current,
-        {
-          id: nextTurnId(),
-          role: 'error',
-          content: `Não foi possível falar com o assistente: ${errText(caught)}`,
-          retryText: text,
-        },
-      ]);
-    } finally {
-      setBusy(false);
-    }
+    void (async () => {
+      try {
+        const raw = await bridge.rpc<unknown>('setup.chat', {
+          messages: history,
+          locale: 'pt-BR',
+        });
+        const parsed = parseAssistantReply(raw);
+        historyRef.current = [...history, { role: 'assistant', content: parsed.reply }];
+        setTurns((current) => [
+          ...current,
+          { id: nextTurnId(), role: 'assistant', content: parsed.reply, reply: parsed },
+        ]);
+        const secretNames = parsed.proposals
+          .filter((proposal) => proposal.kind === 'provider')
+          .map((proposal) =>
+            secretNameFromRef((proposal as Extract<AssistantProposal, { kind: 'provider' }>).provider.api_key),
+          )
+          .filter((name): name is string => name !== null);
+        if (secretNames.length > 0) void refreshSecretStatus(secretNames);
+      } catch (caught) {
+        setTurns((current) => [
+          ...current,
+          {
+            id: nextTurnId(),
+            role: 'error',
+            content: `Não foi possível falar com o assistente: ${errText(caught)}`,
+            retryText: text,
+          },
+        ]);
+      } finally {
+        setBusy(false);
+      }
+    })();
+    return true;
   };
 
   const submitComposer = (event: FormEvent) => {
     event.preventDefault();
-    const text = draft;
-    if (!looksLikeSecret(text)) setDraft('');
-    void sendText(text);
+    if (sendText(draft)) setDraft('');
   };
 
   const onComposerKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      const text = draft;
-      if (!looksLikeSecret(text)) setDraft('');
-      void sendText(text);
+      if (sendText(draft)) setDraft('');
     }
   };
 
@@ -442,10 +460,7 @@ export function Assistant() {
             </div>
           ) : null}
 
-          <details className="assistant-proposal-json">
-            <summary>JSON completo</summary>
-            <pre>{JSON.stringify(proposal, null, 2)}</pre>
-          </details>
+          <ProposalJsonDetails proposal={proposal} />
 
           {state.error ? (
             <p className="field-error assistant-proposal-error" role="alert">

@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::Instant;
 
@@ -78,7 +78,7 @@ pub struct App {
     pub socket: PathBuf,
     pub store: Mutex<Store>,
     pub mcp: kai_mcp::McpManager,
-    pub broadcaster: Mutex<Vec<(u64, Sender<Frame>)>>,
+    pub broadcaster: Mutex<Vec<(u64, SyncSender<Frame>)>>,
     pub conn_seq: AtomicU64,
     pub approvals: Mutex<HashMap<String, Arc<Waiter>>>,
     pub runs: Mutex<HashMap<String, Arc<AtomicBool>>>,
@@ -289,10 +289,13 @@ impl App {
 
     pub fn broadcast(&self, frame: Frame) {
         let mut list = self.broadcaster.lock().unwrap();
-        list.retain(|(_, tx)| tx.send(frame.clone()).is_ok());
+        // try_send nunca bloqueia quem publica: canal cheio (cliente lento) ou
+        // receiver fechado (cliente morto) remove a conexão — o Sender sai da
+        // lista, o canal fecha e o writer daquela conexão termina sozinho.
+        list.retain(|(_, tx)| tx.try_send(frame.clone()).is_ok());
     }
 
-    pub fn register_connection(&self, id: u64, tx: Sender<Frame>) {
+    pub fn register_connection(&self, id: u64, tx: SyncSender<Frame>) {
         self.broadcaster.lock().unwrap().push((id, tx));
     }
 
@@ -936,7 +939,7 @@ fn build_registry(cfg: &Config, warnings: &mut Vec<String>) -> Registry {
     reg
 }
 
-/// Resolve a key: explicit `api_key` (secret:// or env:// or literal), then the
+/// Resolve a key: explicit `api_key` (secret:// or env://), then the
 /// preset's environment variables, then the generic `KAI_SECRET_<PRESET>`.
 fn resolve_key(
     p: &crate::config::ProviderCfg,
@@ -950,10 +953,19 @@ fn resolve_key(
             if ok {
                 return (k, true);
             }
-            warnings.push(format!(
-                "provedor '{}': api_key '{}' não resolveu",
-                p.name, spec
-            ));
+            if spec.starts_with("secret://") || spec.starts_with("env://") {
+                warnings.push(format!(
+                    "provedor '{}': api_key '{}' não resolveu",
+                    p.name, spec
+                ));
+            } else {
+                // Nunca ecoar o valor: uma spec fora de secret://|env:// seria
+                // a própria chave literal, se ecoada vazaria no aviso/log.
+                warnings.push(format!(
+                    "provedor '{}': api_key literal recusada (use secret://<nome> ou env://<VAR>)",
+                    p.name
+                ));
+            }
         }
     }
     for env in envs {
@@ -988,8 +1000,8 @@ pub(crate) fn resolved_key_for(p: &crate::config::ProviderCfg) -> Option<String>
     (ok && !key.is_empty()).then_some(key)
 }
 
-/// `secret://name` -> Secret Service / env, `env://VAR` -> env, anything else
-/// is treated as a literal (and only recommended for throwaway local setups).
+/// `secret://name` -> Secret Service / env, `env://VAR` -> env. Qualquer
+/// outra spec é recusada: nunca é tratada como literal nem ecoada.
 pub(crate) fn resolve_secret(spec: Option<&str>) -> (String, bool) {
     let Some(spec) = spec else {
         return (String::new(), false);
@@ -1025,7 +1037,7 @@ pub(crate) fn resolve_secret(spec: Option<&str>) -> (String, bool) {
             _ => (String::new(), false),
         };
     }
-    (spec.to_string(), true)
+    (String::new(), false)
 }
 
 pub fn cosine(a: &[f32], b: &[f32]) -> Option<f64> {
@@ -1043,4 +1055,29 @@ pub fn cosine(a: &[f32], b: &[f32]) -> Option<f64> {
         return None;
     }
     Some(dot / (na * nb))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_secret;
+
+    #[test]
+    fn resolve_secret_recusa_literal_sem_usar_o_valor() {
+        assert_eq!(
+            resolve_secret(Some("sk-LITERAL-NAO-USAR")),
+            (String::new(), false)
+        );
+        assert_eq!(resolve_secret(Some("")), (String::new(), false));
+        assert_eq!(resolve_secret(None), (String::new(), false));
+    }
+
+    #[test]
+    fn resolve_secret_aceita_env() {
+        std::env::set_var("KAI_TEST_RESOLVE_SECRET_VAR", "valor-do-env");
+        assert_eq!(
+            resolve_secret(Some("env://KAI_TEST_RESOLVE_SECRET_VAR")),
+            ("valor-do-env".to_string(), true)
+        );
+        std::env::remove_var("KAI_TEST_RESOLVE_SECRET_VAR");
+    }
 }

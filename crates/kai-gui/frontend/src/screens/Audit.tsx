@@ -21,6 +21,7 @@ import {
   Input,
   Panel,
   Select,
+  useLoadOnConnect,
   type BadgeTone,
 } from '../components/ui';
 import * as bridge from '../lib/bridge';
@@ -122,11 +123,9 @@ export function Audit() {
     }
   }, [limitText, play]);
 
-  useEffect(() => {
-    void refresh();
-    // Só na montagem: Atualizar relê com o limite corrente.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  // Na montagem e ao reconectar; o hook sempre chama a versão mais
+  // recente de `refresh`, então a releitura usa o limite corrente.
+  useLoadOnConnect(refresh);
 
   const kinds = useMemo(() => [ALL_KINDS, ...distinctKinds(records)], [records]);
   const filtered = useMemo(() => filterAudit(records, query, kind), [records, query, kind]);

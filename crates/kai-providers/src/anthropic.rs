@@ -1,12 +1,13 @@
 //! Anthropic Messages adapter (streaming).
 
 use crate::{
-    estimate_request, estimate_tokens, map_ureq_error, AuthStyle, Block, ChatRequest, Completion,
-    ErrorKind, ModelInfo, Provider, ProviderError, Role, StopReason, StreamEvent, Usage,
+    estimate_request, estimate_tokens, map_ureq_error, read_limited, read_limited_json, AuthStyle,
+    Block, ChatRequest, Completion, ErrorKind, ModelInfo, Provider, ProviderError, Role, SseLines,
+    StopReason, StreamEvent, Usage, MAX_RESPONSE_BYTES,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read};
+use std::io::BufReader;
 use std::time::Duration;
 
 pub struct Anthropic {
@@ -179,9 +180,7 @@ impl Provider for Anthropic {
         let resp = Self::request(url, &self.auth, &self.api_key, &self.extra_headers)
             .call()
             .map_err(map_ureq_error)?;
-        let v: Value = resp
-            .into_json()
-            .map_err(|e| ProviderError::new(ErrorKind::Server, e.to_string()))?;
+        let v: Value = read_limited_json(resp.into_reader(), MAX_RESPONSE_BYTES)?;
         Ok(parse_anthropic_models(&v)
             .into_iter()
             .filter(|i| keep(i))
@@ -244,21 +243,16 @@ impl Provider for Anthropic {
 
         let ctype = resp.header("content-type").unwrap_or("").to_string();
         if !ctype.contains("text/event-stream") {
-            let mut text = String::new();
-            resp.into_reader()
-                .take(16 * 1024 * 1024)
-                .read_to_string(&mut text)
+            let bytes = read_limited(resp.into_reader(), MAX_RESPONSE_BYTES)?;
+            let text = String::from_utf8(bytes)
                 .map_err(|e| ProviderError::new(ErrorKind::Transport, e.to_string()))?;
             return parse_full(&text, req);
         }
 
         let mut acc = Acc::default();
         let reader = BufReader::new(resp.into_reader());
-        for line in reader.lines() {
-            let line = match line {
-                Ok(l) => l,
-                Err(e) => return Err(ProviderError::new(ErrorKind::Transport, e.to_string())),
-            };
+        for line in SseLines::new(reader) {
+            let line = line?;
             let data = match line.strip_prefix("data:") {
                 Some(d) => d.trim(),
                 None => continue,
@@ -651,6 +645,24 @@ mod tests {
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].context_length, 262144);
         assert!(p.capabilities("kimi-k2.7-code").is_some());
+    }
+
+    #[test]
+    fn linha_sse_gigante_falha_como_transporte() {
+        // Linha única de 2 MiB (acima do teto de 1 MiB): falha como
+        // transporte, sem acumular a linha inteira (issue #15).
+        let mut body = String::from("data: {\"type\":\"content_block_delta\",\"delta\":");
+        body.push_str(&"a".repeat(2 * 1024 * 1024));
+        body.push_str("\n\n");
+        let (url, _h) = serve_once(200, "text/event-stream", &body);
+        let p = Anthropic::new("a", "key", "m").with_base_url(url);
+        let err = p.chat(&req(), &mut |_| {}).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Transport);
+        assert!(
+            err.message.contains(&crate::MAX_SSE_LINE_BYTES.to_string()),
+            "{}",
+            err.message
+        );
     }
 
     #[test]
