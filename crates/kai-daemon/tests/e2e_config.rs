@@ -162,7 +162,7 @@ fn config_get_never_returns_secret_values() {
     .replace(
         "providers:\n  - name: mock\n    kind: mock\n    model: mock\n",
         "providers:\n  - name: mock\n    kind: mock\n    model: mock\n\
-         \x20 - name: lit\n    kind: openai\n    api_key: sk-LITERAL-NAO-PODE-VAZAR\n    \
+         \x20 - name: hdr\n    kind: openai\n    \
          headers:\n      X-Token: HEADER-SECRETO\n\
          \x20 - name: ref\n    kind: openrouter\n    api_key: secret://or-key\n\
          \x20 - name: envref\n    kind: anthropic\n    api_key: env://KAI_TEST_NAO_EXISTE\n",
@@ -170,17 +170,16 @@ fn config_get_never_returns_secret_values() {
     let h = setup_with("get", Some(yaml), true);
     let v = h.call(methods::CONFIG_GET, json!({}));
     let text = v.to_string();
-    assert!(!text.contains("sk-LITERAL-NAO-PODE-VAZAR"), "{text}");
     assert!(!text.contains("HEADER-SECRETO"), "{text}");
     assert_eq!(v["path"], json!(h.config.display().to_string()));
     let providers = v["providers"].as_array().unwrap();
     let find = |n: &str| providers.iter().find(|p| p["name"] == n).unwrap().clone();
-    assert_eq!(find("lit")["api_key_ref"], "literal");
+    assert_eq!(find("hdr")["api_key_ref"], "");
     assert_eq!(find("ref")["api_key_ref"], "secret://or-key");
     assert_eq!(find("envref")["api_key_ref"], "env://KAI_TEST_NAO_EXISTE");
     assert_eq!(find("mock")["api_key_ref"], "");
-    assert!(find("lit").get("api_key").is_none());
-    assert_eq!(find("lit")["header_names"], json!(["X-Token"]));
+    assert!(find("hdr").get("api_key").is_none());
+    assert_eq!(find("hdr")["header_names"], json!(["X-Token"]));
     assert_eq!(v["policy"]["rules"][0]["effect"], "allow");
     for key in [
         "workspace",
@@ -504,6 +503,47 @@ fn daemon_reload_applies_file_changes() {
     std::fs::write(&h.config, "providers: [[[").unwrap();
     h.fail(methods::DAEMON_RELOAD, json!({}));
     assert!(h.provider_names().contains(&"extra".to_string()));
+}
+
+#[test]
+fn literal_api_key_rejected_on_load_and_reload_without_echoing() {
+    let literal = "sk-LITERAL-NAO-PODE-VAZAR";
+    // Load (startup): `load_or_init` valida e falha sem ecoar a chave.
+    {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("kai-e2e-cfg-{}-litload", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for sub in ["ws", "memory", "skills"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        let path = dir.join("config.yaml");
+        let yaml = base_yaml(&dir).replace(
+            "providers:\n  - name: mock\n    kind: mock\n    model: mock\n",
+            &format!(
+                "providers:\n  - name: mock\n    kind: mock\n    model: mock\n\
+                 \x20 - name: litload\n    kind: openai\n    api_key: {literal}\n"
+            ),
+        );
+        std::fs::write(&path, yaml).unwrap();
+        let err = Config::load_or_init(&path).unwrap_err();
+        let err_text = format!("{err:?}");
+        assert!(err_text.contains("api_key"), "{err_text}");
+        assert!(!err_text.contains(literal), "{err_text}");
+    }
+
+    // Reload: recusa e mantém a configuração viva, sem ecoar a chave.
+    let h = setup("reload-literal");
+    let mut text = h.file();
+    text = text.replace(
+        "providers:\n",
+        &format!("providers:\n  - name: litload\n    kind: openai\n    api_key: {literal}\n"),
+    );
+    std::fs::write(&h.config, text).unwrap();
+    let e = h.fail(methods::DAEMON_RELOAD, json!({}));
+    assert!(e.contains("api_key"), "{e}");
+    assert!(!e.contains(literal), "{e}");
+    assert!(!h.provider_names().contains(&"litload".to_string()));
+    assert!(h.provider_names().contains(&"mock".to_string()));
 }
 
 #[test]

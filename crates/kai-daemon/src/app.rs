@@ -936,7 +936,7 @@ fn build_registry(cfg: &Config, warnings: &mut Vec<String>) -> Registry {
     reg
 }
 
-/// Resolve a key: explicit `api_key` (secret:// or env:// or literal), then the
+/// Resolve a key: explicit `api_key` (secret:// or env://), then the
 /// preset's environment variables, then the generic `KAI_SECRET_<PRESET>`.
 fn resolve_key(
     p: &crate::config::ProviderCfg,
@@ -950,10 +950,19 @@ fn resolve_key(
             if ok {
                 return (k, true);
             }
-            warnings.push(format!(
-                "provedor '{}': api_key '{}' não resolveu",
-                p.name, spec
-            ));
+            if spec.starts_with("secret://") || spec.starts_with("env://") {
+                warnings.push(format!(
+                    "provedor '{}': api_key '{}' não resolveu",
+                    p.name, spec
+                ));
+            } else {
+                // Nunca ecoar o valor: uma spec fora de secret://|env:// seria
+                // a própria chave literal, se ecoada vazaria no aviso/log.
+                warnings.push(format!(
+                    "provedor '{}': api_key literal recusada (use secret://<nome> ou env://<VAR>)",
+                    p.name
+                ));
+            }
         }
     }
     for env in envs {
@@ -988,8 +997,8 @@ pub(crate) fn resolved_key_for(p: &crate::config::ProviderCfg) -> Option<String>
     (ok && !key.is_empty()).then_some(key)
 }
 
-/// `secret://name` -> Secret Service / env, `env://VAR` -> env, anything else
-/// is treated as a literal (and only recommended for throwaway local setups).
+/// `secret://name` -> Secret Service / env, `env://VAR` -> env. Qualquer
+/// outra spec é recusada: nunca é tratada como literal nem ecoada.
 pub(crate) fn resolve_secret(spec: Option<&str>) -> (String, bool) {
     let Some(spec) = spec else {
         return (String::new(), false);
@@ -1025,7 +1034,7 @@ pub(crate) fn resolve_secret(spec: Option<&str>) -> (String, bool) {
             _ => (String::new(), false),
         };
     }
-    (spec.to_string(), true)
+    (String::new(), false)
 }
 
 pub fn cosine(a: &[f32], b: &[f32]) -> Option<f64> {
@@ -1043,4 +1052,29 @@ pub fn cosine(a: &[f32], b: &[f32]) -> Option<f64> {
         return None;
     }
     Some(dot / (na * nb))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_secret;
+
+    #[test]
+    fn resolve_secret_recusa_literal_sem_usar_o_valor() {
+        assert_eq!(
+            resolve_secret(Some("sk-LITERAL-NAO-USAR")),
+            (String::new(), false)
+        );
+        assert_eq!(resolve_secret(Some("")), (String::new(), false));
+        assert_eq!(resolve_secret(None), (String::new(), false));
+    }
+
+    #[test]
+    fn resolve_secret_aceita_env() {
+        std::env::set_var("KAI_TEST_RESOLVE_SECRET_VAR", "valor-do-env");
+        assert_eq!(
+            resolve_secret(Some("env://KAI_TEST_RESOLVE_SECRET_VAR")),
+            ("valor-do-env".to_string(), true)
+        );
+        std::env::remove_var("KAI_TEST_RESOLVE_SECRET_VAR");
+    }
 }
