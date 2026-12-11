@@ -161,8 +161,16 @@ export function Tokens() {
   );
 
   const refreshAll = useCallback(async () => {
-    optDirtyRef.current = false;
-    await Promise.all([refreshStats(), refreshOpt(true)]);
+    // Atualizar/reconexão nunca apaga rascunho não salvo: `refreshOpt()` sem
+    // forçar mantém `optForm` sujo (mas atualiza `loadedOpt`) e o aviso
+    // deixa claro que o rascunho foi mantido — mesmo tom do Settings.
+    const hadDirtyOpt = optDirtyRef.current;
+    await Promise.all([refreshStats(), refreshOpt()]);
+    if (hadDirtyOpt) {
+      setOptNotice(
+        'Configuração recarregada. Suas alterações não salvas na compressão foram mantidas; salve-as ou descarte-as para voltar ao valor do daemon.',
+      );
+    }
   }, [refreshOpt, refreshStats]);
 
   useLoadOnConnect(refreshAll);
@@ -202,6 +210,7 @@ export function Tokens() {
     optDirtyRef.current = false;
     setOptForm({ ...loadedOpt });
     setOptError('');
+    setOptNotice('');
   };
 
   const install = async (what: 'headroom' | 'ponytail') => {
