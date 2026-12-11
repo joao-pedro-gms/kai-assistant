@@ -1,7 +1,8 @@
 import { renderToString } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import type { AssistantProposal } from '../lib/assistant';
 import { AppProvider } from '../lib/store';
-import { Assistant } from './Assistant';
+import { Assistant, ProposalJsonDetails } from './Assistant';
 import { Onboarding } from './Onboarding';
 import { Settings } from './Settings';
 
@@ -32,6 +33,27 @@ describe('smoke · Assistente de configuração (SSR)', () => {
   it('Configurações tem o atalho para o assistente', () => {
     const html = render(<Settings />);
     expect(html).toContain('Configurar com o assistente');
+  });
+
+  it('JSON completo mascara api_key literal e mantém secret:// visível', () => {
+    const literal: AssistantProposal = {
+      id: 'p1',
+      kind: 'provider',
+      provider: { name: 'x', kind: 'openai', api_key: 'sk-1234567890abcdef1234' },
+      summary: '',
+    };
+    const literalHtml = render(<ProposalJsonDetails proposal={literal} />);
+    expect(literalHtml).toContain('JSON completo');
+    expect(literalHtml).not.toContain('sk-1234567890abcdef1234');
+    expect(literalHtml).toContain('chave literal na proposta — omitida');
+
+    const reference: AssistantProposal = {
+      ...literal,
+      provider: { name: 'x', kind: 'openai', api_key: 'secret://openai' },
+    };
+    const referenceHtml = render(<ProposalJsonDetails proposal={reference} />);
+    expect(referenceHtml).toContain('secret://openai');
+    expect(referenceHtml).not.toContain('omitida');
   });
 
   it('onboarding oferece conversar com o assistente na tela inicial', () => {

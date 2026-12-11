@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ASSISTANT_STARTER_CHIPS,
   ASSISTANT_WELCOME,
+  LITERAL_API_KEY_MARKER,
   configChecklist,
   looksLikeSecret,
   parseAssistantReply,
@@ -10,6 +11,7 @@ import {
   proposalRequests,
   proposalSummary,
   questionAnswer,
+  sanitizeProposalForDisplay,
   secretNameFromRef,
   summarizeCurrentConfig,
   type AssistantProposal,
@@ -219,6 +221,81 @@ describe('assistant · questionAnswer e proposalSummary', () => {
     expect(policy[0].key).toBe('regra 1');
     expect(policy[0].value).toContain('shell.exec');
     expect(policy[0].value).toContain('ask');
+  });
+});
+
+describe('assistant · api_key literal não vaza na exibição', () => {
+  const literalKey = 'sk-1234567890abcdef1234';
+
+  const providerWith = (apiKey: string): AssistantProposal => ({
+    id: 'p1',
+    kind: 'provider',
+    provider: { name: 'x', kind: 'openai', model: 'gpt-4o-mini', api_key: apiKey },
+    summary: '',
+  });
+
+  it('marcador é o texto combinado para chave literal omitida', () => {
+    expect(LITERAL_API_KEY_MARKER).toBe('chave literal na proposta — omitida');
+  });
+
+  it('resumo mascara a chave literal e não contém o valor', () => {
+    const rows = proposalSummary(providerWith(literalKey));
+    expect(rows).toContainEqual({ key: 'chave', value: LITERAL_API_KEY_MARKER });
+    expect(JSON.stringify(rows)).not.toContain(literalKey);
+  });
+
+  it('resumo preserva secret:// e env:// visíveis como hoje', () => {
+    expect(proposalSummary(providerWith('secret://openai'))).toContainEqual({
+      key: 'chave',
+      value: 'secret://openai',
+    });
+    expect(proposalSummary(providerWith('env://OPENAI_API_KEY'))).toContainEqual({
+      key: 'chave',
+      value: 'env://OPENAI_API_KEY',
+    });
+  });
+
+  it('JSON sanitizado troca o literal pelo marcador, sem conter a chave, e não muta a proposta', () => {
+    const proposal = providerWith(literalKey);
+    const json = JSON.stringify(sanitizeProposalForDisplay(proposal), null, 2);
+    expect(json).not.toContain(literalKey);
+    expect(json).toContain(LITERAL_API_KEY_MARKER);
+    expect(json).toContain('"name": "x"');
+    if (proposal.kind === 'provider') {
+      expect(proposal.provider.api_key).toBe(literalKey);
+    }
+  });
+
+  it('JSON sanitizado preserva secret:// e env://', () => {
+    expect(sanitizeProposalForDisplay(providerWith('secret://openai'))).toMatchObject({
+      provider: { api_key: 'secret://openai' },
+    });
+    expect(sanitizeProposalForDisplay(providerWith('env://OPENAI_API_KEY'))).toMatchObject({
+      provider: { api_key: 'env://OPENAI_API_KEY' },
+    });
+  });
+
+  it('mascara também api_key_ref e api_key aninhada em campo extra/objeto', () => {
+    const byRef: AssistantProposal = {
+      id: 'p2',
+      kind: 'provider',
+      provider: { name: 'x', kind: 'openai', api_key_ref: literalKey },
+      summary: '',
+    };
+    expect(JSON.stringify(proposalSummary(byRef))).not.toContain(literalKey);
+    expect(JSON.stringify(sanitizeProposalForDisplay(byRef))).not.toContain(literalKey);
+    expect(JSON.stringify(sanitizeProposalForDisplay(byRef))).toContain(LITERAL_API_KEY_MARKER);
+
+    const nested: AssistantProposal = {
+      id: 'p3',
+      kind: 'provider',
+      provider: { name: 'x', kind: 'openai', auth: { api_key: literalKey } },
+      summary: '',
+    };
+    expect(JSON.stringify(proposalSummary(nested))).not.toContain(literalKey);
+    expect(JSON.stringify(proposalSummary(nested))).toContain(LITERAL_API_KEY_MARKER);
+    expect(JSON.stringify(sanitizeProposalForDisplay(nested))).not.toContain(literalKey);
+    expect(JSON.stringify(sanitizeProposalForDisplay(nested))).toContain(LITERAL_API_KEY_MARKER);
   });
 });
 

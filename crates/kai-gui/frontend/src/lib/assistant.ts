@@ -129,6 +129,55 @@ function isSecretRef(value: string): boolean {
   return trimmed.startsWith('secret://') || trimmed.startsWith('env://');
 }
 
+/** Marcador exibido no lugar de uma chave literal vinda na proposta. */
+export const LITERAL_API_KEY_MARKER = 'chave literal na proposta — omitida';
+
+function isApiKeyField(key: string): boolean {
+  return key === 'api_key' || key === 'api_key_ref';
+}
+
+/** Valor presente de `api_key`/`api_key_ref` que não é referência `secret://`/`env://`. */
+function isLiteralApiKey(value: unknown): boolean {
+  if (value === null || value === undefined) return false;
+  if (typeof value === 'string') return value.trim() !== '' && !isSecretRef(value);
+  return true;
+}
+
+/** Exibição de um campo de chave: referência fica visível; literal vira o marcador. */
+function apiKeyDisplayValue(value: unknown): string {
+  if (typeof value === 'string' && isSecretRef(value)) return value;
+  if (!isLiteralApiKey(value)) return summaryValue(value);
+  return LITERAL_API_KEY_MARKER;
+}
+
+/** Cópia recursiva com `api_key`/`api_key_ref` literais trocados pelo marcador. */
+function sanitizeForDisplay(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => sanitizeForDisplay(item));
+  if (isRecord(value)) {
+    const proto: unknown = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return value;
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      out[key] =
+        isApiKeyField(key) && isLiteralApiKey(entry)
+          ? LITERAL_API_KEY_MARKER
+          : sanitizeForDisplay(entry);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Cópia da proposta segura para exibição (resumo e "JSON completo"): todo
+ * `api_key`/`api_key_ref` literal — inclusive aninhado — vira
+ * `LITERAL_API_KEY_MARKER`; referências `secret://`/`env://` ficam visíveis.
+ * A proposta original não é mutada e o envio continua via `cleanProvider`.
+ */
+export function sanitizeProposalForDisplay(proposal: AssistantProposal): AssistantProposal {
+  return sanitizeForDisplay(proposal) as AssistantProposal;
+}
+
 /**
  * Cópia limpa do provedor para `config.provider_upsert`: textos aparados,
  * vazios omitidos (o daemon preserva o que já existe no arquivo) e
@@ -248,13 +297,14 @@ export interface ProposalSummaryRow {
   value: string;
 }
 
-function summaryValue(value: unknown): string {
+function summaryValue(value: unknown, fieldKey?: string): string {
+  if (fieldKey !== undefined && isApiKeyField(fieldKey)) return apiKeyDisplayValue(value);
   if (value === null || value === undefined) return '—';
   if (typeof value === 'string') return value === '' ? '—' : value;
   if (typeof value === 'number') return value.toLocaleString('pt-BR');
   if (typeof value === 'boolean') return value ? 'sim' : 'não';
   if (Array.isArray(value)) return value.map((item) => summaryValue(item)).join(', ');
-  return JSON.stringify(value) ?? String(value);
+  return JSON.stringify(sanitizeForDisplay(value)) ?? String(value);
 }
 
 const SECTION_ROW_LABELS: Record<string, string> = {
@@ -296,7 +346,8 @@ function ruleSummary(rule: Record<string, unknown>): string {
  * Resumo legível da proposta (chave → valor, para a tela mostrar em mono):
  * a seção vira um par por campo do objeto (ou o valor escalar, ex.:
  * workspace), o provedor lista os campos presentes, o projeto nome/caminho
- * e a política uma linha por regra.
+ * e a política uma linha por regra. `api_key` literal é mascarada com
+ * `LITERAL_API_KEY_MARKER`; `secret://`/`env://` continuam visíveis.
  */
 export function proposalSummary(proposal: AssistantProposal): ProposalSummaryRow[] {
   switch (proposal.kind) {
@@ -304,7 +355,7 @@ export function proposalSummary(proposal: AssistantProposal): ProposalSummaryRow
       if (isRecord(proposal.value)) {
         return Object.entries(proposal.value).map(([key, value]) => ({
           key: SECTION_ROW_LABELS[key] ?? key,
-          value: summaryValue(value),
+          value: summaryValue(value, key),
         }));
       }
       return [{ key: SECTION_ROW_LABELS[proposal.section] ?? proposal.section, value: summaryValue(proposal.value) }];
@@ -316,12 +367,12 @@ export function proposalSummary(proposal: AssistantProposal): ProposalSummaryRow
         if (value === undefined || value === null) continue;
         if (typeof value === 'string' && value.trim() === '') continue;
         if (Array.isArray(value) && value.length === 0) continue;
-        rows.push({ key: PROVIDER_ROW_LABELS[key] ?? key, value: summaryValue(value) });
+        rows.push({ key: PROVIDER_ROW_LABELS[key] ?? key, value: summaryValue(value, key) });
       }
       for (const [key, value] of Object.entries(proposal.provider)) {
         if (['name', 'kind', 'model', 'base_url', 'api_key', 'models'].includes(key)) continue;
         if (typeof value === 'string' && value.trim() === '') continue;
-        rows.push({ key: PROVIDER_ROW_LABELS[key] ?? key, value: summaryValue(value) });
+        rows.push({ key: PROVIDER_ROW_LABELS[key] ?? key, value: summaryValue(value, key) });
       }
       return rows;
     }

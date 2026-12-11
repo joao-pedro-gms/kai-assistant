@@ -19,6 +19,7 @@ import {
   proposalRequests,
   proposalSummary,
   questionAnswer,
+  sanitizeProposalForDisplay,
   secretNameFromRef,
   summarizeCurrentConfig,
   type AssistantChatMessage,
@@ -59,6 +60,20 @@ function errText(error: unknown): string {
 
 function formatNumber(value: number | null): string {
   return value === null ? '—' : value.toLocaleString('pt-BR');
+}
+
+/**
+ * "JSON completo" da proposta: serializa a cópia sanitizada, nunca a
+ * proposta crua — uma `api_key` literal vinda na proposta aparece só como
+ * marcador, enquanto `secret://`/`env://` continuam visíveis.
+ */
+export function ProposalJsonDetails({ proposal }: { proposal: AssistantProposal }) {
+  return (
+    <details className="assistant-proposal-json">
+      <summary>JSON completo</summary>
+      <pre>{JSON.stringify(sanitizeProposalForDisplay(proposal), null, 2)}</pre>
+    </details>
+  );
 }
 
 export function Assistant() {
@@ -442,10 +457,7 @@ export function Assistant() {
             </div>
           ) : null}
 
-          <details className="assistant-proposal-json">
-            <summary>JSON completo</summary>
-            <pre>{JSON.stringify(proposal, null, 2)}</pre>
-          </details>
+          <ProposalJsonDetails proposal={proposal} />
 
           {state.error ? (
             <p className="field-error assistant-proposal-error" role="alert">
