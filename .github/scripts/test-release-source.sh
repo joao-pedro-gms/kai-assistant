@@ -64,12 +64,16 @@ git tag v1.2.3 "$GITHUB_SHA"
 accept v1.2.3 "$GITHUB_SHA" # tag leve
 git tag -d v1.2.3 >/dev/null
 git tag -a v1.2.3 -m 'Tag de teste' "$GITHUB_SHA"
-(
-  GITHUB_EVENT_NAME=push
-  GITHUB_REF=refs/tags/v1.2.3
-  GITHUB_SHA=$(git rev-parse refs/tags/v1.2.3)
-  accept v1.2.3 "$RELEASE_BUILD_SHA" # tag anotada
-)
+saved_event_name=$GITHUB_EVENT_NAME
+saved_ref=$GITHUB_REF
+saved_sha=$GITHUB_SHA
+GITHUB_EVENT_NAME=push
+GITHUB_REF=refs/tags/v1.2.3
+GITHUB_SHA=$(git rev-parse refs/tags/v1.2.3)
+accept v1.2.3 "$RELEASE_BUILD_SHA" # tag anotada
+GITHUB_EVENT_NAME=$saved_event_name
+GITHUB_REF=$saved_ref
+GITHUB_SHA=$saved_sha
 git tag -d v1.2.3 >/dev/null
 
 (RELEASE_BUILD_SHA=$original reject 'diverge da tag ou do commit compilado' prepare)

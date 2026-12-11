@@ -46,6 +46,22 @@ check_shell_syntax() {
   done
 }
 
+check_shellcheck() {
+  if ! command -v shellcheck >/dev/null 2>&1; then
+    echo "ERRO: shellcheck nao encontrado no PATH; instale o pacote shellcheck para executar esta etapa." >&2
+    return 1
+  fi
+  local files=()
+  shopt -s nullglob
+  files=(scripts/*.sh .github/scripts/*.sh packaging/make-source.sh .claude/hooks/*.sh)
+  shopt -u nullglob
+  if ((${#files[@]} == 0)); then
+    echo "ERRO: nenhum script encontrado para o shellcheck."
+    return 1
+  fi
+  shellcheck -x -S warning "${files[@]}"
+}
+
 validate_yaml() {
   if ! python3 -c 'import yaml' >/dev/null 2>&1; then
     echo "ERRO: PyYAML nao disponivel para python3 (import yaml falhou); instale o pacote PyYAML para validar os arquivos YAML." >&2
@@ -83,6 +99,7 @@ run_step "cargo clippy --workspace --all-targets --locked -- -D warnings" cargo 
 run_step "cargo test --workspace --locked" cargo test --workspace --locked
 run_step "cargo build --release --locked --bins" cargo build --release --locked --bins
 run_step "bash -n (sintaxe dos scripts shell)" check_shell_syntax
+run_step "shellcheck -x -S warning (scripts shell)" check_shellcheck
 run_step "bash .github/scripts/test-release-source.sh" bash .github/scripts/test-release-source.sh
 run_step "python3/yaml (.github/workflows/*.yml, examples/config.yaml)" validate_yaml
 
