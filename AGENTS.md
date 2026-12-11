@@ -4,12 +4,7 @@ Rust workspace (16 crates). Agente de IA local-first: daemon central + clientes 
 
 ## Comandos (ordem do CI, pare no 1º erro)
 
-```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-cargo build --release --locked --bins
-```
+Gate completo: `bash scripts/check.sh` — fonte única do CI local (fmt, clippy, testes, build release, sintaxe shell, release-source e YAML; respeita `CARGO_BUILD_JOBS` do ambiente).
 
 Focado: `cargo test -p <crate> --locked [nome_do_teste]`. GUI: `cargo test -p kai-gui --locked` cobre só os testes Rust do backend Tauri (bridge/prefs/sons — não abre janela); os testes de UI do frontend são vitest/tsc em `crates/kai-gui/frontend` (`npm test` / `npm run build`), também sem janela.
 

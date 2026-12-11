@@ -34,14 +34,5 @@ jobs:
       - name: Cache do Cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Formatação
-        run: cargo fmt --all -- --check
-
-      - name: Clippy (warnings como erro)
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      - name: Testes
-        run: cargo test --workspace --locked
-
-      - name: Build release (binários)
-        run: cargo build --release --locked --bins
+      - name: Check completo
+        run: bash scripts/check.sh
