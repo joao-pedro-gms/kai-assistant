@@ -92,33 +92,7 @@ jobs:
         shell: bash
         env:
           TAG: ${{ needs.verify.outputs.tag }}
-        run: |
-          VER="${TAG#v}"
-          ROOT="kai-assistant-${VER}-x86_64-linux"
-          STAGE="${RUNNER_TEMP}/${ROOT}"
-          mkdir -p "${STAGE}/usr/bin" \
-                   "${STAGE}/usr/lib/systemd/user" \
-                   "${STAGE}/usr/share/applications" \
-                   "${STAGE}/usr/share/icons/hicolor/scalable/apps" \
-                   "${STAGE}/usr/share/doc/kai-assistant"
-          install -Dm755 target/release/kai "${STAGE}/usr/bin/kai"
-          install -Dm755 target/release/kai-daemon "${STAGE}/usr/bin/kai-daemon"
-          install -Dm755 target/release/kai-gui "${STAGE}/usr/bin/kai-gui"
-          install -Dm644 packaging/kai-daemon.service "${STAGE}/usr/lib/systemd/user/kai-daemon.service"
-          install -Dm644 packaging/kai.desktop "${STAGE}/usr/share/applications/kai.desktop"
-          install -Dm644 packaging/kai.svg "${STAGE}/usr/share/icons/hicolor/scalable/apps/kai.svg"
-          for f in README.md SPEC.md ARCHITECTURE.md ROADMAP.md LICENSE; do
-            install -Dm644 "$f" "${STAGE}/usr/share/doc/kai-assistant/$f"
-          done
-          for f in crates/kai-gui/frontend/public/fonts/*-OFL.txt; do
-            [ -e "$f" ] || continue
-            install -Dm644 "$f" "${STAGE}/usr/share/doc/kai-assistant/$(basename "$f")"
-          done
-          install -Dm644 examples/config.yaml "${STAGE}/usr/share/doc/kai-assistant/config.example.yaml"
-          mkdir -p dist
-          tar -czf "dist/${ROOT}.tar.gz" -C "${RUNNER_TEMP}" "${ROOT}"
-          cd dist && sha256sum ./*.tar.gz > sha256sums.txt
-          ls -lh
+        run: bash .github/scripts/make-dist.sh tar "$TAG" ""
 
       - uses: actions/upload-artifact@v4
         with:
@@ -185,12 +159,7 @@ jobs:
 
       - name: Checksums de tudo
         shell: bash
-        run: |
-          cd dist
-          # sha256sums.txt do tarball já vem do job build; adiciona o pacote Arch se faltar.
-          grep -q '\.pkg\.tar\.zst' sha256sums.txt 2>/dev/null || sha256sum ./*.pkg.tar.zst >> sha256sums.txt || true
-          ls -lh
-          cat sha256sums.txt
+        run: bash .github/scripts/make-dist.sh checksums dist
 
       - name: Confirmar ou criar a tag da fonte compilada
         shell: bash
