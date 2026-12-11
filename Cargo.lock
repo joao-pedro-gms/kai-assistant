@@ -2335,7 +2335,7 @@ dependencies = [
 
 [[package]]
 name = "kai-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2349,7 +2349,7 @@ dependencies = [
 
 [[package]]
 name = "kai-client"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "kai-protocol",
@@ -2358,7 +2358,7 @@ dependencies = [
 
 [[package]]
 name = "kai-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "kai-policy",
@@ -2370,7 +2370,7 @@ dependencies = [
 
 [[package]]
 name = "kai-daemon"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2394,7 +2394,7 @@ dependencies = [
 
 [[package]]
 name = "kai-gui"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "kai-client",
@@ -2410,7 +2410,7 @@ dependencies = [
 
 [[package]]
 name = "kai-mcp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "kai-client",
@@ -2421,7 +2421,7 @@ dependencies = [
 
 [[package]]
 name = "kai-memory"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -2431,11 +2431,11 @@ dependencies = [
 
 [[package]]
 name = "kai-motion"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "kai-policy"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -2445,7 +2445,7 @@ dependencies = [
 
 [[package]]
 name = "kai-protocol"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2453,7 +2453,7 @@ dependencies = [
 
 [[package]]
 name = "kai-providers"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "kai-protocol",
  "serde",
@@ -2465,7 +2465,7 @@ dependencies = [
 
 [[package]]
 name = "kai-store"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2478,7 +2478,7 @@ dependencies = [
 
 [[package]]
 name = "kai-tokens"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2486,7 +2486,7 @@ dependencies = [
 
 [[package]]
 name = "kai-tools"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "kai-protocol",
@@ -2498,7 +2498,7 @@ dependencies = [
 
 [[package]]
 name = "kai-tui"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -2514,7 +2514,7 @@ dependencies = [
 
 [[package]]
 name = "kai-widgets"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
