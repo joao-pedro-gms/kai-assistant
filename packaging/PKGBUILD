@@ -1,6 +1,6 @@
 # Maintainer: kAI Assistant contributors
 pkgname=kai-assistant
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="Agente de IA local com daemon, CLI, TUI e GUI para Linux (Wayland/KDE)"
 arch=('x86_64' 'aarch64')
