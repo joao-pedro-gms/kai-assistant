@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::Instant;
 
@@ -78,7 +78,7 @@ pub struct App {
     pub socket: PathBuf,
     pub store: Mutex<Store>,
     pub mcp: kai_mcp::McpManager,
-    pub broadcaster: Mutex<Vec<(u64, Sender<Frame>)>>,
+    pub broadcaster: Mutex<Vec<(u64, SyncSender<Frame>)>>,
     pub conn_seq: AtomicU64,
     pub approvals: Mutex<HashMap<String, Arc<Waiter>>>,
     pub runs: Mutex<HashMap<String, Arc<AtomicBool>>>,
@@ -289,10 +289,13 @@ impl App {
 
     pub fn broadcast(&self, frame: Frame) {
         let mut list = self.broadcaster.lock().unwrap();
-        list.retain(|(_, tx)| tx.send(frame.clone()).is_ok());
+        // try_send nunca bloqueia quem publica: canal cheio (cliente lento) ou
+        // receiver fechado (cliente morto) remove a conexão — o Sender sai da
+        // lista, o canal fecha e o writer daquela conexão termina sozinho.
+        list.retain(|(_, tx)| tx.try_send(frame.clone()).is_ok());
     }
 
-    pub fn register_connection(&self, id: u64, tx: Sender<Frame>) {
+    pub fn register_connection(&self, id: u64, tx: SyncSender<Frame>) {
         self.broadcaster.lock().unwrap().push((id, tx));
     }
 
