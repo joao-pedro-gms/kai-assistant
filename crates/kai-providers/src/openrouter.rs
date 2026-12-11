@@ -21,13 +21,12 @@
 
 use crate::openai::{parse_generated_images, parse_transcription, OpenAiCompat};
 use crate::{
-    map_ureq_error, Block, ChatRequest, Completion, ErrorKind, GeneratedImage, ImageRequest,
-    ModelCaps, ModelInfo, Provider, ProviderError, RerankHit, StopReason, StreamEvent,
-    Transcription, TtsRequest,
+    map_ureq_error, read_limited, read_limited_json, Block, ChatRequest, Completion, ErrorKind,
+    GeneratedImage, ImageRequest, ModelCaps, ModelInfo, Provider, ProviderError, RerankHit,
+    StopReason, StreamEvent, Transcription, TtsRequest, MAX_RESPONSE_BYTES,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::io::Read;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -72,8 +71,7 @@ impl OpenRouter {
             .authorize(self.inner.agent().get(url))
             .call()
             .map_err(map_ureq_error)?;
-        resp.into_json()
-            .map_err(|e| ProviderError::new(ErrorKind::Server, e.to_string()))
+        read_limited_json(resp.into_reader(), MAX_RESPONSE_BYTES)
     }
 
     fn post_json(&self, url: &str, body: Value) -> Result<Value, ProviderError> {
@@ -84,10 +82,10 @@ impl OpenRouter {
             .send_json(body)
             .map_err(map_ureq_error)?;
         let ctype = resp.header("content-type").unwrap_or("").to_string();
-        let mut text = String::new();
-        resp.into_reader()
-            .take(64 * 1024 * 1024)
-            .read_to_string(&mut text)
+        // Mesmo teto de antes (64 MiB), agora com erro explícito ao passar
+        // dele em vez de truncar o corpo em silêncio.
+        let bytes = read_limited(resp.into_reader(), 64 * 1024 * 1024)?;
+        let text = String::from_utf8(bytes)
             .map_err(|e| ProviderError::new(ErrorKind::Transport, e.to_string()))?;
         let v: Value = serde_json::from_str(&text).map_err(|e| {
             ProviderError::new(

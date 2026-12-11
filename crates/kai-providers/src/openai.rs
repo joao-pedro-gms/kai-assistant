@@ -2,13 +2,14 @@
 //! endpoint: OpenRouter, vLLM, llama.cpp server, LM Studio, etc.
 
 use crate::{
-    estimate_request, estimate_tokens, map_ureq_error, AuthStyle, Block, ChatRequest, Completion,
-    ErrorKind, GeneratedImage, ImageRequest, Message, ModelInfo, Provider, ProviderError, Role,
-    StopReason, StreamEvent, Transcription, TtsRequest, Usage,
+    estimate_request, estimate_tokens, map_ureq_error, read_limited, read_limited_json, AuthStyle,
+    Block, ChatRequest, Completion, ErrorKind, GeneratedImage, ImageRequest, Message, ModelInfo,
+    Provider, ProviderError, Role, SseLines, StopReason, StreamEvent, Transcription, TtsRequest,
+    Usage, MAX_RESPONSE_BYTES,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufReader, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
 use std::time::Duration;
 use url::{Host, Url};
@@ -237,11 +238,8 @@ impl Provider for OpenAiCompat {
         if ctype.contains("text/event-stream") {
             let mut acc = Acc::default();
             let reader = BufReader::new(resp.into_reader());
-            for line in reader.lines() {
-                let line = match line {
-                    Ok(l) => l,
-                    Err(e) => return Err(ProviderError::new(ErrorKind::Transport, e.to_string())),
-                };
+            for line in SseLines::new(reader) {
+                let line = line?;
                 let data = match line.strip_prefix("data:") {
                     Some(d) => d.trim(),
                     None => continue,
@@ -263,10 +261,8 @@ impl Provider for OpenAiCompat {
             }
             Ok(acc.finish(req))
         } else {
-            let mut text = String::new();
-            resp.into_reader()
-                .take(16 * 1024 * 1024)
-                .read_to_string(&mut text)
+            let bytes = read_limited(resp.into_reader(), MAX_RESPONSE_BYTES)?;
+            let text = String::from_utf8(bytes)
                 .map_err(|e| ProviderError::new(ErrorKind::Transport, e.to_string()))?;
             let v: Value = serde_json::from_str(&text).map_err(|e| {
                 ProviderError::new(ErrorKind::Server, format!("resposta não-JSON: {e}: {text}"))
@@ -326,9 +322,7 @@ impl Provider for OpenAiCompat {
             .authorize(self.agent().get(&url))
             .call()
             .map_err(map_ureq_error)?;
-        let v: Value = resp
-            .into_json()
-            .map_err(|e| ProviderError::new(ErrorKind::Server, e.to_string()))?;
+        let v: Value = read_limited_json(resp.into_reader(), MAX_RESPONSE_BYTES)?;
         let mut out = Vec::new();
         if let Some(arr) = v.get("data").and_then(|d| d.as_array()) {
             for m in arr {
@@ -368,9 +362,7 @@ impl Provider for OpenAiCompat {
             .set("content-type", "application/json")
             .send_json(body)
             .map_err(map_ureq_error)?;
-        let v: Value = resp
-            .into_json()
-            .map_err(|e| ProviderError::new(ErrorKind::Server, e.to_string()))?;
+        let v: Value = read_limited_json(resp.into_reader(), MAX_RESPONSE_BYTES)?;
         parse_embeddings(&v)
     }
 
@@ -453,9 +445,7 @@ impl Provider for OpenAiCompat {
             .set("content-type", "application/json")
             .send_json(body)
             .map_err(map_ureq_error)?;
-        let v: Value = resp
-            .into_json()
-            .map_err(|e| ProviderError::new(ErrorKind::Server, e.to_string()))?;
+        let v: Value = read_limited_json(resp.into_reader(), MAX_RESPONSE_BYTES)?;
         Ok(parse_generated_images(&v, req))
     }
 }
@@ -1271,6 +1261,24 @@ mod tests {
             }
             Err(e) => panic!("example.com deveria ser aceito: {}", e.message),
         }
+    }
+
+    #[test]
+    fn linha_sse_gigante_falha_como_transporte() {
+        // Linha única de 2 MiB (acima do teto de 1 MiB): falha como
+        // transporte, sem acumular a linha inteira (issue #15).
+        let mut body = String::from("data: {\"choices\":[{\"delta\":{\"content\":\"");
+        body.push_str(&"a".repeat(2 * 1024 * 1024));
+        body.push_str("\"}}]}\n\n");
+        let (url, _h) = serve_once(200, "text/event-stream", &body);
+        let p = OpenAiCompat::new("t", url, "", "m");
+        let err = p.chat(&req(), &mut |_| {}).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Transport);
+        assert!(
+            err.message.contains(&crate::MAX_SSE_LINE_BYTES.to_string()),
+            "{}",
+            err.message
+        );
     }
 
     #[test]
