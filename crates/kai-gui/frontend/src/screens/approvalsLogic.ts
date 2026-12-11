@@ -31,8 +31,13 @@ export function decideParams(
   return { approval_id: approvalId, decision, scope };
 }
 
-function riskFromText(text: string): Risk | null {
-  const normalized = text.toLowerCase();
+/**
+ * Lê um campo estruturado de risco/decisão vindo do daemon (ex.:
+ * `risk: 'allow'`, `decision: 'deny'`). Só valores desses campos passam
+ * por aqui — nunca texto livre.
+ */
+function riskFromStructuredValue(value: string): Risk | null {
+  const normalized = value.toLowerCase();
   if (/\b(deny|denied|block|bloquea\w*|negar|negado)\b/.test(normalized)) return 'deny';
   if (/\b(allow|permit\w*|autoriz\w*)\b/.test(normalized)) return 'allow';
   if (/\b(ask|perguntar|confirm\w*)\b/.test(normalized)) return 'ask';
@@ -41,19 +46,17 @@ function riskFromText(text: string): Risk | null {
 
 /**
  * Risco exibido no carimbo. O `ApprovalInfo` atual não traz campo de risco:
- * lê campos futuros (`decision`/`risk`/`classification`, se vierem), depois
- * o texto do resumo e, na dúvida, classifica como `ask` — afinal, estar
- * pendente significa que a política mandou perguntar.
+ * só campos estruturados (`decision`/`risk`/`classification`/`level`, se
+ * vierem do daemon) definem o carimbo. `summary`/`tool`/`state` são o
+ * texto da ação pedida, não o veredito da política — um resumo com
+ * "allow access…" não significa `allow`. Na dúvida, classifica como
+ * `ask` — afinal, estar pendente significa que a política mandou perguntar.
  */
 export function riskOf(approval: ApprovalInfo): Risk {
-  const candidates: string[] = [];
   for (const key of ['decision', 'risk', 'classification', 'level']) {
     const value = approval[key];
-    if (typeof value === 'string') candidates.push(value);
-  }
-  candidates.push(approval.summary, approval.tool, approval.state);
-  for (const candidate of candidates) {
-    const risk = riskFromText(candidate);
+    if (typeof value !== 'string') continue;
+    const risk = riskFromStructuredValue(value);
     if (risk) return risk;
   }
   return 'ask';

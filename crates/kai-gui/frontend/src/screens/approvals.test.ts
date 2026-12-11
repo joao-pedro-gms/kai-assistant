@@ -63,9 +63,11 @@ describe('aprovações: lista de pendentes', () => {
 });
 
 describe('aprovações: risco do carimbo', () => {
-  it('deduza pelo texto e cai para ASK quando incerto', () => {
+  it('só usa campos estruturados e cai para ASK no texto livre', () => {
     expect(riskOf(approval({ summary: 'cargo test' }))).toBe('ask');
-    expect(riskOf(approval({ summary: 'Ação para bloquear a rede' }))).toBe('deny');
+    // Texto livre não é veredito: "bloquear" ou "allow" no resumo não muda o carimbo.
+    expect(riskOf(approval({ summary: 'Ação para bloquear a rede' }))).toBe('ask');
+    expect(riskOf(approval({ summary: 'allow access to files' }))).toBe('ask');
     expect(riskOf(approval({ risk: 'allow' }))).toBe('allow');
     expect(riskOf(approval({ decision: 'deny' }))).toBe('deny');
   });
