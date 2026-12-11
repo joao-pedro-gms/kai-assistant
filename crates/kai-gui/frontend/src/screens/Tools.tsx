@@ -108,6 +108,7 @@ export function Tools() {
   const [routingError, setRoutingError] = useState('');
   const [routingNotice, setRoutingNotice] = useState('');
   const [savingRouting, setSavingRouting] = useState(false);
+  const routingDirtyRef = useRef(false);
 
   const [prompt, setPrompt] = useState('');
   const [taskType, setTaskType] = useState('');
@@ -138,15 +139,24 @@ export function Tools() {
       routing && typeof routing === 'object' ? (routing as Record<string, unknown>) : {};
     const defaultList = entriesOf(value.default);
     const localList = entriesOf(value.local_only);
-    setDefaultEntries(defaultList);
-    setLocalEntries(localList);
-    setDecisionDraft(parseDecision(value.decision));
+    const decision = parseDecision(value.decision);
+    if (routingDirtyRef.current) {
+      // Atualizar nunca apaga rascunho não salvo: preserva as cadeias e o
+      // modelo de decisão editados (mas `loadedRouting` acima e os nomes de
+      // provedores abaixo já refletem o arquivo novo).
+      setRoutingNotice(
+        'Configuração recarregada. Suas alterações não salvas no roteamento foram mantidas; salve ou descarte para voltar ao arquivo.',
+      );
+    } else {
+      setDefaultEntries(defaultList);
+      setLocalEntries(localList);
+      setDecisionDraft(decision);
+    }
     // Nomes para o `<Select>` de cada rota: os do `config.get` já carregado,
     // mais os que só aparecem nas cadeias (provedor removido depois).
     const fromConfig = parseProviders(config)
       .map((provider) => provider.name)
       .filter(Boolean);
-    const decision = parseDecision(value.decision);
     const fromDecision = [
       decision.provider,
       ...decision.routes.flatMap((route) => route.chain.map((entry) => entry.provider)),
@@ -189,15 +199,32 @@ export function Tools() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const handleDefaultEntriesChange = (next: RouteEntry[]) => {
+    routingDirtyRef.current = true;
+    setDefaultEntries(next);
+  };
+
+  const handleLocalEntriesChange = (next: RouteEntry[]) => {
+    routingDirtyRef.current = true;
+    setLocalEntries(next);
+  };
+
+  const handleDecisionDraftChange = (next: DecisionDraft) => {
+    routingDirtyRef.current = true;
+    setDecisionDraft(next);
+  };
+
   const revertRouting = () => {
     const value =
       loadedRouting && typeof loadedRouting === 'object'
         ? (loadedRouting as Record<string, unknown>)
         : {};
+    routingDirtyRef.current = false;
     setDefaultEntries(entriesOf(value.default));
     setLocalEntries(entriesOf(value.local_only));
     setDecisionDraft(parseDecision(value.decision));
     setRoutingError('');
+    setRoutingNotice('');
   };
 
   const saveRouting = async () => {
@@ -234,6 +261,7 @@ export function Tools() {
         notes.push(`Exige reiniciar o daemon para valer: ${restart.join(', ')}`);
       }
       setRoutingNotice(notes.join(' '));
+      routingDirtyRef.current = false;
       toast('success', 'Roteamento salvo.');
       try {
         applyConfig(await bridge.rpc<unknown>('config.get', {}));
@@ -619,7 +647,7 @@ export function Tools() {
               entries={defaultEntries}
               providers={providerNames}
               disabled={savingRouting}
-              onChange={setDefaultEntries}
+              onChange={handleDefaultEntriesChange}
             />
             <RouteChainEditor
               idPrefix="tools-local-chain"
@@ -627,11 +655,11 @@ export function Tools() {
               entries={localEntries}
               providers={providerNames}
               disabled={savingRouting}
-              onChange={setLocalEntries}
+              onChange={handleLocalEntriesChange}
             />
             <DecisionRoutingEditor
               draft={decisionDraft}
-              onChange={setDecisionDraft}
+              onChange={handleDecisionDraftChange}
               providers={providerNames}
               disabled={savingRouting}
             />
