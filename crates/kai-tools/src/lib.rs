@@ -372,8 +372,63 @@ fn write_text(raw: &str, content: &str, cwd: &Path) -> Result<usize> {
     Ok(content.len())
 }
 
-/// For writes the file may not exist yet, so resolve the parent and re-join the
-/// final component (which prevents symlinked parents from escaping).
+/// Normalização lexical (sem tocar o disco): descarta `CurDir` e resolve
+/// `ParentDir` com `pop`, preservando raiz/prefixo como em `confine`.
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut norm = PathBuf::new();
+    for c in path.components() {
+        use std::path::Component;
+        match c {
+            Component::ParentDir => {
+                norm.pop();
+            }
+            Component::CurDir => {}
+            other => norm.push(other.as_os_str()),
+        }
+    }
+    norm
+}
+
+/// Recusa `path` se qualquer componente estritamente abaixo de `base` que
+/// exista (`symlink_metadata`) for um symlink. Componentes inexistentes não
+/// têm link a seguir; o próprio `base` é ignorado (a raiz canônica já o
+/// resolveu). Vale também para o componente final (arquivo/link).
+fn reject_symlink_components(path: &Path, base: &Path) -> Result<()> {
+    let mut cur = PathBuf::new();
+    for c in path.components() {
+        use std::path::Component;
+        match c {
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                cur.pop();
+                continue;
+            }
+            other => cur.push(other.as_os_str()),
+        }
+        if cur == base || !cur.starts_with(base) {
+            continue;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return Err(anyhow!(
+                    "escrita recusada: componente symlink no caminho: {}",
+                    cur.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// For writes the file may not exist yet, so canonicalize the nearest
+/// existing ancestor of the parent, require it to stay inside the
+/// workspace, and rebuild the resolved path from it plus the remaining
+/// (nonexistent) components and the final file name. This closes the
+/// escape where the parent does not exist yet (`link/novo/file.txt` with
+/// `link` pointing outside): a purely lexical `starts_with` check would
+/// pass and `create_dir_all` would then follow the link out of the
+/// workspace. Any existing symlink component below the workspace is also
+/// refused outright (fail-closed), including a symlinked final file.
 pub fn confine_write(raw: &str, cwd: &Path) -> Result<PathBuf> {
     if raw.trim().is_empty() {
         return Err(anyhow!("path vazio"));
@@ -389,17 +444,32 @@ pub fn confine_write(raw: &str, cwd: &Path) -> Result<PathBuf> {
     } else {
         cwd.join(raw)
     };
+    let norm = normalize_lexical(&joined);
     let root = cwd.canonicalize()?;
-    let parent = joined.parent().unwrap_or(cwd);
-    let parent = if parent.exists() {
-        parent.canonicalize()?
-    } else {
-        parent.to_path_buf()
-    };
-    if !parent.starts_with(&root) {
-        return Err(anyhow!("escrita fora do workspace: {}", parent.display()));
+    let parent = norm
+        .parent()
+        .ok_or_else(|| anyhow!("path sem diretório pai: {}", norm.display()))?;
+    let file_name = norm
+        .file_name()
+        .ok_or_else(|| anyhow!("path sem nome de arquivo: {}", norm.display()))?;
+    let ancestor = parent
+        .ancestors()
+        .find(|preset| preset.exists())
+        .ok_or_else(|| anyhow!("nenhum ancestral existente para: {}", parent.display()))?;
+    let canonical_ancestor = ancestor.canonicalize()?;
+    if !canonical_ancestor.starts_with(&root) {
+        return Err(anyhow!(
+            "escrita fora do workspace: {}",
+            canonical_ancestor.display()
+        ));
     }
-    Ok(parent.join(joined.file_name().unwrap_or_default()))
+    let remaining = parent
+        .strip_prefix(ancestor)
+        .map_err(|_| anyhow!("ancestral não é prefixo do caminho: {}", parent.display()))?;
+    let resolved = canonical_ancestor.join(remaining).join(file_name);
+    reject_symlink_components(&norm, &normalize_lexical(cwd))?;
+    reject_symlink_components(&resolved, &root)?;
+    Ok(resolved)
 }
 
 /// Edição exata: substitui `old` por `new` exigindo match único, salvo
@@ -758,6 +828,91 @@ mod tests {
         assert!(out.is_error);
         let out = execute("fs.read", &json!({"path":"/etc/passwd"}), &dir, &c);
         assert!(out.is_error);
+    }
+
+    /// Regressão (issue #3): `link -> fora` com pai ainda inexistente
+    /// (`link/novo/file.txt`) escapava — a checagem lexical passava e
+    /// `create_dir_all` seguia o symlink para fora do workspace.
+    #[test]
+    fn write_through_symlink_with_nonexistent_parent_is_refused() {
+        let base = tmpdir();
+        let dir = base.join("ws");
+        let outside = base.join("fora");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
+        let c = AtomicBool::new(false);
+        let out = execute(
+            "fs.write",
+            &json!({"path":"link/novo/file.txt","content":"x"}),
+            &dir,
+            &c,
+        );
+        assert!(out.is_error, "{}", out.content);
+        assert!(
+            !outside.join("novo/file.txt").exists(),
+            "fs.write criou arquivo fora do workspace"
+        );
+        assert!(
+            !outside.join("novo").exists(),
+            "fs.write criou diretório fora do workspace"
+        );
+        let out = execute(
+            "memory.write",
+            &json!({"path":"link/novo/nota.md","content":"x"}),
+            &dir,
+            &c,
+        );
+        assert!(out.is_error, "{}", out.content);
+        assert!(!outside.join("novo").exists());
+    }
+
+    /// Componente final que já é symlink também é recusado (append e
+    /// `fs::write` seguiriam o link; nada é criado/alterado fora).
+    #[test]
+    fn write_to_symlinked_file_is_refused() {
+        let base = tmpdir();
+        let dir = base.join("ws");
+        let outside = base.join("fora");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("alvo.txt"), "original").unwrap();
+        std::os::unix::fs::symlink(outside.join("alvo.txt"), dir.join("link.txt")).unwrap();
+        let c = AtomicBool::new(false);
+        let out = execute(
+            "memory.write",
+            &json!({"path":"link.txt","content":"x"}),
+            &dir,
+            &c,
+        );
+        assert!(out.is_error, "{}", out.content);
+        assert_eq!(
+            std::fs::read_to_string(outside.join("alvo.txt")).unwrap(),
+            "original"
+        );
+    }
+
+    #[test]
+    fn write_inside_workspace_still_works_and_dotdot_refused() {
+        let dir = tmpdir();
+        let c = AtomicBool::new(false);
+        // Caminho normal, com subdiretórios ainda inexistentes.
+        let out = execute(
+            "fs.write",
+            &json!({"path":"real/novo/sub/file.txt","content":"conteúdo"}),
+            &dir,
+            &c,
+        );
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("real/novo/sub/file.txt")).unwrap(),
+            "conteúdo"
+        );
+        // `..` continua recusado, inclusive fora do início do path.
+        for path in ["../escape.txt", "real/../../escape.txt"] {
+            let out = execute("fs.write", &json!({"path": path, "content": "x"}), &dir, &c);
+            assert!(out.is_error, "{path}: {}", out.content);
+        }
     }
 
     #[test]
