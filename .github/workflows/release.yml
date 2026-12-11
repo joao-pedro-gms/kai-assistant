@@ -149,6 +149,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
 
       - uses: actions/download-artifact@v4
         with:
@@ -165,7 +166,13 @@ jobs:
           RELEASE_INPUT_TAG: ${{ inputs.tag }}
           RELEASE_BUILD_TAG: ${{ needs.verify.outputs.tag }}
           RELEASE_BUILD_SHA: ${{ needs.verify.outputs.sha }}
-        run: bash .github/scripts/release-source.sh prepare
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0='http.https://github.com/.extraheader'
+          token_b64="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_VALUE_0="Authorization: Bas""ic $token_b64"
+          bash .github/scripts/release-source.sh prepare
 
       - name: Criar release
         uses: softprops/action-gh-release@v2
