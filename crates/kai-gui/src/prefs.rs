@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -35,6 +35,21 @@ impl Default for Prefs {
             path: None,
         }
     }
+}
+
+/// Caminho temporário único por processo (`gui.json.<pid>.tmp`).
+///
+/// Defesa em profundidade do #113: mesmo que dois processos escapem do
+/// single-instance, eles não compartilham o arquivo temporário, então um
+/// `write`/`rename` não sobrescreve o do outro (lost-update). Dentro do
+/// processo, o `Mutex` em `Bridge` já serializa os saves.
+fn tmp_path(path: &Path) -> PathBuf {
+    let pid = std::process::id();
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "gui.json".into());
+    path.with_file_name(format!("{file_name}.{pid}.tmp"))
 }
 
 impl Prefs {
@@ -86,13 +101,21 @@ impl Prefs {
             std::fs::create_dir_all(dir).map_err(at_path)?;
         }
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        let tmp = path.with_extension("json.tmp");
-        {
+        let tmp = tmp_path(path);
+        let escrita: Result<(), String> = (|| {
             let mut file = std::fs::File::create(&tmp).map_err(at_path)?;
             file.write_all(text.as_bytes()).map_err(at_path)?;
             file.sync_all().map_err(at_path)?;
+            Ok(())
+        })();
+        if let Err(erro) = escrita {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(erro);
         }
-        std::fs::rename(&tmp, path).map_err(at_path)?;
+        if let Err(erro) = std::fs::rename(&tmp, path).map_err(at_path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(erro);
+        }
         // Durabilidade do rename: fsync do diretório (tolerar plataformas
         // que não suportam fsync em diretório).
         if let Some(dir) = path.parent() {
@@ -219,5 +242,70 @@ mod tests {
         p.sanitize();
         assert_eq!(p.theme, "light");
         assert!(!p.dark());
+    }
+
+    #[test]
+    fn tmp_tem_pid_no_nome() {
+        let path = PathBuf::from("/config/gui.json");
+        let tmp = tmp_path(&path);
+        assert_eq!(
+            tmp.file_name().unwrap().to_string_lossy(),
+            format!("gui.json.{}.tmp", std::process::id())
+        );
+        assert_eq!(tmp.parent(), path.parent());
+    }
+
+    #[test]
+    fn salvar_nao_deixa_tmp_para_tras_e_grava_final_esperado() {
+        let dir = std::env::temp_dir().join(format!("kai-prefs-tmp-ok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("gui.json");
+        let mut prefs = Prefs {
+            path: Some(path.clone()),
+            ..Prefs::default()
+        };
+        prefs.theme = "dark".into();
+        prefs.save().unwrap();
+        // O arquivo final é o esperado...
+        let saved: Prefs = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.theme, "dark");
+        // ...e nenhum `.tmp` ficou para trás no diretório.
+        assert!(!tmp_path(&path).exists());
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            assert!(
+                !entry.file_name().to_string_lossy().ends_with(".tmp"),
+                "tmp esquecido: {}",
+                entry.path().display()
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn falha_ao_renomear_remove_tmp() {
+        let dir = std::env::temp_dir().join(format!("kai-prefs-tmp-falha-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("gui.json");
+        // Diretório no lugar do arquivo final: o rename falha.
+        std::fs::create_dir_all(&path).unwrap();
+        let prefs = Prefs {
+            path: Some(path.clone()),
+            ..Prefs::default()
+        };
+        assert!(prefs.save().is_err());
+        assert!(
+            !tmp_path(&path).exists(),
+            "tmp deveria ter sido removido após a falha"
+        );
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            assert!(
+                !entry.file_name().to_string_lossy().ends_with(".tmp"),
+                "tmp esquecido: {}",
+                entry.path().display()
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

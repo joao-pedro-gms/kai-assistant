@@ -38,6 +38,16 @@ fn main() -> anyhow::Result<()> {
     }
 
     tauri::Builder::default()
+        // Single-instance (#113): a segunda instância não abre janela nova
+        // nem disputa o `gui.json` — o plugin encerra o processo recém-aberto
+        // e este callback só foca/desminimiza a janela existente (`main` em
+        // `tauri.conf.json`). Registrado primeiro, como exige o plugin.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
