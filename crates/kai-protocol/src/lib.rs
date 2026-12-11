@@ -193,6 +193,7 @@ pub mod methods {
     pub const MEMORY_INDEX: &str = "memory.index";
     pub const MEMORY_SEARCH: &str = "memory.search";
     pub const PROVIDER_LIST: &str = "provider.list";
+    pub const PROVIDER_MODELS: &str = "provider.models";
     pub const TOOL_LIST: &str = "tool.list";
     pub const RUN_GET: &str = "run.get";
     pub const DOCTOR: &str = "daemon.doctor";
@@ -236,8 +237,13 @@ pub mod methods {
     pub const PROJECT_USE: &str = "project.use";
     pub const PROJECT_SHOW: &str = "project.show";
     pub const PROJECT_REMOVE: &str = "project.remove";
+    /// Assistente de configuração: entrevista e devolve propostas validadas,
+    /// sem aceitar nem ecoar segredos (o backend não escreve config sozinho).
+    pub const SETUP_CHAT: &str = "setup.chat";
     /// Índice de skills (nome/tarefa/descrição truncada), sem corpos.
     pub const SKILLS_LIST: &str = "skills.list";
+    /// Busca de caminhos do workspace para o autocomplete de `@` nos clientes.
+    pub const FILES_SEARCH: &str = "files.search";
 
     /// Every method the daemon answers, for parity checks in clients and tests.
     pub const ALL: &[&str] = &[
@@ -258,6 +264,7 @@ pub mod methods {
         MEMORY_INDEX,
         MEMORY_SEARCH,
         PROVIDER_LIST,
+        PROVIDER_MODELS,
         TOOL_LIST,
         RUN_GET,
         DOCTOR,
@@ -295,7 +302,9 @@ pub mod methods {
         PROJECT_USE,
         PROJECT_SHOW,
         PROJECT_REMOVE,
+        SETUP_CHAT,
         SKILLS_LIST,
+        FILES_SEARCH,
     ];
 }
 
@@ -450,6 +459,8 @@ mod tests {
             CONFIG_POLICY_PREVIEW,
             CONFIG_SECTION_SET,
             PROVIDER_TEST,
+            PROVIDER_MODELS,
+            FILES_SEARCH,
             SECRET_SET,
             SECRET_DELETE,
             SECRET_STATUS,

@@ -1,0 +1,292 @@
+/* Onboarding — overlay de tela cheia em novo-brutalismo ("A Gráfica de
+   Comando"). Só classes `ob-`; tokens e primitivas vivem em `app.css`. */
+
+.ob-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  overflow-y: auto;
+  background-color: var(--paper);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Cpath d='M24 0H0V24' fill='none' stroke='%23111111' stroke-opacity='.045' stroke-width='1'/%3E%3C/svg%3E");
+  color: var(--ink);
+  font-family: var(--font-body);
+}
+[data-theme="dark"] .ob-overlay {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Cpath d='M24 0H0V24' fill='none' stroke='%23F2EFE6' stroke-opacity='.05' stroke-width='1'/%3E%3C/svg%3E");
+}
+
+.ob-header {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 24px;
+  border-bottom: var(--bw-lg) solid var(--line);
+  background: var(--surface);
+}
+.ob-header-title {
+  font-family: var(--font-display);
+  font-size: 20px;
+  line-height: 1.1;
+  letter-spacing: -0.01em;
+}
+
+.ob-shell {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 880px);
+  gap: 24px;
+  justify-content: center;
+  align-items: start;
+  max-width: 1160px;
+  margin: 0 auto;
+  padding: 32px 24px 48px;
+}
+
+/* ---------------------------------------------------------- trilho */
+.ob-rail {
+  position: sticky;
+  top: 88px;
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ob-rail-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: var(--bw) solid transparent;
+  color: var(--muted);
+  transition: background-color var(--dur-1) var(--ease-snap), border-color var(--dur-1) var(--ease-snap), color var(--dur-1) var(--ease-snap), box-shadow var(--dur-1) var(--ease-snap);
+}
+.ob-rail-item--current {
+  border-color: var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-control);
+  color: var(--ink);
+}
+.ob-rail-num {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border: var(--bw) solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  transition: background-color var(--dur-1) var(--ease-snap), color var(--dur-1) var(--ease-snap);
+}
+.ob-rail-item--current .ob-rail-num {
+  background: var(--acid);
+  color: #111;
+}
+.ob-rail-item--done .ob-rail-num {
+  background: var(--success);
+  color: #fff;
+}
+.ob-rail-label {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* ---------------------------------------------------------- cartão */
+.ob-card {
+  display: grid;
+  align-content: start;
+  gap: 16px;
+  border: var(--bw-lg) solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-overlay);
+  padding: 28px;
+}
+/* Cada passo entra deslizando 10px (key por passo no TSX força a entrada). */
+.ob-step { animation: ob-step-in var(--dur-3) var(--ease-out) backwards; }
+@keyframes ob-step-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+/* Check do sucesso final (e do teste ok): pop seco, sem overshoot. */
+.ob-banner--success > svg { animation: ob-pop var(--dur-3) var(--ease-out) backwards; }
+@keyframes ob-pop {
+  from { opacity: 0; transform: scale(0.6) rotate(-6deg); }
+  to { opacity: 1; transform: none; }
+}
+.ob-step-meta {
+  margin: 0;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+.ob-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(26px, 4vw, 36px);
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+}
+.ob-title:focus { outline: none; }
+.ob-title:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.ob-subtitle {
+  margin: 0;
+  max-width: 65ch;
+  color: var(--ink-soft);
+  font-size: 15px;
+}
+.ob-step-body { display: grid; gap: 16px; align-content: start; }
+.ob-caption { margin: 0; font-size: 12.5px; }
+.ob-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+
+.ob-footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+  padding-top: 16px;
+  border-top: var(--bw) solid var(--line);
+}
+
+/* ---------------------------------------------------------- banners */
+.ob-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border: var(--bw-lg) solid var(--line);
+  box-shadow: var(--shadow-control);
+  padding: 12px 14px;
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+.ob-banner > svg { flex: none; margin-top: 1px; }
+.ob-banner--error { background: var(--tomato); color: #111; }
+.ob-banner--info { background: var(--cobalt); color: #fff; }
+.ob-banner--success { background: var(--success); color: #fff; }
+
+.ob-spin { animation: ob-rot 900ms linear infinite; flex: none; margin-top: 1px; }
+@keyframes ob-rot { to { transform: rotate(360deg); } }
+
+/* ---------------------------------------------------------- passo 0 */
+.ob-status-row { display: flex; align-items: center; gap: 10px; }
+.ob-status-text { margin: 0; font-size: 15px; }
+
+/* ---------------------------------------------------------- passo 1 */
+.ob-presets {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px;
+}
+.ob-preset {
+  display: grid;
+  gap: 4px;
+  align-content: start;
+  padding: 14px;
+  border: var(--bw) solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-control);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: transform var(--dur-1) var(--ease-snap), box-shadow var(--dur-1) var(--ease-snap), background-color var(--dur-1) var(--ease-snap);
+}
+.ob-preset:hover { transform: translateY(-1px); box-shadow: 3px 3px 0 var(--shadow-color); background: color-mix(in srgb, var(--surface) 86%, var(--ink)); }
+.ob-preset:active { transform: translate(2px, 2px); box-shadow: 0 0 0 var(--shadow-color); }
+.ob-preset[disabled] { opacity: 0.55; box-shadow: none; cursor: not-allowed; transform: none; }
+.ob-preset--selected {
+  background: var(--acid);
+  color: #111;
+  border-width: var(--bw-lg);
+  box-shadow: var(--shadow-card);
+}
+.ob-preset--selected:hover { background: color-mix(in srgb, var(--acid) 88%, #111); }
+.ob-preset-id { font-size: 16px; font-weight: 700; overflow-wrap: anywhere; }
+.ob-preset-url {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.ob-preset--selected .ob-preset-url { color: var(--ink-soft); }
+.ob-preset-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+.ob-preset-proto { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+.ob-preset--selected .ob-preset-proto { color: var(--ink-soft); }
+
+/* ---------------------------------------------------------- passo 2 */
+.ob-key-row { display: flex; gap: 8px; align-items: stretch; }
+.ob-key-row .input { flex: 1; min-width: 0; }
+
+/* ---------------------------------------------------------- passo 4 */
+.ob-chat {
+  display: grid;
+  gap: 14px;
+  border: var(--bw) solid var(--line);
+  background: var(--paper);
+  padding: 14px;
+}
+.ob-stream { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ob-cursor {
+  display: inline-block;
+  width: 8px;
+  height: 15px;
+  margin-left: 3px;
+  vertical-align: -2px;
+  background: var(--ink);
+  animation: ob-blink 1s steps(1) infinite;
+}
+@keyframes ob-blink { 50% { opacity: 0; } }
+
+/* ---------------------------------------------------------- passo 5 */
+.ob-reply-wrap { display: grid; gap: 6px; }
+.ob-reply-wrap .label { color: var(--ink-soft); }
+.ob-reply {
+  border: var(--bw) solid var(--line);
+  background: var(--paper);
+  box-shadow: var(--shadow-control);
+  padding: 14px;
+  font-size: 15px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ob-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------- movimento */
+@media (prefers-reduced-motion: reduce) {
+  .ob-spin, .ob-cursor { animation: none; }
+}
+
+/* ---------------------------------------------------------- estreito */
+@media (max-width: 760px) {
+  .ob-shell { grid-template-columns: minmax(0, 1fr); padding: 16px 16px 40px; gap: 16px; }
+  .ob-rail {
+    position: static;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .ob-rail-item { padding: 4px 6px; }
+  .ob-rail-num { width: 24px; height: 24px; font-size: 12px; }
+  .ob-rail-label { font-size: 11px; }
+  .ob-card { padding: 18px; box-shadow: 6px 6px 0 var(--shadow-color); }
+  .ob-header { padding: 8px 16px; }
+  .ob-header-title { font-size: 17px; }
+  .ob-presets { grid-template-columns: minmax(0, 1fr); }
+  .ob-chat .msg { max-width: 100%; }
+}

@@ -1,5 +1,8 @@
 //! Preferências locais da interface (tema, movimento, sons, navegação,
 //! onboarding). Não é configuração do daemon: essa só muda via daemon.
+//!
+//! O tema padrão é `light` (novo design claro por padrão); `KAI_GUI_THEME`
+//! e `KAI_REDUCED_MOTION=1` têm precedência sobre o arquivo.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -7,7 +10,7 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Prefs {
-    /// "dark" | "light"
+    /// "light" | "dark"
     pub theme: String,
     pub reduce_motion: bool,
     pub sounds: bool,
@@ -22,7 +25,7 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
-            theme: "dark".into(),
+            theme: "light".into(),
             reduce_motion: false,
             sounds: true,
             volume: 0.6,
@@ -57,14 +60,9 @@ impl Prefs {
         p
     }
 
-    /// Sem arquivo (testes).
-    pub fn ephemeral() -> Self {
-        Self::default()
-    }
-
     fn sanitize(&mut self) {
-        if self.theme != "light" {
-            self.theme = "dark".into();
+        if self.theme != "dark" {
+            self.theme = "light".into();
         }
         self.volume = if self.volume.is_finite() {
             self.volume.clamp(0.0, 1.0)
@@ -73,8 +71,9 @@ impl Prefs {
         };
     }
 
+    #[allow(dead_code)]
     pub fn dark(&self) -> bool {
-        self.theme != "light"
+        self.theme == "dark"
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -92,27 +91,57 @@ impl Prefs {
     }
 }
 
+/// Preferências atuais da GUI, no formato do arquivo (sem o caminho local).
+#[tauri::command]
+pub fn prefs_get(state: tauri::State<'_, crate::bridge::Bridge>) -> serde_json::Value {
+    let prefs = state.prefs.lock().unwrap();
+    serde_json::to_value(&*prefs).unwrap_or(serde_json::Value::Null)
+}
+
+/// Substitui as preferências vindas da interface, sanitiza e grava em disco.
+#[tauri::command]
+pub fn prefs_set(
+    state: tauri::State<'_, crate::bridge::Bridge>,
+    prefs: serde_json::Value,
+) -> Result<(), String> {
+    let mut next: Prefs = serde_json::from_value(prefs).map_err(|e| e.to_string())?;
+    let mut guard = state.prefs.lock().unwrap();
+    next.path = guard.path.clone();
+    next.sanitize();
+    *guard = next;
+    guard.save()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn roundtrip_and_sanitize() {
+    fn tema_padrao_eh_claro() {
+        assert_eq!(Prefs::default().theme, "light");
+        assert!(!Prefs::default().dark());
+    }
+
+    #[test]
+    fn ida_e_volta_sanitiza() {
         let dir = std::env::temp_dir().join(format!("kai-prefs-{}", std::process::id()));
         let path = dir.join("gui.json");
         let mut p = Prefs::load(path.clone());
-        p.theme = "light".into();
+        // Sem arquivo, o padrão novo é o tema claro.
+        assert_eq!(p.theme, "light");
+        p.theme = "dark".into();
         p.volume = 3.0;
         p.sanitize();
         p.save().unwrap();
         let back = Prefs::load(path);
-        assert_eq!(back.theme, "light");
+        assert_eq!(back.theme, "dark");
+        assert!(back.dark());
         assert_eq!(back.volume, 1.0);
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn save_reports_failure_and_can_retry_with_current_values() {
+    fn falha_ao_salvar_pode_tentar_de_novo() {
         let dir = std::env::temp_dir().join(format!("kai-prefs-retry-{}", std::process::id()));
         let path = dir.join("gui.json");
         std::fs::create_dir_all(&path).unwrap();
@@ -121,24 +150,25 @@ mod tests {
             reduce_motion: true,
             ..Prefs::default()
         };
-        prefs.theme = "light".into();
+        prefs.theme = "dark".into();
         assert!(prefs.save().unwrap_err().contains("gui.json"));
         std::fs::remove_dir(&path).unwrap();
         prefs.save().unwrap();
         let saved: Prefs = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert!(saved.reduce_motion);
-        assert_eq!(saved.theme, "light");
+        assert_eq!(saved.theme, "dark");
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
-    fn unknown_theme_falls_back_to_dark() {
+    fn tema_desconhecido_cai_para_claro() {
         let mut p = Prefs {
             theme: "neon".into(),
             ..Prefs::default()
         };
         p.sanitize();
-        assert!(p.dark());
+        assert_eq!(p.theme, "light");
+        assert!(!p.dark());
     }
 }

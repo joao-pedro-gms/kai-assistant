@@ -1,0 +1,150 @@
+/* Tela de provedores: cabeçalho, cartões, editor e campo de chave. */
+
+.prov-title-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.prov-title {
+  margin: 0;
+}
+
+.prov-sub {
+  margin: 4px 0 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.prov-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.prov-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: var(--bw) solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-control);
+  padding: 9px 11px;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.prov-banner--error {
+  border-color: var(--tomato-ink);
+  color: var(--tomato-ink);
+}
+
+.prov-banner--warn {
+  background: var(--amber);
+  color: #111;
+}
+
+.prov-banner--ok {
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.prov-list {
+  display: grid;
+  gap: 16px;
+  align-content: start;
+}
+
+.prov-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.prov-name {
+  font-weight: 700;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+
+.prov-card-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.prov-confirm {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  border: var(--bw) solid var(--tomato-ink);
+  background: var(--paper);
+  padding: 10px 12px;
+}
+
+.prov-confirm p {
+  margin: 0;
+  flex: 1 1 220px;
+}
+
+.prov-secret {
+  display: grid;
+  gap: 10px;
+  border-top: var(--bw) solid var(--line);
+  padding-top: 12px;
+}
+
+.prov-secret-note {
+  margin: 0;
+  font-size: 12px;
+}
+
+.prov-preset-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.prov-preset-row:last-of-type {
+  border-bottom: 0;
+}
+
+.prov-preset-meta {
+  flex: 1 1 220px;
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+
+.prov-form {
+  display: grid;
+  gap: 12px;
+}
+
+.prov-form-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.prov-routing-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: end;
+}
+
+@media (max-width: 640px) {
+  .prov-routing-form {
+    grid-template-columns: 1fr;
+  }
+}

@@ -56,11 +56,25 @@ jobs:
           ref: ${{ needs.verify.outputs.sha }}
           persist-credentials: false
 
-      - name: Dependências de sistema (GUI Slint + Skia)
+      - name: Dependências de sistema (Tauri v2/WebKitGTK)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libwayland-dev libxkbcommon-dev libfontconfig1-dev libfreetype-dev
+            pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
+            libayatana-appindicator3-dev libxdo-dev libssl-dev \
+            libxkbcommon-dev libwayland-dev
+
+      - name: Node (frontend Tauri)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: crates/kai-gui/frontend/package-lock.json
+
+      - name: Frontend (dist embutido no binário)
+        run: |
+          npm ci --prefix crates/kai-gui/frontend
+          npm run build --prefix crates/kai-gui/frontend
 
       - name: Rust (stable)
         uses: dtolnay/rust-toolchain@stable
@@ -96,7 +110,8 @@ jobs:
           for f in README.md SPEC.md ARCHITECTURE.md ROADMAP.md LICENSE; do
             install -Dm644 "$f" "${STAGE}/usr/share/doc/kai-assistant/$f"
           done
-          for f in crates/kai-gui/ui/fonts/*-OFL.txt; do
+          for f in crates/kai-gui/frontend/public/fonts/*-OFL.txt; do
+            [ -e "$f" ] || continue
             install -Dm644 "$f" "${STAGE}/usr/share/doc/kai-assistant/$(basename "$f")"
           done
           install -Dm644 examples/config.yaml "${STAGE}/usr/share/doc/kai-assistant/config.example.yaml"

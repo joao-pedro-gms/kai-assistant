@@ -12,6 +12,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// Cancelamento não é erro operacional: as telas o tratam como neutro.
+#[allow(dead_code)]
 pub const CANCELLED: &str = "cancelado";
 
 pub fn run(method: &str, params: &Value) -> Result<Value, String> {
@@ -27,6 +28,33 @@ pub fn run(method: &str, params: &Value) -> Result<Value, String> {
         "local.open_path" => open_path(params["path"].as_str().unwrap_or("")),
         other => Err(format!("ação local desconhecida: {other}")),
     }
+}
+
+/// Inicia o daemon localmente (systemd do usuário ou binário ao lado da GUI).
+#[tauri::command]
+pub async fn local_start_daemon(socket: Option<String>) -> Result<Value, String> {
+    let params = json!({ "socket": socket.unwrap_or_default() });
+    tauri::async_runtime::spawn_blocking(move || run("local.start_daemon", &params))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Abre o seletor de arquivos do sistema; tipos aceitos: `image`, `audio`.
+#[tauri::command]
+pub async fn local_pick_file(start_dir: String, kinds: Vec<String>) -> Result<Value, String> {
+    let params = json!({ "start_dir": start_dir, "kinds": kinds });
+    tauri::async_runtime::spawn_blocking(move || run("local.pick_file", &params))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Abre um caminho com o aplicativo associado do sistema.
+#[tauri::command]
+pub async fn local_open_path(path: String) -> Result<Value, String> {
+    let params = json!({ "path": path });
+    tauri::async_runtime::spawn_blocking(move || run("local.open_path", &params))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 fn start_daemon(socket: &str) -> Result<Value, String> {
@@ -220,24 +248,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unknown_local_action_errors() {
+    fn acao_local_desconhecida_erro() {
         assert!(run("local.nope", &json!({})).is_err());
     }
 
     #[test]
-    fn open_path_rejects_missing() {
+    fn caminho_inexistente_rejeitado() {
         let err = open_path("/caminho/que/nao/existe").unwrap_err();
         assert!(err.contains("/caminho/que/nao/existe"), "{err}");
     }
 
     #[test]
-    fn filters_cover_kinds() {
+    fn filtros_cobrem_tipos() {
         let (g, _) = filter_for(&["image", "audio"]);
         assert!(g.contains("*.png") && g.contains("*.mp3"));
     }
 
     #[test]
-    fn cancel_is_only_the_dialog_cancel_code() {
+    fn cancelamento_so_no_codigo_do_dialogo() {
         assert!(is_cancel_code(Some(1)));
         assert!(!is_cancel_code(Some(2)));
         assert!(!is_cancel_code(None));
@@ -245,7 +273,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_daemon_error_explains_socket_and_manual_alternative() {
+    fn erro_sem_daemon_explica_socket_e_alternativa_manual() {
         let err = missing_daemon_error("/tmp/kai-teste.sock", &["x: não encontrado".into()]);
         assert!(err.contains("/tmp/kai-teste.sock"), "{err}");
         assert!(

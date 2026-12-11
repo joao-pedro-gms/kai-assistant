@@ -209,6 +209,31 @@ fn opencode_go_is_openai_compatible_with_bearer() {
 }
 
 #[test]
+fn opencode_go_envia_x_opencode_session_nao_vazio() {
+    // Sem o header o endpoint real responde 400 MissingSessionID; o stub só
+    // captura a requisição, então a asserção é sobre o valor enviado.
+    let (url, handle) = stub(Wire::OpenAi, "resposta do opencode go");
+    let h = setup(
+        "oc-sessao",
+        provider("opencode-go", "opencode-go", &url, "oc-key"),
+        "test-model",
+    );
+    let (text, _) = h.run_text("oi");
+    assert_eq!(text, "resposta do opencode go");
+    let req = handle.join().unwrap();
+    let sessao = req.lines().find_map(|linha| {
+        let (chave, valor) = linha.split_once(':')?;
+        chave
+            .trim()
+            .eq_ignore_ascii_case("x-opencode-session")
+            .then(|| valor.trim().to_string())
+    });
+    let sessao = sessao.unwrap_or_else(|| panic!("sem x-opencode-session: {req}"));
+    assert!(!sessao.is_empty(), "x-opencode-session vazio: {req}");
+    assert!(sessao.starts_with("kai-"), "x-opencode-session: {sessao}");
+}
+
+#[test]
 fn ollama_cloud_is_openai_compatible_with_bearer() {
     let (url, handle) = stub(Wire::OpenAi, "resposta do ollama cloud");
     let h = setup(

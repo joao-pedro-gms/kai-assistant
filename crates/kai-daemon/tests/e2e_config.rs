@@ -194,7 +194,7 @@ fn config_get_never_returns_secret_values() {
     ] {
         assert!(v.get(key).is_some(), "config.get sem {key}: {v}");
     }
-    assert_eq!(v["limits"]["max_steps"], 16);
+    assert_eq!(v["limits"]["max_steps"], 64);
 }
 
 #[test]

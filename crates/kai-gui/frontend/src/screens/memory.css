@@ -1,0 +1,88 @@
+/* Memória: busca no topo, resultados em cartões abaixo. */
+
+.memory-page {
+  max-width: 960px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.memory-search-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+
+.memory-query-field {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.memory-limit-field {
+  width: 110px;
+  flex: none;
+}
+
+.memory-search-action {
+  flex: none;
+}
+
+.memory-hint {
+  margin: 0;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.memory-summary {
+  margin: 0;
+  font-size: 12.5px;
+}
+
+.memory-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  border: var(--bw) solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-control);
+  padding: 9px 11px;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.memory-banner--error {
+  border-color: var(--tomato-ink);
+  color: var(--tomato-ink);
+}
+
+.memory-hits {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+
+.memory-hit {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.memory-hit-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.memory-origin {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.memory-snippet {
+  margin: 0;
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

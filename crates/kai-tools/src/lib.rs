@@ -143,6 +143,11 @@ pub fn specs() -> Vec<ToolSpec> {
             description: "Delegate a bounded task to a subagent in its own session (depth 1, limited steps); returns only its final text, truncated, plus session metadata. Executed by the daemon.".into(),
             schema: json!({"type":"object","properties":{"task":{"type":"string"},"max_steps":{"type":"integer"}},"required":["task"]}),
         },
+        ToolSpec {
+            name: "agent.parallel".into(),
+            description: "Run 2-8 bounded subagent tasks in parallel, each in its own job session (depth 1, no nested spawning). Returns per-task final text (truncated) and metadata. Use for independent research/checks; do not use when tasks depend on each other.".into(),
+            schema: json!({"type":"object","properties":{"tasks":{"type":"array","minItems":2,"maxItems":8},"max_steps":{"type":"integer"},"concurrency":{"type":"integer"}},"required":["tasks"]}),
+        },
     ]
 }
 
@@ -251,6 +256,7 @@ pub fn execute(tool: &str, args: &Value, cwd: &Path, cancel: &AtomicBool) -> Too
         "headroom.retrieve" => ToolOutput::err("headroom.retrieve é executado pelo daemon"),
         "skills.load" => ToolOutput::err("skills.load é executada pelo daemon"),
         "agent.spawn" => ToolOutput::err("agent.spawn é executada pelo daemon"),
+        "agent.parallel" => ToolOutput::err("agent.parallel é executada pelo daemon"),
         other => ToolOutput::err(format!("ferramenta desconhecida: {other}")),
     }
 }
@@ -907,5 +913,28 @@ mod tests {
         let deep = execute("fs.glob", &json!({"pattern":"**/*.rs"}), &dir, &c);
         assert!(deep.content.contains("src/sub/lib.rs"), "{}", deep.content);
         assert!(!deep.content.contains("target"), "{}", deep.content);
+    }
+
+    #[test]
+    fn agent_parallel_spec_declarada_e_execute_exige_daemon() {
+        assert!(
+            specs().iter().any(|t| t.name == "agent.parallel"),
+            "spec de agent.parallel ausente em specs()"
+        );
+        let dir = tmpdir();
+        let c = AtomicBool::new(false);
+        let out = execute(
+            "agent.parallel",
+            &json!({"tasks":["pesquise A","pesquise B"]}),
+            &dir,
+            &c,
+        );
+        assert!(out.is_error, "{}", out.content);
+        assert!(
+            out.content
+                .contains("agent.parallel é executada pelo daemon"),
+            "{}",
+            out.content
+        );
     }
 }

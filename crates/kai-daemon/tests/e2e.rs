@@ -538,6 +538,80 @@ fn agent_spawn_depth_one_cannot_delegate_again() {
 }
 
 #[test]
+fn agent_parallel_delegates_each_task_and_returns_per_task_blocks() {
+    let h = setup("parallel_ok");
+    let s = h.session();
+    h.send(&s.id, "PARALLEL: pesquise A;; pesquise B;; pesquise C");
+    let events = h.drive(&s.id, Some(true));
+    let result = events
+        .iter()
+        .find(|e| e.kind == "tool.result" && e.payload["tool"] == "agent.parallel")
+        .expect("tool.result de agent.parallel");
+    let out = result.payload["output"].as_str().unwrap_or("");
+    assert!(out.contains("3 tarefa(s)"), "{out}");
+    assert!(out.contains("## 1. completed"), "{out}");
+    assert!(out.contains("## 2. completed"), "{out}");
+    assert!(out.contains("## 3. completed"), "{out}");
+    assert!(out.contains("Recebi: pesquise A"), "{out}");
+    assert!(out.contains("Recebi: pesquise B"), "{out}");
+    assert!(out.contains("Recebi: pesquise C"), "{out}");
+    assert!(
+        events.iter().any(|e| e.kind == "agent.parallel_finished"),
+        "evento de fim do lote ausente"
+    );
+    assert_eq!(
+        events.iter().filter(|e| e.kind == "agent.spawned").count(),
+        3,
+        "um agent.spawned por tarefa"
+    );
+
+    let children = subagent_sessions(&h);
+    assert_eq!(children.len(), 3, "três sessões de subagente: {children:?}");
+    let texts: Vec<String> = children
+        .iter()
+        .map(|c| last_assistant_text(&h, &c.id))
+        .collect();
+    for needle in ["pesquise A", "pesquise B", "pesquise C"] {
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains(&format!("Recebi: {needle}"))),
+            "texto de {needle} ausente em {texts:?}"
+        );
+    }
+    let audit = h.call(methods::AUDIT_LIST, json!({"limit": 50}));
+    let audit_text = serde_json::to_string(&audit).unwrap();
+    assert!(audit_text.contains("agent.parallel"), "{audit_text}");
+}
+
+#[test]
+fn agent_parallel_depth_one_cannot_delegate_again() {
+    let h = setup("parallel_depth");
+    let s = h.session();
+    // A primeira tarefa tenta delegar de novo; a segunda é simples. Sem
+    // sessões-netas: profundidade 1 estrutural + política Job negando.
+    h.send(&s.id, "PARALLEL: PARALLEL: tente de novo;; tarefa simples");
+    let events = h.drive(&s.id, Some(true));
+    let children = subagent_sessions(&h);
+    assert_eq!(children.len(), 2, "sem sessões-netas: {children:?}");
+    let texts: Vec<String> = children
+        .iter()
+        .map(|c| last_assistant_text(&h, &c.id))
+        .collect();
+    assert!(
+        texts.iter().any(|t| t.contains("não foi executada")),
+        "filho não deveria conseguir delegar: {texts:?}"
+    );
+    let result = events
+        .iter()
+        .find(|e| e.kind == "tool.result" && e.payload["tool"] == "agent.parallel")
+        .expect("tool.result de agent.parallel");
+    let out = result.payload["output"].as_str().unwrap_or("");
+    assert!(out.contains("## 1."), "{out}");
+    assert!(out.contains("## 2."), "{out}");
+}
+
+#[test]
 fn project_add_use_switches_workspace_and_persists() {
     let h = setup("project_rpc");
     let proj_dir = h.dir.join("proj");

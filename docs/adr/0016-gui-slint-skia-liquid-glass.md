@@ -1,6 +1,6 @@
 # ADR-0016: GUI reescrita em Slint 1.19 + Skia, com vidro translúcido, paridade total e configuração pelo daemon
 
-Status: accepted — sucede ADR-0014 (egui) para a GUI; `kai-motion` segue valendo para a TUI.
+Status: superseded pelo ADR-0018 (GUI em Tauri v2 + novo-brutalismo) — histórico; sucedeu o ADR-0014 (egui) na época.
 
 A GUI em egui (ADR-0014) cobria conversa e aprovações, mas não tinha paridade com CLI/TUI,
 não editava configuração e não alcançava o visual pretendido (superfícies translúcidas com

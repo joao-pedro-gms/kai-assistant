@@ -133,6 +133,22 @@ impl Sound for SystemPlayer {
     }
 }
 
+/// Toca um efeito sonoro (`send|done|approval|error`) em thread própria,
+/// sem dependências nativas de áudio: usa `pw-play`/`paplay`/`aplay`.
+#[tauri::command]
+pub fn play_sound(kind: String, volume: f32) {
+    let sfx = match kind.as_str() {
+        "send" => Sfx::Send,
+        "done" => Sfx::Done,
+        "approval" => Sfx::Approval,
+        "error" => Sfx::Error,
+        _ => return,
+    };
+    std::thread::spawn(move || {
+        player().play(sfx, volume);
+    });
+}
+
 /// Reprodutor do sistema, ou silêncio se não houver nenhum (ou `KAI_GUI_SOUNDS=0`).
 pub fn player() -> Box<dyn Sound> {
     if std::env::var("KAI_GUI_SOUNDS").as_deref() == Ok("0") {

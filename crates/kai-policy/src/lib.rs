@@ -229,6 +229,31 @@ impl ProposedAction {
                     format!("delegar subagente: {}", truncate(&task, 60)),
                 )
             }
+            "agent.parallel" => {
+                let tasks = args.get("tasks").and_then(|t| t.as_array());
+                let n = tasks.map(|t| t.len()).unwrap_or(0);
+                let first = tasks
+                    .and_then(|t| t.first())
+                    .map(|v| {
+                        v.as_str().map(str::to_string).unwrap_or_else(|| {
+                            v.get("task")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("")
+                                .to_string()
+                        })
+                    })
+                    .unwrap_or_default();
+                let target = if first.is_empty() {
+                    format!("{n} tarefas")
+                } else {
+                    format!("{n} tarefas: {}", truncate(&first, 60))
+                };
+                (
+                    ActionClass::Shell,
+                    target,
+                    format!("delegar {n} subagentes"),
+                )
+            }
             t if t.starts_with("mcp:") => (ActionClass::Mcp, t.to_string(), format!("chamar {t}")),
             other => return Err(anyhow!("unknown tool {other}")),
         };
@@ -756,6 +781,21 @@ mod tests {
     fn agent_spawn_is_sensitive_and_denied_for_autonomous_profiles() {
         let a = ProposedAction::from_tool("agent.spawn", &json!({"task":"resuma o repo"})).unwrap();
         assert_eq!(a.class, ActionClass::Shell);
+        assert_eq!(Policy::classify(&a, &ctx()).verdict, Verdict::Ask);
+        let job = ctx().with_profile(Profile::Job);
+        assert_eq!(Policy::classify(&a, &job).verdict, Verdict::Deny);
+    }
+
+    #[test]
+    fn agent_parallel_is_sensitive_and_denied_for_autonomous_profiles() {
+        let a = ProposedAction::from_tool(
+            "agent.parallel",
+            &json!({"tasks":[{"task":"pesquise A"},{"task":"pesquise B"}]}),
+        )
+        .unwrap();
+        assert_eq!(a.class, ActionClass::Shell);
+        assert!(a.target.starts_with("2 tarefas"), "{}", a.target);
+        assert_eq!(a.summary, "delegar 2 subagentes");
         assert_eq!(Policy::classify(&a, &ctx()).verdict, Verdict::Ask);
         let job = ctx().with_profile(Profile::Job);
         assert_eq!(Policy::classify(&a, &job).verdict, Verdict::Deny);

@@ -12,7 +12,7 @@ use kai_store::Store;
 use kai_tokens::{ponytail, PonytailLevel, RtKMode, Rtk};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, RwLock};
@@ -323,6 +323,19 @@ impl App {
     }
 
     pub fn policy_context(&self, profile: Profile, session: Option<&str>) -> PolicyContext {
+        let workspace = self.workspace();
+        self.policy_context_at(profile, session, &workspace)
+    }
+
+    /// Como `policy_context`, mas classificando contra o workspace efetivo
+    /// da sessão (um projeto cadastrado), não o global do daemon: a política
+    /// precisa enxergar o mesmo diretório que o confine das tools usa.
+    pub fn policy_context_at(
+        &self,
+        profile: Profile,
+        session: Option<&str>,
+        workspace: &Path,
+    ) -> PolicyContext {
         let mut remembered = {
             let st = self.store.lock().unwrap();
             st.remembered_rules().unwrap_or_default()
@@ -333,7 +346,7 @@ impl App {
             }
         }
         PolicyContext {
-            workspace: self.workspace().clone(),
+            workspace: workspace.to_path_buf(),
             home: kai_client::paths::home(),
             profile,
             rules: self.cfg().policy.rules.clone(),
@@ -342,6 +355,13 @@ impl App {
     }
 
     pub fn system_prompt(&self, profile: Profile) -> String {
+        let workspace = self.workspace();
+        self.system_prompt_at(profile, &workspace)
+    }
+
+    /// Como `system_prompt`, mas anunciando `workspace` (o efetivo da
+    /// sessão) em vez do workspace global do daemon.
+    pub fn system_prompt_at(&self, profile: Profile, workspace: &Path) -> String {
         let mut out = String::from(
             "Você é kAI Assistant, um agente local que executa tarefas no desktop do usuário. \
              Você só age através das ferramentas fornecidas; nunca finja ter executado algo. \
@@ -350,7 +370,7 @@ impl App {
              texto: credenciais vivem no chaveiro do sistema. Responda no idioma do usuário, \
              de forma direta, e cite arquivos pelos caminhos reais.\n\n",
         );
-        out.push_str(&format!("Workspace: {}\n", self.workspace().display()));
+        out.push_str(&format!("Workspace: {}\n", workspace.display()));
         out.push_str(&format!(
             "Perfil de execução: {}\n",
             match profile {
@@ -797,6 +817,13 @@ impl App {
 }
 
 fn build_registry(cfg: &Config, warnings: &mut Vec<String>) -> Registry {
+    // O preset opencode-go exige `x-opencode-session` não-vazio em toda
+    // requisição. Um único id por processo (nem por provedor, nem por reload):
+    // gerado na primeira montagem do registry e reaproveitado nas seguintes.
+    static OPENCODE_SESSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let opencode_session = OPENCODE_SESSION
+        .get_or_init(|| format!("kai-{}", uuid::Uuid::new_v4()))
+        .clone();
     let mut reg = Registry::new();
     for p in &cfg.providers {
         let model = p.model.clone().unwrap_or_default();
@@ -871,6 +898,17 @@ fn build_registry(cfg: &Config, warnings: &mut Vec<String>) -> Registry {
                 let mut prov = OpenAiCompat::new(p.name.clone(), base, key, model.clone());
                 prov.auth = auth;
                 prov.extra_headers.extend(extra_headers.clone());
+                // `preset.id` já resolve os aliases (opencode/opencodego/…).
+                // Header definido pelo usuário em `headers:` vence o gerado.
+                if preset.id == "opencode-go"
+                    && !prov
+                        .extra_headers
+                        .iter()
+                        .any(|(k, _)| k.eq_ignore_ascii_case("x-opencode-session"))
+                {
+                    prov.extra_headers
+                        .push(("x-opencode-session".to_string(), opencode_session.clone()));
+                }
                 if !static_models.is_empty() {
                     prov.static_models = static_models.clone();
                 }

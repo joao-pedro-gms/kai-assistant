@@ -1,0 +1,141 @@
+/* Tela de tokens: métricas, segmentados de compressão e originais. */
+
+.tokens-title-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.tokens-title {
+  margin: 0;
+}
+
+.tokens-sub {
+  margin: 4px 0 0;
+  font-size: 13px;
+}
+
+.tokens-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tokens-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.tokens-col {
+  display: grid;
+  gap: 16px;
+  align-content: start;
+  min-width: 0;
+}
+
+@media (max-width: 900px) {
+  .tokens-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.tokens-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: var(--bw) solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-control);
+  padding: 9px 11px;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.tokens-banner--error {
+  border-color: var(--tomato-ink);
+  color: var(--tomato-ink);
+}
+
+.tokens-banner--warn {
+  background: var(--amber);
+  color: #111;
+}
+
+.tokens-banner--ok {
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.tokens-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 640px) {
+  .tokens-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.tokens-metric {
+  border: var(--bw) solid var(--line);
+  background: var(--paper);
+  padding: 12px;
+  min-width: 0;
+}
+
+.tokens-metric-value {
+  display: block;
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.tokens-seg {
+  display: grid;
+  gap: 5px;
+}
+
+.tokens-seg-hint {
+  margin: 0;
+  font-size: 12px;
+}
+
+.tokens-seg-row {
+  display: flex;
+  gap: 0;
+  flex-wrap: wrap;
+}
+.tokens-seg-row .btn + .btn { margin-left: -2px; }
+.tokens-seg-row .btn[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--paper);
+  box-shadow: var(--shadow-control);
+  position: relative;
+  z-index: 1;
+}
+
+.tokens-original {
+  margin: 0;
+  border: var(--bw) solid var(--line);
+  background: var(--paper);
+  padding: 12px;
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.tokens-form-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}

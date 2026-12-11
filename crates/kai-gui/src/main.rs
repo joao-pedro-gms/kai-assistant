@@ -1,17 +1,21 @@
-//! kai-gui: cliente gráfico do daemon kAI (Slint + Skia).
+//! kai-gui: cliente gráfico do daemon kAI (Tauri v2 + webview).
+//!
+//! O webview só fala com os comandos deste binário; o único caminho até o
+//! daemon é `bridge::rpc`, que embrulha `kai_client::Client::call`. Ações
+//! locais (iniciar daemon, diálogos, sons) e preferências ficam aqui, fora
+//! do protocolo.
+
+mod audio;
+mod bridge;
+mod local;
+mod prefs;
+mod sound;
+
+use bridge::Bridge;
+use tauri::Manager;
 
 fn main() -> anyhow::Result<()> {
     let mut socket = kai_client::paths::socket_path();
-    let mut explicit_socket = false;
-    let mut gallery_dir: Option<std::path::PathBuf> = None;
-    let (mut themes, mut widths, mut screens) = (Vec::new(), Vec::new(), Vec::new());
-    let list = |v: Option<String>| -> Vec<String> {
-        v.unwrap_or_default()
-            .split(',')
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .collect()
-    };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -20,18 +24,7 @@ fn main() -> anyhow::Result<()> {
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("--socket exige caminho"))?
                     .into();
-                explicit_socket = true;
             }
-            // Ferramenta de desenvolvimento: capturas PNG da janela real.
-            "--gallery" => gallery_dir = args.next().map(Into::into),
-            "--themes" => themes = list(args.next()),
-            "--widths" => {
-                widths = list(args.next())
-                    .iter()
-                    .filter_map(|w| w.parse().ok())
-                    .collect()
-            }
-            "--screens" => screens = list(args.next()),
             "-h" | "--help" => {
                 println!("kai-gui [--socket CAMINHO]\n\nInterface gráfica do kAI. Conecta ao daemon pelo socket Unix.");
                 return Ok(());
@@ -43,7 +36,26 @@ fn main() -> anyhow::Result<()> {
             other => anyhow::bail!("argumento desconhecido: {other} (use --help)"),
         }
     }
-    let gallery =
-        gallery_dir.map(|d| kai_gui::gallery::Gallery::new(d, &themes, &widths, &screens));
-    kai_gui::run_app_with_socket(socket, explicit_socket, gallery)
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(move |app| {
+            app.manage(Bridge::start(app.handle().clone(), socket.clone()));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            bridge::rpc,
+            bridge::socket_path,
+            bridge::connection_state,
+            prefs::prefs_get,
+            prefs::prefs_set,
+            local::local_start_daemon,
+            local::local_pick_file,
+            local::local_open_path,
+            audio::play_sound,
+        ])
+        .run(tauri::generate_context!())
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(())
 }

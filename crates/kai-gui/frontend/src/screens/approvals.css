@@ -1,0 +1,243 @@
+/* Tela de aprovações: carimbos em coluna de até 860px, altura cheia. */
+
+.approvals-screen {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.approvals-col {
+  width: min(860px, 100%);
+  margin: 0 auto;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.approvals-head {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.approvals-sub {
+  margin: 4px 0 0;
+  font-size: 13px;
+  max-width: 52ch;
+}
+
+.approvals-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: var(--bw) solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-control);
+  padding: 8px 10px;
+  font-size: 12.5px;
+}
+
+.approvals-banner--error {
+  border-color: var(--tomato-ink);
+  color: var(--tomato-ink);
+}
+
+.approvals-banner--warn {
+  background: var(--amber);
+  color: #111;
+}
+
+.approvals-stamps {
+  flex: none;
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.stamp {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 3px solid var(--line);
+  padding: 6px 12px;
+  font-family: var(--font-display);
+  font-size: 16px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  background: var(--surface);
+  transform: rotate(-2deg);
+  box-shadow: 4px 4px 0 var(--shadow-color);
+  /* Momento-assinatura: o único overshoot do sistema. */
+  animation: stamp-in var(--dur-4) var(--ease-stamp) both;
+  transform-origin: 40% 60%;
+}
+@keyframes stamp-in {
+  0% {
+    opacity: 0;
+    transform: scale(1.55) rotate(-9deg) translateY(-8px);
+    box-shadow: 0 0 0 var(--shadow-color);
+  }
+  55% {
+    opacity: 1;
+    transform: scale(0.96) rotate(-1deg) translateY(1px);
+    box-shadow: 6px 6px 0 var(--shadow-color);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(-2deg);
+    box-shadow: 4px 4px 0 var(--shadow-color);
+  }
+}
+
+.stamp--ok {
+  color: var(--success);
+  border-color: var(--success);
+}
+
+.stamp--no {
+  color: var(--tomato-ink);
+  border-color: var(--tomato-ink);
+}
+
+.approvals-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  gap: 14px;
+  align-content: start;
+  padding: 2px 4px 12px;
+}
+
+/* ------------------------------------------------------------- cartão-carimbo */
+.approval-card {
+  border: var(--bw-lg) solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  min-width: 0;
+  animation: card-in 220ms var(--ease-out) backwards;
+}
+@keyframes card-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+/* Decisão a caminho: pulso curto só nos botões, nunca no cartão. */
+.approval-card--deciding .btn { animation: deciding-pulse 240ms var(--ease-out) both; }
+@keyframes deciding-pulse {
+  from { opacity: 1; }
+  to { opacity: 0.45; }
+}
+
+.approval-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: var(--bw) solid var(--line);
+  background: var(--amber);
+  color: #111;
+}
+
+.approval-card-body {
+  padding: 12px;
+  display: grid;
+  gap: 10px;
+}
+
+.approval-tool-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.approval-tool {
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.approval-cmd {
+  border: var(--bw) solid var(--line);
+  background: var(--paper);
+  padding: 9px 11px;
+}
+
+.approval-cmd code {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.approval-meta {
+  margin: 0;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.approval-hint {
+  margin: 0;
+  font-size: 12px;
+}
+
+.risk {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1.5px solid var(--line);
+  padding: 2px 7px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  background: var(--surface);
+  color: #111;
+}
+
+.risk--allow {
+  background: var(--success);
+  color: #fff;
+}
+
+.risk--ask {
+  background: var(--surface);
+  color: #111;
+}
+
+.risk--deny {
+  background: var(--tomato);
+  color: #111;
+}
+
+.approval-actions-main {
+  display: flex;
+  gap: 10px;
+}
+
+.approval-actions-main .btn {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 48px;
+  font-size: 14px;
+}
+
+.approval-action-session {
+  width: 100%;
+}
+
+@media (max-width: 560px) {
+  .approval-actions-main {
+    flex-direction: column;
+  }
+
+  .approval-actions-main .btn {
+    width: 100%;
+  }
+}

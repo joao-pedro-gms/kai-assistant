@@ -28,10 +28,10 @@ pub struct AgentConfig {
 impl Default for AgentConfig {
     fn default() -> Self {
         Self {
-            max_steps: 16,
-            compact_at_tokens: 24_000,
-            max_tokens_per_call: 4_096,
-            budget_tokens: 200_000,
+            max_steps: 64,
+            compact_at_tokens: 64_000,
+            max_tokens_per_call: 8_192,
+            budget_tokens: 4_000_000,
             max_repeats: 3,
             keep_after_compaction: 4,
         }
@@ -671,6 +671,17 @@ mod tests {
             policy: PolicyContext::interactive("/tmp/kai-ws", "/home/u"),
             turn_rank: 0,
         }
+    }
+
+    #[test]
+    fn defaults_reforcados() {
+        let cfg = AgentConfig::default();
+        assert_eq!(cfg.max_steps, 64);
+        assert_eq!(cfg.compact_at_tokens, 64_000);
+        assert_eq!(cfg.max_tokens_per_call, 8_192);
+        assert_eq!(cfg.budget_tokens, 4_000_000);
+        assert_eq!(cfg.max_repeats, 3);
+        assert_eq!(cfg.keep_after_compaction, 4);
     }
 
     #[test]

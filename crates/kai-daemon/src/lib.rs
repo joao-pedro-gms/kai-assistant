@@ -4,7 +4,9 @@
 pub mod app;
 pub mod compose;
 pub mod config;
+pub mod files;
 pub mod media;
 pub mod run;
 pub mod server;
 pub mod settings;
+pub mod setup;

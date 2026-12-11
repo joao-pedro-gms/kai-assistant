@@ -1,0 +1,580 @@
+/* Tela de conversa: coluna cheia de altura, lista com scroll próprio e
+   composer fixo. Classes específicas desta tela (o resto vive em app.css). */
+
+.chat-screen {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-col {
+  width: min(860px, 100%);
+  margin: 0 auto;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------- cabeçalho */
+.chat-head {
+  flex: none;
+  display: grid;
+  gap: 6px;
+  border-bottom: var(--bw-lg) solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-control);
+  padding: 10px 12px;
+}
+
+.chat-head-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.chat-session-select {
+  width: auto;
+  max-width: 360px;
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.chat-no-sessions {
+  font-size: 13px;
+}
+
+.chat-tokens {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.chat-head-sub {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.chat-session-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------------- banners */
+.chat-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: var(--bw) solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-control);
+  padding: 8px 10px;
+  font-size: 12.5px;
+}
+
+.chat-banner--error {
+  border-color: var(--tomato-ink);
+  color: var(--tomato-ink);
+}
+
+.chat-banner--warn {
+  background: var(--amber);
+  color: #111;
+}
+
+/* --------------------------------------------------------------------- lista */
+.chat-scroll-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 4px 8px;
+}
+
+.chat-screen .chat-list {
+  padding-bottom: 12px;
+}
+
+.chat-loading {
+  margin: 0;
+  font-size: 13px;
+}
+
+.chat-to-last {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 2;
+}
+
+.msg-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.plain-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.bubble--failed {
+  border-color: var(--tomato-ink);
+}
+
+/* Mensagem nova monta com a animação; as antigas não reanimam no scroll
+   porque o nó não remonta (key estável por id). */
+.msg { animation: msg-in 200ms var(--ease-out) both; }
+@keyframes msg-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+.ticket { animation: ticket-in 200ms var(--ease-out) both; }
+@keyframes ticket-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+
+.stream-cursor {
+  display: inline-block;
+  width: 8px;
+  height: 15px;
+  background: var(--ink);
+  vertical-align: -2px;
+  margin-left: 2px;
+  animation: chat-blink 1s steps(1) infinite;
+}
+
+@keyframes chat-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+/* Tickets ocupam a largura da coluna, não a bolha estreita. */
+.chat-screen .msg:has(> .msg-body > .ticket) {
+  max-width: 100%;
+  width: 100%;
+}
+
+.chat-screen .ticket-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  overflow: visible;
+}
+
+/* ------------------------------------------------------------ aprovações inline */
+.approval-inline {
+  border: var(--bw-lg) solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  min-width: 0;
+}
+
+.approval-inline-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  background: var(--amber);
+  color: #111;
+  border-bottom: var(--bw) solid var(--line);
+}
+
+.approval-inline-body {
+  padding: 10px 12px;
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+}
+
+/* --------------------------------------------------------------- erro e aviso */
+.chat-error-msg {
+  border: var(--bw) solid var(--tomato-ink);
+  background: var(--surface);
+  color: var(--tomato-ink);
+  padding: 9px 11px;
+  box-shadow: var(--shadow-control);
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.chat-notice {
+  display: grid;
+  gap: 2px;
+  font-size: 13px;
+  color: var(--ink-soft);
+  padding: 2px 2px;
+}
+
+/* ------------------------------------------------------------------ markdown */
+.md {
+  overflow-wrap: anywhere;
+}
+
+.md p {
+  margin: 0 0 8px;
+}
+
+.md p:last-child {
+  margin-bottom: 0;
+}
+
+.md a {
+  color: var(--cobalt);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.md code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  background: var(--paper);
+  border: 1.5px solid var(--line);
+  padding: 0 4px;
+}
+
+.md pre {
+  margin: 8px 0;
+  border: var(--bw) solid var(--line);
+  background: var(--paper);
+  padding: 10px 12px;
+  overflow-x: auto;
+}
+
+.md pre code {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 12.5px;
+  white-space: pre;
+}
+
+.md ul,
+.md ol {
+  margin: 4px 0 8px;
+  padding-left: 22px;
+}
+
+.md table {
+  border-collapse: collapse;
+  margin: 8px 0;
+  font-size: 12.5px;
+}
+
+.md th,
+.md td {
+  border: 1.5px solid var(--line);
+  padding: 5px 8px;
+  text-align: left;
+}
+
+/* ------------------------------------------------------------------- widgets */
+.widget {
+  margin: 10px 0;
+  border: var(--bw) solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-control);
+  padding: 12px;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.widget-title {
+  margin: 0;
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.chart-tick {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  fill: var(--muted);
+}
+
+.widget-legend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+
+.widget-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.widget-legend-swatch {
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid var(--line);
+  flex: none;
+}
+
+.widget-pie {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.widget-pie-svg {
+  width: 180px;
+  max-width: 100%;
+  flex: none;
+}
+
+.widget-pie .widget-legend {
+  flex-direction: column;
+  flex-wrap: nowrap;
+}
+
+.widget-table {
+  overflow-x: auto;
+  border: var(--bw) solid var(--line);
+}
+
+.widget-metric {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.widget-metric-value {
+  font-family: var(--font-display);
+  font-size: 28px;
+  line-height: 1.05;
+}
+
+.widget-actions {
+  display: grid;
+  gap: 8px;
+}
+
+.widget-action-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.widget-action-buttons .btn {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.widget-lock-note {
+  margin: 0;
+  font-size: 12px;
+}
+
+/* ------------------------------------------------------------------ composer */
+.chat-pending-note {
+  flex: none;
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  padding: 0 4px;
+}
+
+.chat-composer {
+  flex: none;
+}
+
+/* Kick único do botão de enviar ao entrar em `pending`. */
+.chat-composer.is-sending .btn[type="submit"] {
+  animation: composer-kick 180ms var(--ease-snap) both;
+}
+@keyframes composer-kick {
+  0% { transform: none; }
+  40% { transform: translateY(-1px); }
+  100% { transform: translate(2px, 2px); box-shadow: 0 0 0 var(--shadow-color); }
+}
+
+.chat-composer-inner {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.chat-composer-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.chat-composer-row textarea {
+  flex: 1;
+  min-width: 0;
+}
+
+.chat-attach-row {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chat-attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: var(--bw) solid var(--line);
+  background: var(--paper);
+  box-shadow: var(--shadow-control);
+  padding: 3px 4px 3px 9px;
+  font-size: 11px;
+  max-width: 100%;
+}
+
+.chat-attach-chip .mono {
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+}
+
+/* --------------------------------------------------- completar / e @ */
+.chat-completions {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 30;
+  max-height: 260px;
+  overflow-y: auto;
+  border: var(--bw-lg) solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  padding: 4px;
+}
+
+.chat-completion-opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  font-size: 12.5px;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.chat-completion-opt.is-active {
+  background: var(--acid);
+  color: #111;
+}
+
+.chat-completion-skill {
+  flex: none;
+  font-size: 12.5px;
+}
+
+.chat-completion-desc {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.chat-completion-opt.is-active .chat-completion-desc {
+  color: #111;
+  opacity: 0.75;
+}
+
+.chat-completion-path {
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.chat-completions-status {
+  margin: 0;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.chat-completions-status--error {
+  color: var(--tomato-ink);
+}
+
+.chat-composer-hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+  padding: 0 2px;
+}
+
+/* ------------------------------------------------------------------ responsivo */
+@media (max-width: 760px) {
+  .chat-col {
+    gap: 8px;
+  }
+
+  .chat-head {
+    padding: 8px 10px;
+  }
+
+  .chat-hide-sm {
+    display: none;
+  }
+
+  .chat-session-select {
+    flex-basis: 130px;
+  }
+
+  .chat-screen .msg {
+    max-width: 100%;
+  }
+
+  .chat-attach-chip .mono {
+    max-width: 140px;
+  }
+}

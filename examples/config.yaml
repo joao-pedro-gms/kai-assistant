@@ -199,12 +199,15 @@ policy:
       reason: documentação
 
 limits:
-  max_steps: 16
-  compact_at_tokens: 24000
-  max_tokens_per_call: 4096
-  budget_tokens: 200000
+  # Perfil forte por padrão (equivale ao preset "Poderoso" da GUI).
+  max_steps: 64
+  compact_at_tokens: 64000
+  max_tokens_per_call: 8192
+  budget_tokens: 4000000
   max_repeats: 3
   keep_after_compaction: 4
+  max_subagents: 6
+  subagent_max_steps: 32
 
 memory:
   dirs:

@@ -10,6 +10,8 @@ out="packaging/${name}-${ver}.tar.gz"
 rm -f "$out"
 tar --transform "s|^\./|${name}-${ver}/|" \
     --exclude='*.db' --exclude='*.db-wal' --exclude='*.db-shm' \
+    --exclude='*/node_modules' --exclude='*/target' --exclude='*/dist' \
+    --exclude='*/.impeccable' \
     -czf "$out" \
     ./Cargo.toml ./Cargo.lock ./crates ./docs ./examples ./packaging/PKGBUILD \
     ./packaging/kai-daemon.service ./packaging/kai.desktop ./packaging/kai.svg \

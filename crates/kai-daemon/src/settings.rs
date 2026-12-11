@@ -101,7 +101,7 @@ pub fn api_key_ref(spec: Option<&str>) -> String {
 }
 
 /// Aceita só vazio, `secret://nome` ou `env://VAR`. Nunca ecoa o valor recebido.
-fn validate_api_key(spec: &str) -> Result<()> {
+pub(crate) fn validate_api_key(spec: &str) -> Result<()> {
     let spec = spec.trim();
     if spec.is_empty() {
         return Ok(());
@@ -123,11 +123,11 @@ fn validate_api_key(spec: &str) -> Result<()> {
     )
 }
 
-fn kind_known(kind: &str) -> bool {
+pub(crate) fn kind_known(kind: &str) -> bool {
     matches!(kind, "openrouter" | "mock") || kai_providers::presets::preset(kind).is_some()
 }
 
-fn validate_auth(auth: &str) -> Result<()> {
+pub(crate) fn validate_auth(auth: &str) -> Result<()> {
     if auth.trim().is_empty() {
         return Ok(());
     }
@@ -142,7 +142,7 @@ fn validate_auth(auth: &str) -> Result<()> {
     }
 }
 
-fn validate_provider_name(name: &str) -> Result<()> {
+pub(crate) fn validate_provider_name(name: &str) -> Result<()> {
     if name.is_empty() {
         bail!("nome do provedor vazio");
     }
@@ -152,8 +152,52 @@ fn validate_provider_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Faixas absurdas de `limits` são recusadas com mensagem clara (sem pânico).
+/// Os defaults novos estão todos dentro das faixas; configs antigas com os
+/// valores anteriores (16 passos, 24_000, 4_096, 200_000) também passam.
+pub(crate) fn validate_limits(limits: &LimitsCfg) -> Result<()> {
+    if !(1..=8).contains(&limits.max_subagents) {
+        bail!(
+            "limits.max_subagents deve estar entre 1 e 8 (recebido {})",
+            limits.max_subagents
+        );
+    }
+    if !(1..=64).contains(&limits.subagent_max_steps) {
+        bail!(
+            "limits.subagent_max_steps deve estar entre 1 e 64 (recebido {})",
+            limits.subagent_max_steps
+        );
+    }
+    if !(1..=256).contains(&limits.max_steps) {
+        bail!(
+            "limits.max_steps deve estar entre 1 e 256 (recebido {})",
+            limits.max_steps
+        );
+    }
+    if !(256..=65_536).contains(&limits.max_tokens_per_call) {
+        bail!(
+            "limits.max_tokens_per_call deve estar entre 256 e 65536 (recebido {})",
+            limits.max_tokens_per_call
+        );
+    }
+    if limits.budget_tokens < 10_000 {
+        bail!(
+            "limits.budget_tokens deve ser ao menos 10000 (recebido {})",
+            limits.budget_tokens
+        );
+    }
+    if limits.compact_at_tokens < 1_000 {
+        bail!(
+            "limits.compact_at_tokens deve ser ao menos 1000 (recebido {})",
+            limits.compact_at_tokens
+        );
+    }
+    Ok(())
+}
+
 /// Validações que o `Config` sozinho não garante.
 fn validate_config(cfg: &Config) -> Result<()> {
+    validate_limits(&cfg.limits)?;
     if cfg.providers.is_empty() {
         bail!("a configuração precisa de ao menos um provedor");
     }
@@ -216,7 +260,7 @@ fn check_rule(i: usize, r: &Rule) -> Result<()> {
 }
 
 /// Regras vindas do cliente: campos conhecidos, `effect` obrigatório e válido.
-fn parse_rules(v: &Value) -> Result<Vec<Rule>> {
+pub(crate) fn parse_rules(v: &Value) -> Result<Vec<Rule>> {
     let arr = v
         .as_array()
         .ok_or_else(|| anyhow!("rules deve ser uma lista"))?;
@@ -241,7 +285,10 @@ fn parse_rules(v: &Value) -> Result<Vec<Rule>> {
 }
 
 /// Desserializa `v` como `T` e recusa chaves que `T` não conhece.
-fn check_strict<T: DeserializeOwned + Serialize>(section: &str, v: &Value) -> Result<()> {
+pub(crate) fn check_strict<T: DeserializeOwned + Serialize>(
+    section: &str,
+    v: &Value,
+) -> Result<()> {
     if !v.is_object() {
         bail!("valor de {section} deve ser um objeto");
     }
@@ -700,7 +747,12 @@ pub fn section_set(app: &App, p: &Value, actor: &str) -> Result<Value> {
             Value::String(s) if !s.trim().is_empty() => {}
             _ => bail!("workspace deve ser um caminho (texto) ou null"),
         },
-        "limits" => check_strict::<LimitsCfg>("limits", &value)?,
+        "limits" => {
+            check_strict::<LimitsCfg>("limits", &value)?;
+            let parsed: LimitsCfg = serde_json::from_value(value.clone())
+                .map_err(|e| anyhow!("valor inválido para limits: {e}"))?;
+            validate_limits(&parsed)?;
+        }
         "media" => check_strict::<MediaCfg>("media", &value)?,
         "memory" => check_strict::<MemoryCfg>("memory", &value)?,
         "token_opt" => check_strict::<TokenOptCfg>("token_opt", &value)?,
@@ -955,6 +1007,137 @@ pub fn project_remove(app: &App, p: &Value, actor: &str) -> Result<Value> {
     Ok(v)
 }
 
+const MAX_PROVIDER_MODELS: usize = 500;
+
+/// Parâmetro opcional em texto: ausente/nulo/vazio vira `None`; outro tipo é erro.
+fn optional_str_param(p: &Value, key: &str) -> Result<Option<String>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.trim().to_string()).filter(|x| !x.is_empty())),
+        Some(_) => bail!("parâmetro '{key}' deve ser texto"),
+    }
+}
+
+/// Resumo de uma linha do erro do provedor, sem o segredo resolvido e sem
+/// despejar o corpo inteiro na resposta.
+fn summarize_provider_error(raw: &str, secret: Option<&str>) -> String {
+    let mut text = raw.to_string();
+    if let Some(key) = secret.filter(|s| s.len() >= 4) {
+        text = text.replace(key, "***");
+    }
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let summary: String = collapsed.chars().take(240).collect();
+    if summary.is_empty() {
+        "erro desconhecido".to_string()
+    } else {
+        summary
+    }
+}
+
+fn sort_and_cap_models(mut models: Vec<kai_providers::ModelInfo>) -> Vec<kai_providers::ModelInfo> {
+    models.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.name.cmp(&b.name)));
+    models.truncate(MAX_PROVIDER_MODELS);
+    models
+}
+
+/// Filtro local aplicado só ao fallback de configuração (a API já filtra por
+/// modalidade/query do seu jeito): modalidade em input/output ou `all`, e
+/// query como substring case-insensitive de id/nome.
+fn filter_models(
+    models: Vec<kai_providers::ModelInfo>,
+    modality: Option<&str>,
+    query: Option<&str>,
+) -> Vec<kai_providers::ModelInfo> {
+    let modality = modality
+        .map(|m| m.trim().to_lowercase())
+        .filter(|m| !m.is_empty());
+    let query = query
+        .map(|q| q.trim().to_lowercase())
+        .filter(|q| !q.is_empty());
+    let kept = models
+        .into_iter()
+        .filter(|m| {
+            let mod_ok = modality.as_deref().is_none_or(|want| {
+                want == "all"
+                    || m.input_modalities
+                        .iter()
+                        .any(|x| x.eq_ignore_ascii_case(want))
+                    || m.output_modalities
+                        .iter()
+                        .any(|x| x.eq_ignore_ascii_case(want))
+            });
+            let q_ok = query.as_deref().is_none_or(|q| {
+                m.id.to_lowercase().contains(q) || m.name.to_lowercase().contains(q)
+            });
+            mod_ok && q_ok
+        })
+        .collect();
+    sort_and_cap_models(kept)
+}
+
+/// `provider.models`: lista modelos do provedor vivo via API; se a API falhar
+/// ou voltar vazia, cai para os modelos declarados na configuração
+/// (`ProviderCfg.models`, tipados como `ModelCfg`) e, sem eles, devolve
+/// `source:"none"` sem erro, para a UI cair no modo manual. Nunca expõe
+/// chave/segredo: o erro vai resumido e mascarado.
+pub fn provider_models(app: &App, p: &Value) -> Result<Value> {
+    let name = required_str(p, "name")?;
+    let modality = optional_str_param(p, "modality")?
+        .map(|m| m.to_lowercase())
+        .filter(|m| !m.is_empty());
+    let query = optional_str_param(p, "query")?;
+    let live = app.live();
+    let provider = live
+        .registry
+        .get(&name)
+        .ok_or_else(|| anyhow!("provedor não configurado: {name}"))?;
+    let kind = provider.kind().to_string();
+    let pcfg = live.cfg.providers.iter().find(|c| c.name == name);
+    let secret = pcfg.and_then(resolved_key_for);
+
+    let (listed, api_warning) = match provider.list_models(modality.as_deref(), query.as_deref()) {
+        Ok(listed) if !listed.is_empty() => (Some(listed), None),
+        Ok(_) => (
+            None,
+            Some("provedor não listou modelos via API".to_string()),
+        ),
+        Err(e) => (
+            None,
+            Some(format!(
+                "listagem via API falhou: {}",
+                summarize_provider_error(&e.to_string(), secret.as_deref())
+            )),
+        ),
+    };
+
+    let (models, source, warning): (Vec<kai_providers::ModelInfo>, &str, Option<String>) =
+        if let Some(listed) = listed {
+            (sort_and_cap_models(listed), "api", None)
+        } else {
+            let fallback = pcfg.map_or_else(Vec::new, |c| {
+                filter_models(
+                    c.models.iter().map(|m| m.to_info()).collect(),
+                    modality.as_deref(),
+                    query.as_deref(),
+                )
+            });
+            let source = if fallback.is_empty() {
+                "none"
+            } else {
+                "config"
+            };
+            (fallback, source, api_warning)
+        };
+
+    Ok(json!({
+        "provider": name,
+        "kind": kind,
+        "models": serde_json::to_value(&models)?,
+        "source": source,
+        "warning": warning,
+    }))
+}
+
 pub fn provider_test(app: &App, p: &Value) -> Result<Value> {
     let name = p
         .get("name")
@@ -1201,6 +1384,88 @@ mod tests {
             &json!({"default": [{"provider": "a", "model": "b", "x": 1}]})
         )
         .is_err());
+    }
+
+    #[test]
+    fn limites_padrao_novos() {
+        let d = LimitsCfg::default();
+        assert_eq!(d.max_steps, 64);
+        assert_eq!(d.compact_at_tokens, 64_000);
+        assert_eq!(d.max_tokens_per_call, 8_192);
+        assert_eq!(d.budget_tokens, 4_000_000);
+        assert_eq!(d.max_repeats, 3);
+        assert_eq!(d.keep_after_compaction, 4);
+        assert_eq!(d.max_subagents, 6);
+        assert_eq!(d.subagent_max_steps, 32);
+        assert!(validate_limits(&d).is_ok());
+        // Os campos novos são aceitos pelo check_strict derivado do struct.
+        assert!(check_strict::<LimitsCfg>(
+            "limits",
+            &json!({"max_subagents": 2, "subagent_max_steps": 10})
+        )
+        .is_ok());
+        assert!(check_strict::<LimitsCfg>("limits", &json!({"max_stepz": 3})).is_err());
+    }
+
+    #[test]
+    fn limites_rejeitam_faixas_absurdas() {
+        let rejeita = |campo: &str, mutar: &dyn Fn(&mut LimitsCfg)| {
+            let mut limits = LimitsCfg::default();
+            mutar(&mut limits);
+            let err = validate_limits(&limits).unwrap_err().to_string();
+            assert!(err.contains(campo), "{err}");
+        };
+        rejeita("max_subagents", &|l| l.max_subagents = 0);
+        rejeita("max_subagents", &|l| l.max_subagents = 9);
+        rejeita("subagent_max_steps", &|l| l.subagent_max_steps = 0);
+        rejeita("subagent_max_steps", &|l| l.subagent_max_steps = 65);
+        rejeita("max_steps", &|l| l.max_steps = 0);
+        rejeita("max_steps", &|l| l.max_steps = 257);
+        rejeita("max_tokens_per_call", &|l| l.max_tokens_per_call = 255);
+        rejeita("max_tokens_per_call", &|l| l.max_tokens_per_call = 65_537);
+        rejeita("budget_tokens", &|l| l.budget_tokens = 9_999);
+        rejeita("compact_at_tokens", &|l| l.compact_at_tokens = 999);
+        // Bordas válidas passam.
+        let limits = LimitsCfg {
+            max_subagents: 8,
+            subagent_max_steps: 64,
+            max_steps: 256,
+            max_tokens_per_call: 65_536,
+            budget_tokens: 10_000,
+            compact_at_tokens: 1_000,
+            ..Default::default()
+        };
+        assert!(validate_limits(&limits).is_ok());
+    }
+
+    #[test]
+    fn provider_models_filtra_ordena_e_resume_sem_segredo() {
+        let mk = |id: &str, input: &[&str], output: &[&str]| kai_providers::ModelInfo {
+            id: id.to_string(),
+            name: id.to_string(),
+            input_modalities: input.iter().map(|s| s.to_string()).collect(),
+            output_modalities: output.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        };
+        let models = vec![
+            mk("zeta", &["text"], &["text"]),
+            mk("alfa-img", &["text"], &["image"]),
+            mk("alfa", &["text", "image"], &["text"]),
+        ];
+        let filtrados = filter_models(models.clone(), Some("image"), Some("ALFA"));
+        let ids: Vec<&str> = filtrados.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["alfa", "alfa-img"]);
+        let todos = filter_models(models, None, None);
+        let ids: Vec<&str> = todos.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["alfa", "alfa-img", "zeta"]);
+        // O resumo nunca carrega a chave resolvida.
+        let resumo = summarize_provider_error(
+            "falhou com sk-secreto-123\n de novo",
+            Some("sk-secreto-123"),
+        );
+        assert!(!resumo.contains("sk-secreto-123"), "{resumo}");
+        assert!(resumo.contains("***"), "{resumo}");
+        assert!(!resumo.contains('\n'), "{resumo}");
     }
 
     #[test]

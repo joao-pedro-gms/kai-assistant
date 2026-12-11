@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 
@@ -20,10 +20,11 @@ sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 ratatui = "0.30"
-# GUI: Slint com renderer Skia (backdrop-blur só existe no Skia). Versão exata.
-slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-skia", "accessibility"] }
-slint-build = "=1.19.1"
-i-slint-backend-testing = "=1.19.1"
+# GUI: Tauri v2 + webview do sistema (ADR-0018).
+tauri = { version = "2", features = [] }
+tauri-build = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
 crossterm = "0.29"
 
 kai-protocol = { path = "crates/kai-protocol" }

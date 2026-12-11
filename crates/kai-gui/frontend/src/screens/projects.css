@@ -1,0 +1,67 @@
+/* Tela de Projetos: cartões por pasta com sessões agrupadas. Classes
+   específicas desta tela (o resto vive em app.css). */
+
+.projects-list {
+  display: grid;
+  gap: 12px;
+}
+
+.project-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.project-path {
+  margin: 6px 0 2px;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.project-count {
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.project-session-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.project-session-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  border: var(--bw) solid var(--line);
+  background: var(--paper);
+  padding: 6px 10px;
+  font-size: 12.5px;
+}
+
+.project-session-row .project-session-title {
+  flex: 1 1 180px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.project-remove-confirm {
+  margin-top: 10px;
+  border: var(--bw) solid var(--tomato-ink);
+  background: var(--paper);
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+.project-form {
+  display: grid;
+  gap: 12px;
+}

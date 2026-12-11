@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::io::BufReader;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
@@ -114,6 +114,88 @@ fn require(p: &Value, key: &str) -> Result<String> {
         .ok_or_else(|| anyhow!("parâmetro '{key}' obrigatório"))
 }
 
+/// Diretório canônico de `path`, ou `None` se não existir/não for pasta.
+fn canonical_dir(path: &Path) -> Option<PathBuf> {
+    path.canonicalize().ok().filter(|c| c.is_dir())
+}
+
+/// Resolve o `cwd` de uma sessão nova a partir de `project` (nome cadastrado)
+/// ou de `cwd` (caminho), sempre validado: o destino precisa ser igual ao
+/// workspace efetivo ou a um projeto cadastrado — qualquer outro caminho é
+/// recusado, nunca confiado cru do cliente. Sem os dois, vale o workspace
+/// efetivo. Devolve `(cwd canônico, nome do projeto, se houver)`; o nome não
+/// é persistido (`SessionInfo` não tem campo para ele) — o agrupamento por
+/// projeto se faz pelo próprio `cwd`.
+fn resolve_session_cwd(app: &App, p: &Value) -> Result<(String, Option<String>)> {
+    let live = app.live();
+    let cfg = &live.cfg;
+    let project_of = |canon: &Path| -> Option<String> {
+        cfg.projects.iter().find_map(|x| {
+            (canonical_dir(&crate::config::expand_home(&x.path)).as_deref() == Some(canon))
+                .then(|| x.name.clone())
+        })
+    };
+    let optional = |key: &str| {
+        p_str(p, key)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    if let Some(name) = optional("project") {
+        let project = cfg
+            .projects
+            .iter()
+            .find(|x| x.name == name)
+            .ok_or_else(|| {
+                let available = if cfg.projects.is_empty() {
+                    "(nenhum projeto cadastrado)".to_string()
+                } else {
+                    cfg.projects
+                        .iter()
+                        .map(|x| x.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                anyhow!("projeto desconhecido: '{name}' (disponíveis: {available})")
+            })?;
+        let raw = crate::config::expand_home(&project.path);
+        let canon = raw.canonicalize().map_err(|e| {
+            anyhow!(
+                "pasta do projeto '{name}' não encontrada: {} ({e})",
+                raw.display()
+            )
+        })?;
+        if !canon.is_dir() {
+            bail!(
+                "pasta do projeto '{name}' precisa ser uma pasta: {}",
+                canon.display()
+            );
+        }
+        return Ok((canon.display().to_string(), Some(name)));
+    }
+    if let Some(raw_cwd) = optional("cwd") {
+        let raw = crate::config::expand_home(&raw_cwd);
+        let canon = raw
+            .canonicalize()
+            .map_err(|e| anyhow!("cwd não encontrado: {} ({e})", raw.display()))?;
+        if !canon.is_dir() {
+            bail!("cwd precisa ser uma pasta: {}", canon.display());
+        }
+        let allowed = canonical_dir(&live.workspace).as_deref() == Some(canon.as_path())
+            || project_of(&canon).is_some();
+        if !allowed {
+            bail!(
+                "cwd fora do workspace/projetos cadastrados: {}",
+                canon.display()
+            );
+        }
+        let name = project_of(&canon);
+        return Ok((canon.display().to_string(), name));
+    }
+    let ws = live.workspace.clone();
+    let name = canonical_dir(&ws).and_then(|c| project_of(&c));
+    Ok((ws.display().to_string(), name))
+}
+
 fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
     match method {
         methods::STATUS => {
@@ -135,7 +217,9 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
         }
         methods::SESSION_CREATE => {
             let title = p_str(p, "title").unwrap_or_else(|| "nova sessão".into());
-            let cwd = p_str(p, "cwd").unwrap_or_else(|| app.workspace().display().to_string());
+            // `cwd`/`project` do cliente são validados contra o workspace
+            // efetivo e os projetos cadastrados — nunca confiados crus.
+            let (cwd, _project_name) = resolve_session_cwd(app, p)?;
             let profile = p_str(p, "profile").unwrap_or_else(|| "interactive".into());
             let mut st = app.store.lock().unwrap();
             let s = st.create_session(&title, &cwd, &profile)?;
@@ -197,7 +281,19 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
                 }
                 Some(_) => bail!("request_id deve ser string"),
             };
-            let attachments = parse_attachments(app, p)?;
+            // Uma única consulta: existência e `cwd` da sessão saem daqui —
+            // anexos por path e a composição `@` se confinam ao workspace
+            // efetivo da sessão, não ao global do daemon.
+            let session = {
+                let st = app.store.lock().unwrap();
+                st.get_session(&sid)?
+                    .ok_or_else(|| anyhow!("sessão não encontrada: {sid}"))?
+            };
+            let session_ws = {
+                let live = app.live();
+                run::session_workspace(app, &session, &live)
+            };
+            let attachments = parse_attachments(p, &session_ws)?;
             // The local-only promise is checked before anything is persisted:
             // with no local route the turn is refused, never downgraded.
             if local_only {
@@ -216,27 +312,21 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
                     );
                 }
             }
-            {
-                let st = app.store.lock().unwrap();
-                if st.get_session(&sid)?.is_none() {
-                    return Err(anyhow!("sessão não encontrada: {sid}"));
-                }
-            }
             // Composição `/` e `@` no caminho central (ADR-0017): expande
             // uma vez aqui para CLI, TUI, GUI e MCP herdarem igual.
             let prompt = {
                 let skills_snapshot = app.skills.lock().unwrap().clone();
-                let cfg = app.cfg();
+                let live = app.live();
+                let cfg = live.cfg.clone();
                 let projects: Vec<(String, PathBuf)> = cfg
                     .projects
                     .iter()
                     .map(|x| (x.name.clone(), crate::config::expand_home(&x.path)))
                     .collect();
-                let ws = app.workspace();
                 crate::compose::expand(
                     &prompt,
                     &crate::compose::ComposeCtx {
-                        workspace: &ws,
+                        workspace: &session_ws,
                         skills: &skills_snapshot,
                         projects: &projects,
                         active_project: cfg.active_project.as_deref(),
@@ -554,6 +644,8 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
         methods::CONFIG_POLICY_PREVIEW => settings::policy_preview(app, p),
         methods::CONFIG_SECTION_SET => settings::section_set(app, p, &actor(conn)),
         methods::PROVIDER_TEST => settings::provider_test(app, p),
+        methods::PROVIDER_MODELS => settings::provider_models(app, p),
+        methods::FILES_SEARCH => crate::files::search(app, p),
         methods::SECRET_SET => settings::secret_set(app, p, &actor(conn)),
         methods::SECRET_DELETE => settings::secret_delete(app, p, &actor(conn)),
         methods::SECRET_STATUS => settings::secret_status(p),
@@ -564,6 +656,7 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
         methods::PROJECT_USE => settings::project_use(app, p, &actor(conn)),
         methods::PROJECT_SHOW => settings::project_show(app, p),
         methods::PROJECT_REMOVE => settings::project_remove(app, p, &actor(conn)),
+        methods::SETUP_CHAT => crate::setup::chat(app, p),
         methods::SKILLS_LIST => {
             let skills = app.skills.lock().unwrap().clone();
             Ok(Value::Array(
@@ -591,7 +684,7 @@ fn handle(app: &Arc<App>, method: &str, p: &Value, conn: u64) -> Result<Value> {
     }
 }
 
-fn parse_attachments(app: &Arc<App>, p: &Value) -> Result<Vec<Block>> {
+fn parse_attachments(p: &Value, workspace: &Path) -> Result<Vec<Block>> {
     let mut out = Vec::new();
     let Some(arr) = p.get("attachments").and_then(|a| a.as_array()) else {
         return Ok(out);
@@ -611,7 +704,7 @@ fn parse_attachments(app: &Arc<App>, p: &Value) -> Result<Vec<Block>> {
                     }
                     out.push(Block::image_url(url.to_string()));
                 } else if !path.is_empty() {
-                    let confined = kai_tools::confine(path, &app.workspace())?;
+                    let confined = kai_tools::confine(path, workspace)?;
                     let bytes = std::fs::read(&confined)?;
                     if bytes.len() > 20 * 1024 * 1024 {
                         return Err(anyhow!("anexo de imagem excede 20 MiB"));
@@ -628,7 +721,7 @@ fn parse_attachments(app: &Arc<App>, p: &Value) -> Result<Vec<Block>> {
                 if path.is_empty() {
                     return Err(anyhow!("anexo de áudio requer path no workspace"));
                 }
-                let confined = kai_tools::confine(path, &app.workspace())?;
+                let confined = kai_tools::confine(path, workspace)?;
                 let bytes = std::fs::read(&confined)?;
                 if bytes.len() > 25 * 1024 * 1024 {
                     return Err(anyhow!("anexo de áudio excede 25 MiB"));
@@ -706,7 +799,8 @@ fn _wire_types(_: SessionInfo, _: TurnInfo, _: ApprovalInfo, _: RunInfo, _: Even
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Config;
+    use crate::config::{Config, ProjectCfg};
+    use std::path::Path;
 
     fn app() -> Arc<App> {
         app_with(true)
@@ -771,6 +865,19 @@ mod tests {
             .to_string()
     }
 
+    /// Cadastra `dir` como projeto no `live` da fixture; devolve o canônico.
+    fn com_projeto(app: &Arc<App>, nome: &str, dir: &Path) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let mut cfg = (*app.cfg()).clone();
+        cfg.projects.push(ProjectCfg {
+            name: nome.to_string(),
+            path: dir.display().to_string(),
+        });
+        let mut warnings = Vec::new();
+        app.apply_live(crate::app::Live::build(cfg, &mut warnings), warnings);
+        dir.canonicalize().unwrap()
+    }
+
     fn wait_finished(app: &Arc<App>, run: &str) -> Value {
         for _ in 0..200 {
             let info = call(app, methods::RUN_GET, json!({"run_id": run})).unwrap();
@@ -783,6 +890,75 @@ mod tests {
         panic!("run {run} did not finish");
     }
 
+    fn app_sem_provedor() -> Arc<App> {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static SEQ: AtomicU32 = AtomicU32::new(10_000);
+        let base = std::env::temp_dir().join(format!(
+            "kai-daemon-setup-sem-prov-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let mut cfg = Config::default();
+        cfg.daemon.notify = false;
+        cfg.workspace = Some(base.join("ws").display().to_string());
+        cfg.providers = vec![];
+        cfg.routing = Default::default();
+        App::new(cfg, base.join("kai.sock"), base.join("kai.db")).unwrap()
+    }
+
+    #[test]
+    fn setup_chat_devolve_proposta_de_limites_e_de_provedor() {
+        let app = app();
+        let out = call(
+            &app,
+            methods::SETUP_CHAT,
+            json!({"messages": [{"role": "user", "content": "quero configurar limites"}], "locale": "pt-BR"}),
+        )
+        .unwrap();
+        assert!(
+            out["reply"].as_str().is_some_and(|s| !s.is_empty()),
+            "{out}"
+        );
+        assert_eq!(out["model"], json!("mock/mock"));
+        let proposals = out["proposals"].as_array().unwrap();
+        assert_eq!(proposals.len(), 1, "{out}");
+        assert_eq!(proposals[0]["kind"], json!("section"));
+        assert_eq!(proposals[0]["section"], json!("limits"));
+        assert_eq!(proposals[0]["value"]["max_steps"], 64);
+        assert_eq!(proposals[0]["value"]["budget_tokens"], 4000000);
+
+        let out = call(
+            &app,
+            methods::SETUP_CHAT,
+            json!({"messages": [{"role": "user", "content": "configure um provedor"}]}),
+        )
+        .unwrap();
+        let proposals = out["proposals"].as_array().unwrap();
+        assert_eq!(proposals.len(), 1, "{out}");
+        assert_eq!(proposals[0]["kind"], json!("provider"));
+        assert_eq!(proposals[0]["provider"]["name"], json!("mock"));
+        assert_eq!(proposals[0]["provider"]["kind"], json!("mock"));
+        assert_eq!(proposals[0]["provider"]["model"], json!("mock"));
+        assert!(out["warnings"].as_array().unwrap().is_empty(), "{out}");
+    }
+
+    #[test]
+    fn setup_chat_sem_provedor_falha_com_mensagem_clara() {
+        let app = app_sem_provedor();
+        let err = call(
+            &app,
+            methods::SETUP_CHAT,
+            json!({"messages": [{"role": "user", "content": "quero configurar limites"}]}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("nenhum provedor configurado; abra Provedores ou o onboarding"),
+            "{err}"
+        );
+    }
+
     #[test]
     fn status_advertises_the_enforced_capabilities() {
         let app = app();
@@ -790,6 +966,79 @@ mod tests {
         assert_eq!(status["capabilities"]["local_only"], json!(true));
         assert_eq!(status["capabilities"]["run_replay"], json!(true));
         assert!(status["providers"].is_array(), "existing fields stay");
+    }
+
+    #[test]
+    fn provider_models_devolve_catalogo_do_mock_e_erra_sem_provedor() {
+        let app = app();
+        let out = call(&app, methods::PROVIDER_MODELS, json!({"name": "mock"})).unwrap();
+        assert_eq!(out["provider"], json!("mock"));
+        assert_eq!(out["kind"], json!("mock"));
+        let source = out["source"].as_str().unwrap();
+        assert!(["api", "config", "none"].contains(&source), "{out}");
+        let ids: Vec<&str> = out["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap_or(""))
+            .collect();
+        if source == "api" {
+            assert_eq!(out["warning"], Value::Null, "{out}");
+            assert!(ids.contains(&"mock"), "{out}");
+        } else {
+            // O mock desta fixture lista via API; config/none só valem com o
+            // shape completo (warning em texto), nunca com erro.
+            assert!(out["warning"].is_string(), "{out}");
+        }
+        let err = call(
+            &app,
+            methods::PROVIDER_MODELS,
+            json!({"name": "nao-existe"}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("não configurado"), "{err}");
+        let err = call(&app, methods::PROVIDER_MODELS, json!({}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("'name'"), "{err}");
+    }
+
+    #[test]
+    fn files_search_lista_o_workspace_sem_escapar_por_symlink() {
+        let app = app();
+        let ws = app.workspace();
+        std::fs::create_dir_all(ws.join("src")).unwrap();
+        std::fs::write(ws.join("src/app.css"), "css").unwrap();
+        std::fs::write(ws.join("README.md"), "oi").unwrap();
+        // Alvo fora do workspace, ligado por um symlink dentro dele.
+        let outside = ws
+            .parent()
+            .unwrap()
+            .join(format!("fora-{}", std::process::id()));
+        std::fs::write(&outside, "fora do workspace").unwrap();
+        std::os::unix::fs::symlink(&outside, ws.join("link-fora.txt")).unwrap();
+
+        let out = call(&app, methods::FILES_SEARCH, json!({"query": "app"})).unwrap();
+        let paths: Vec<&str> = out["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths, vec!["src/app.css"], "{out}");
+        assert_eq!(out["truncated"], json!(false));
+        assert!(out["root"].as_str().unwrap().contains("ws"), "{out}");
+
+        // A query é substring do caminho relativo, nunca um caminho: "../"
+        // não encontra nada e nenhum symlink para fora é listado.
+        let escape = call(&app, methods::FILES_SEARCH, json!({"query": "../"})).unwrap();
+        assert_eq!(escape["files"].as_array().unwrap().len(), 0, "{escape}");
+        let tudo = call(&app, methods::FILES_SEARCH, json!({})).unwrap();
+        let texto = tudo.to_string();
+        assert!(!texto.contains("link-fora"), "{tudo}");
+        assert!(!texto.contains("fora-"), "{tudo}");
+        let _ = std::fs::remove_file(&outside);
     }
 
     #[test]
@@ -1100,5 +1349,138 @@ mod tests {
         ] {
             assert!(job.get(key).is_some(), "missing {key}");
         }
+    }
+
+    #[test]
+    fn session_create_com_projeto_valido_grava_o_cwd_do_projeto() {
+        let app = app();
+        let proj = app.workspace().parent().unwrap().join("proj-b");
+        let canon = com_projeto(&app, "proj-b", &proj);
+        let criada = call(
+            &app,
+            methods::SESSION_CREATE,
+            json!({"title": "t", "project": "proj-b"}),
+        )
+        .unwrap();
+        assert_eq!(criada["cwd"], json!(canon.display().to_string()));
+        // Projeto desconhecido é erro nomeando o que está cadastrado.
+        let err = call(&app, methods::SESSION_CREATE, json!({"project": "zzz"}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("projeto desconhecido"), "{err}");
+        assert!(err.contains("proj-b"), "{err}");
+    }
+
+    #[test]
+    fn session_create_rejeita_cwd_fora_e_aceita_o_workspace() {
+        let app = app();
+        let ws = app.workspace();
+        let canon_ws = ws.canonicalize().unwrap();
+        // O workspace efetivo é aceito e gravado já canonicalizado.
+        let ok = call(
+            &app,
+            methods::SESSION_CREATE,
+            json!({"cwd": ws.display().to_string()}),
+        )
+        .unwrap();
+        assert_eq!(ok["cwd"], json!(canon_ws.display().to_string()));
+        // Fora do workspace e dos projetos: erro, e nenhuma sessão é criada.
+        let fora = ws.parent().unwrap().join("fora");
+        std::fs::create_dir_all(&fora).unwrap();
+        let antes = call(&app, methods::SESSION_LIST, json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len();
+        let err = call(
+            &app,
+            methods::SESSION_CREATE,
+            json!({"cwd": fora.display().to_string()}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("cwd fora do workspace/projetos cadastrados"),
+            "{err}"
+        );
+        let depois = call(&app, methods::SESSION_LIST, json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len();
+        assert_eq!(depois, antes, "cwd recusado não cria sessão");
+        // Inexistente ou arquivo também são erro.
+        let err = call(
+            &app,
+            methods::SESSION_CREATE,
+            json!({"cwd": ws.join("nao-existe").display().to_string()}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("cwd não encontrado"), "{err}");
+        let arquivo = ws.join("arq.txt");
+        std::fs::write(&arquivo, "x").unwrap();
+        let err = call(
+            &app,
+            methods::SESSION_CREATE,
+            json!({"cwd": arquivo.display().to_string()}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("precisa ser uma pasta"), "{err}");
+    }
+
+    #[test]
+    fn session_send_expande_arroba_no_diretorio_da_sessao() {
+        let app = app();
+        let ws = app.workspace();
+        let proj = ws.parent().unwrap().join("proj-b");
+        let canon = com_projeto(&app, "proj-b", &proj);
+        std::fs::write(ws.join("arquivo.txt"), "conteúdo do workspace global").unwrap();
+        std::fs::write(proj.join("arquivo.txt"), "conteúdo do projeto B").unwrap();
+        let criada = call(
+            &app,
+            methods::SESSION_CREATE,
+            json!({"title": "t", "project": "proj-b"}),
+        )
+        .unwrap();
+        assert_eq!(criada["cwd"], json!(canon.display().to_string()));
+        let sid = criada["id"].as_str().unwrap().to_string();
+        // `@./arquivo.txt`: o `./` é o que a gramática do compose exige
+        // (referência com `/`); o arquivo resolvido é o da sessão.
+        let ack = call(
+            &app,
+            methods::SESSION_SEND,
+            json!({"session_id": sid, "prompt": "leia @./arquivo.txt"}),
+        )
+        .unwrap();
+        let run = ack["run_id"].as_str().unwrap().to_string();
+        assert_eq!(wait_finished(&app, &run)["status"], "completed");
+        let snapshot = call(&app, methods::SESSION_GET, json!({"session_id": sid})).unwrap();
+        assert_eq!(
+            snapshot["session"]["cwd"],
+            json!(canon.display().to_string())
+        );
+        let turno = snapshot["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["role"] == "user")
+            .expect("turno user persistido")
+            .clone();
+        assert!(
+            turno["content"]
+                .as_str()
+                .unwrap()
+                .contains("conteúdo do projeto B"),
+            "{turno}"
+        );
+        assert!(
+            !turno["content"]
+                .as_str()
+                .unwrap()
+                .contains("workspace global"),
+            "{turno}"
+        );
     }
 }

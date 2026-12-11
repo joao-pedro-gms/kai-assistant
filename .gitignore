@@ -8,3 +8,4 @@ packaging/pkg/
 packaging/*.tar.gz
 packaging/*.pkg.tar.zst
 .superpowers/
+graphify-out/

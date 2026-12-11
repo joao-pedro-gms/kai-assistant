@@ -235,7 +235,8 @@ fn render_ref(core: &str, ctx: &ComposeCtx<'_>) -> Option<String> {
             ),
         });
     }
-    if !core.contains('/') {
+    // Arquivo na raiz ainda tem extensão (`@README.md`), mesmo sem `/`.
+    if !core.contains('/') && !core.contains('.') {
         return None;
     }
     Some(match kai_tools::confine(core, ctx.workspace) {
@@ -379,6 +380,18 @@ mod tests {
         let out = run(&ws, &[], &[], "veja @notas/");
         assert!(out.contains("<<<@pasta notas"), "{out}");
         assert!(out.contains("a.txt"), "{out}");
+    }
+
+    #[test]
+    fn root_file_with_extension_is_a_reference() {
+        let ws = fixture();
+        std::fs::write(ws.join("raiz.md"), "conteudo da raiz").unwrap();
+        let out = run(&ws, &[], &[], "leia @raiz.md");
+        assert!(out.contains("conteudo da raiz"), "{out}");
+        assert!(
+            !out.contains("@raiz.md"),
+            "referência não foi expandida: {out}"
+        );
     }
 
     #[test]

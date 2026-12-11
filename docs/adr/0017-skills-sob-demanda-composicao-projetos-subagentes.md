@@ -30,7 +30,8 @@ Decisão:
   delimitado como **dado não-confiável** (teto 16 KiB/ref, cabeça+cauda com
   marcador), `@caminho/pasta` (listagem de 1 nível, 200 entradas),
   `@skill:<nome>`, `@project:<nome>`; `@` só em início/após espaço e com
-  `/` ou prefixo `skill:`/`project:` (e-mail e `@` solto ficam literais;
+  `/`, prefixo `skill:`/`project:` ou arquivo com extensão na raiz
+  (`@README.md`, ver ADR-0019) — e-mail e `@` solto ficam literais;
   `\@` escapa). Inexistente/fora do workspace (`kai_tools::confine`)/
   não-UTF-8 = marcador de erro explícito, nunca silêncio. Teto total
   expandido de 64 KiB/turno com marcador de corte. Jobs agendados **não**

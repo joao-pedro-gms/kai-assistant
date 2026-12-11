@@ -1,0 +1,31 @@
+/* Configurações: detalhes do painel Avançado (fechado por padrão). */
+
+.settings-advanced {
+  border: var(--bw-lg) solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.settings-advanced-summary {
+  cursor: pointer;
+  padding: 10px 14px;
+  font-weight: 700;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+}
+
+.settings-advanced-summary:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.settings-advanced[open] .settings-advanced-summary {
+  border-bottom: var(--bw) solid var(--line);
+}
+
+/* O painel interno não repete a moldura quando o details está aberto. */
+.settings-advanced > .panel {
+  border: 0;
+  box-shadow: none;
+}

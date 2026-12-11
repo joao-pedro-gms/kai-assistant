@@ -110,7 +110,7 @@ Métodos em `kai-protocol` (`methods::ALL`):
 - Aprovações e auditoria: `approval.list/decide`, `audit.list`.
 - Jobs e memória: `job.list/add/cancel`, `memory.index/search`.
 - Provedores, ferramentas e roteamento: `provider.list/presets/test`, `tool.list`, `routing.explain`.
-- Configuração e segredos (daemon valida, audita sem valores, grava 0600 + `.bak` e recarrega): `config.get`, `config.provider_upsert/provider_remove`, `config.policy_set/policy_preview`, `config.section_set`, `secret.set/delete/status`.
+- Configuração e segredos (daemon valida, audita sem valores, grava 0600 + `.bak` e recarrega): `config.get`, `config.provider_upsert/provider_remove`, `config.policy_set/policy_preview`, `config.section_set`, `secret.set/delete/status`. O assistente de configuração (`setup.chat`, ADR-0020) lê um snapshot sem segredos e devolve propostas validadas; a GUI as aplica pelos RPCs acima, nunca por escrita direta.
 - Mídia e tokens: `media.models/image/tts/transcribe/embed/describe/listen/decide/rerank`, `tokens.stats/retrieve/headroom_install/ponytail_install`.
 - Daemon: `daemon.status`, `daemon.doctor`, `daemon.reload`, `daemon.shutdown`.
 

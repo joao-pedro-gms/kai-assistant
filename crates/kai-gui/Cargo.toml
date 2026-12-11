@@ -5,9 +5,6 @@ edition.workspace = true
 license.workspace = true
 build = "build.rs"
 
-[lib]
-path = "src/lib.rs"
-
 [[bin]]
 name = "kai-gui"
 path = "src/main.rs"
@@ -15,15 +12,12 @@ path = "src/main.rs"
 [dependencies]
 kai-protocol.workspace = true
 kai-client.workspace = true
-kai-widgets.workspace = true
-slint.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
-png = "0.18"
+tauri.workspace = true
+tauri-plugin-dialog.workspace = true
+tauri-plugin-opener.workspace = true
 
 [build-dependencies]
-slint-build.workspace = true
-
-[dev-dependencies]
-i-slint-backend-testing.workspace = true
+tauri-build.workspace = true

@@ -19,6 +19,7 @@ pub enum Sfx {
 impl Sfx {
     pub const ALL: [Sfx; 4] = [Sfx::Send, Sfx::Done, Sfx::Approval, Sfx::Error];
 
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             Sfx::Send => "enviar",
@@ -42,6 +43,7 @@ impl Sound for Silent {
 
 /// Para testes: lembra o que tocou.
 #[derive(Default)]
+#[allow(dead_code)]
 pub struct RecordingSound {
     pub played: RefCell<Vec<Sfx>>,
 }

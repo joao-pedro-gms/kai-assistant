@@ -50,6 +50,21 @@ impl Provider for MockProvider {
             .unwrap_or_default();
         let trimmed = prompt.trim();
 
+        // Assistente de configuração (`setup.chat`): o system prompt carrega o
+        // marcador e a resposta é um JSON determinístico sobre a última fala.
+        if req.system.contains("KAI-SETUP-ASSISTANT") {
+            let text = setup_assistant_reply(trimmed);
+            stream_text(&text, on_event);
+            return Ok(Completion {
+                blocks: vec![Block::text(text.clone())],
+                usage: Usage {
+                    input: estimate_request(req),
+                    output: estimate_tokens(&text),
+                },
+                stop: StopReason::Stop,
+            });
+        }
+
         // A tool result already came back: answer instead of proposing again.
         if let Some(tool_msg) = req
             .messages
@@ -167,6 +182,28 @@ impl Provider for MockProvider {
             let args = json!({"task": task.trim(), "max_steps": 3});
             return Ok(Completion {
                 blocks: vec![Block::tool_call("agent.spawn", "mock_call_spawn", args)],
+                usage: Usage {
+                    input: estimate_request(req),
+                    output: 8,
+                },
+                stop: StopReason::ToolCalls,
+            });
+        }
+        if let Some(rest) = trimmed.strip_prefix("PARALLEL:") {
+            // Tarefas separadas por `;;` (mesmo padrão de gatilho do SPAWN:).
+            let tasks: Vec<serde_json::Value> = rest
+                .split(";;")
+                .map(|t| t.trim())
+                .filter(|t| !t.is_empty())
+                .map(|t| json!(t))
+                .collect();
+            let args = json!({"tasks": tasks, "max_steps": 3, "concurrency": 2});
+            return Ok(Completion {
+                blocks: vec![Block::tool_call(
+                    "agent.parallel",
+                    "mock_call_parallel",
+                    args,
+                )],
                 usage: Usage {
                     input: estimate_request(req),
                     output: 8,
@@ -407,6 +444,98 @@ impl Provider for MockProvider {
     }
 }
 
+/// Resposta determinística do assistente de configuração (offline/testes).
+/// Os tópicos específicos são testados antes do genérico "configurar" para
+/// que "quero configurar limites" proponha limites, e não as boas-vindas.
+fn setup_assistant_reply(last_user: &str) -> String {
+    let lower = last_user.trim().to_lowercase();
+    let payload = if lower.contains("provedor") {
+        json!({
+            "reply": "Preparei uma proposta de provedor mock offline para você testar. Se for um provedor real, a chave vai no campo seguro como secret://<nome>.",
+            "questions": [],
+            "proposals": [{
+                "id": "p1",
+                "kind": "provider",
+                "provider": {"name": "mock", "kind": "mock", "model": "mock"},
+                "summary": "Cria o provedor mock offline (mock/mock) para testes sem rede."
+            }],
+            "done": false,
+        })
+    } else if lower.contains("limites") {
+        json!({
+            "reply": "Preparei os limites fortes padrão: 64 passos, 8192 tokens por chamada, orçamento de 4M e compactação em 64k.",
+            "questions": [],
+            "proposals": [{
+                "id": "p1",
+                "kind": "section",
+                "section": "limits",
+                "value": {
+                    "max_steps": 64,
+                    "max_tokens_per_call": 8192,
+                    "budget_tokens": 4000000,
+                    "compact_at_tokens": 64_000,
+                    "max_subagents": 6,
+                    "subagent_max_steps": 32
+                },
+                "summary": "Aplica os limites fortes padrão (64 passos, 8192 tokens/chamada, orçamento 4M, compactação 64k, 6 subagentes de até 32 passos)."
+            }],
+            "done": false,
+        })
+    } else if lower.contains("projeto") {
+        json!({
+            "reply": "Preparei a proposta de projeto em /tmp/kai-projeto. Se a pasta não existir, o daemon descarta a proposta.",
+            "questions": [],
+            "proposals": [{
+                "id": "p1",
+                "kind": "project",
+                "project": {"name": "meu-projeto", "path": "/tmp/kai-projeto", "activate": true},
+                "summary": "Cadastra /tmp/kai-projeto como projeto meu-projeto e o ativa."
+            }],
+            "done": false,
+        })
+    } else if lower.contains("workspace") {
+        json!({
+            "reply": "Qual é o caminho absoluto do workspace que você quer usar?",
+            "questions": [{
+                "id": "workspace",
+                "prompt": "Qual é o caminho absoluto do workspace?",
+                "kind": "text",
+                "options": [],
+                "placeholder": "/caminho/do/workspace"
+            }],
+            "proposals": [],
+            "done": false,
+        })
+    } else if lower.is_empty() || lower.contains("configurar") || lower == "configure" {
+        json!({
+            "reply": "Bem-vindo ao assistente de configuração do kAI Assistant. O que você quer configurar primeiro?",
+            "questions": [{
+                "id": "topico",
+                "prompt": "O que você quer configurar primeiro?",
+                "kind": "choice",
+                "options": ["provedor", "limites", "projeto", "workspace"],
+                "placeholder": ""
+            }],
+            "proposals": [],
+            "done": false,
+        })
+    } else {
+        json!({
+            "reply": "O que você quer configurar primeiro?",
+            "questions": [{
+                "id": "topico",
+                "prompt": "O que você quer configurar primeiro?",
+                "kind": "choice",
+                "options": ["provedor", "limites", "projeto", "workspace"],
+                "placeholder": ""
+            }],
+            "proposals": [],
+            "done": false,
+        })
+    };
+    payload.to_string()
+}
+
 /// Split a reply into small stream events without ever cutting a character.
 fn stream_text(text: &str, on_event: &mut dyn FnMut(StreamEvent)) {
     let mut remaining = text;
@@ -520,6 +649,37 @@ mod tests {
         assert_eq!(calls[0].1, "shell.exec");
         assert_eq!(calls[0].2["command"], "ls -la");
         assert_eq!(out.stop, StopReason::ToolCalls);
+    }
+
+    #[test]
+    fn setup_assistant_marker_replies_with_json_proposals() {
+        let p = MockProvider::new("mock");
+        let setup_req = |prompt: &str| ChatRequest {
+            system: "KAI-SETUP-ASSISTANT\nschema...".into(),
+            messages: vec![Message::user(prompt)],
+            ..req("")
+        };
+        let limits: serde_json::Value = serde_json::from_str(
+            &p.chat(&setup_req("quero configurar limites"), &mut |_| {})
+                .unwrap()
+                .text(),
+        )
+        .unwrap();
+        assert_eq!(limits["proposals"][0]["section"], "limits");
+        assert_eq!(limits["proposals"][0]["value"]["max_steps"], 64);
+        assert_eq!(limits["proposals"][0]["value"]["budget_tokens"], 4000000);
+        let prov: serde_json::Value = serde_json::from_str(
+            &p.chat(&setup_req("configure um provedor"), &mut |_| {})
+                .unwrap()
+                .text(),
+        )
+        .unwrap();
+        assert_eq!(prov["proposals"][0]["kind"], "provider");
+        assert_eq!(prov["proposals"][0]["provider"]["kind"], "mock");
+        let welcome: serde_json::Value =
+            serde_json::from_str(&p.chat(&setup_req(""), &mut |_| {}).unwrap().text()).unwrap();
+        assert_eq!(welcome["done"], false);
+        assert!(!welcome["questions"].as_array().unwrap().is_empty());
     }
 
     #[test]
