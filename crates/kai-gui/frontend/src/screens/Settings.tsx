@@ -149,6 +149,10 @@ export function Settings() {
   const sectionRef = useRef('limits');
   const sectionJsonRef = useRef('');
   const sectionDirtyRef = useRef(false);
+  // Rascunhos sujos das seções simples: marcados no onChange, limpos ao salvar.
+  const workspaceDirtyRef = useRef(false);
+  const daemonDirtyRef = useRef(false);
+  const limitsDirtyRef = useRef(false);
   const configRequest = useRef(0);
 
   const setDraft = useCallback((rules: PolicyRule[]) => {
@@ -170,22 +174,31 @@ export function Settings() {
     (cfg: DaemonConfig) => {
       const keepRules = rulesDirty(draftRulesRef.current, savedRulesRef.current);
       const keepJson = sectionDirtyRef.current;
+      const keepWorkspace = workspaceDirtyRef.current;
+      const keepDaemon = daemonDirtyRef.current;
+      const keepLimits = limitsDirtyRef.current;
       configRef.current = cfg;
       setConfig(cfg);
-      setWorkspaceCwd(typeof cfg.workspace === 'string' ? cfg.workspace : '');
-      const daemon = sectionObject(cfg, 'daemon');
-      setApprovalTimeout(sectionNumberText(daemon, 'approval_timeout_secs'));
-      setNotify(typeof daemon.notify === 'boolean' ? daemon.notify : true);
-      const limitsSection = sectionObject(cfg, 'limits');
-      setLimits({
-        max_steps: sectionNumberText(limitsSection, 'max_steps'),
-        max_tokens_per_call: sectionNumberText(limitsSection, 'max_tokens_per_call'),
-        budget_tokens: sectionNumberText(limitsSection, 'budget_tokens'),
-        compact_at_tokens: sectionNumberText(limitsSection, 'compact_at_tokens'),
-        // Limites fortes novos: daemon antigo sem as chaves vale o padrão dele.
-        max_subagents: sectionNumberText(limitsSection, 'max_subagents') || '6',
-        subagent_max_steps: sectionNumberText(limitsSection, 'subagent_max_steps') || '32',
-      });
+      if (!keepWorkspace) {
+        setWorkspaceCwd(typeof cfg.workspace === 'string' ? cfg.workspace : '');
+      }
+      if (!keepDaemon) {
+        const daemon = sectionObject(cfg, 'daemon');
+        setApprovalTimeout(sectionNumberText(daemon, 'approval_timeout_secs'));
+        setNotify(typeof daemon.notify === 'boolean' ? daemon.notify : true);
+      }
+      if (!keepLimits) {
+        const limitsSection = sectionObject(cfg, 'limits');
+        setLimits({
+          max_steps: sectionNumberText(limitsSection, 'max_steps'),
+          max_tokens_per_call: sectionNumberText(limitsSection, 'max_tokens_per_call'),
+          budget_tokens: sectionNumberText(limitsSection, 'budget_tokens'),
+          compact_at_tokens: sectionNumberText(limitsSection, 'compact_at_tokens'),
+          // Limites fortes novos: daemon antigo sem as chaves vale o padrão dele.
+          max_subagents: sectionNumberText(limitsSection, 'max_subagents') || '6',
+          subagent_max_steps: sectionNumberText(limitsSection, 'subagent_max_steps') || '32',
+        });
+      }
       const saved = policyRules(cfg);
       savedRulesRef.current = saved;
       setSavedRules(saved);
@@ -193,11 +206,18 @@ export function Settings() {
       if (!keepJson) {
         pickSection(sectionRef.current, cfg);
       }
-      if (keepRules || keepJson) {
+      const kept: string[] = [];
+      if (keepWorkspace) kept.push('no workspace');
+      if (keepDaemon) kept.push('no daemon');
+      if (keepLimits) kept.push('nos limites');
+      if (keepRules) kept.push('nas regras');
+      if (keepJson) kept.push('no editor de seção');
+      if (kept.length > 0) {
+        const keptText =
+          kept.length > 1 ? `${kept.slice(0, -1).join(', ')} e ${kept[kept.length - 1]}` : kept[0];
         setNotice({
           level: 'warning',
-          message:
-            'Configuração recarregada. Suas alterações não salvas nas regras e no editor de seção foram mantidas; salve-as ou descarte-as para voltar ao arquivo.',
+          message: `Configuração recarregada. Suas alterações não salvas ${keptText} foram mantidas; salve-as ou descarte-as para voltar ao arquivo.`,
         });
       }
     },
@@ -265,6 +285,9 @@ export function Settings() {
       'config.section_set',
       sectionSetParams('workspace', workspaceSectionValue(workspaceCwd)),
       'salvar a seção “workspace”',
+      () => {
+        workspaceDirtyRef.current = false;
+      },
     );
   }, [runSave, workspaceCwd]);
 
@@ -296,6 +319,8 @@ export function Settings() {
         sectionSetParams('daemon', daemonValue),
       );
       setNotice(formatSavedNotice('', combinedSaveResult(limitsResult, daemonResult)));
+      daemonDirtyRef.current = false;
+      limitsDirtyRef.current = false;
       await loadConfig();
     } catch (caught) {
       setError(`Não foi possível salvar o agente: ${errorText(caught)}`);
@@ -308,6 +333,7 @@ export function Settings() {
   const activePreset = matchingPreset(limits);
 
   const applyPreset = useCallback((id: LimitsPresetId) => {
+    limitsDirtyRef.current = true;
     setLimits(limitsFieldsFromPreset(id));
   }, []);
 
@@ -535,7 +561,10 @@ export function Settings() {
                 className="mono"
                 value={workspaceCwd}
                 disabled={daemonDisabled}
-                onChange={(event) => setWorkspaceCwd(event.target.value)}
+                onChange={(event) => {
+                  workspaceDirtyRef.current = true;
+                  setWorkspaceCwd(event.target.value);
+                }}
                 placeholder="/caminho/do/projeto"
               />
             </Field>
@@ -590,7 +619,10 @@ export function Settings() {
                   inputMode="numeric"
                   value={approvalTimeout}
                   disabled={daemonDisabled}
-                  onChange={(event) => setApprovalTimeout(event.target.value)}
+                  onChange={(event) => {
+                    daemonDirtyRef.current = true;
+                    setApprovalTimeout(event.target.value);
+                  }}
                   placeholder="180"
                 />
               </Field>
@@ -600,7 +632,10 @@ export function Settings() {
                   label="Notificações da área de trabalho"
                   checked={notify}
                   disabled={daemonDisabled}
-                  onChange={(event) => setNotify(event.target.checked)}
+                  onChange={(event) => {
+                    daemonDirtyRef.current = true;
+                    setNotify(event.target.checked);
+                  }}
                 />
               </div>
             </div>
@@ -615,7 +650,10 @@ export function Settings() {
                   inputMode="numeric"
                   value={limits.max_steps}
                   disabled={daemonDisabled}
-                  onChange={(event) => setLimits({ ...limits, max_steps: event.target.value })}
+                  onChange={(event) => {
+                    limitsDirtyRef.current = true;
+                    setLimits({ ...limits, max_steps: event.target.value });
+                  }}
                 />
               </Field>
               <Field label="Tokens por chamada" htmlFor="cfg-max-tokens">
@@ -625,9 +663,10 @@ export function Settings() {
                   inputMode="numeric"
                   value={limits.max_tokens_per_call}
                   disabled={daemonDisabled}
-                  onChange={(event) =>
-                    setLimits({ ...limits, max_tokens_per_call: event.target.value })
-                  }
+                  onChange={(event) => {
+                    limitsDirtyRef.current = true;
+                    setLimits({ ...limits, max_tokens_per_call: event.target.value });
+                  }}
                 />
               </Field>
               <Field label="Orçamento de tokens por execução" htmlFor="cfg-budget-tokens">
@@ -637,9 +676,10 @@ export function Settings() {
                   inputMode="numeric"
                   value={limits.budget_tokens}
                   disabled={daemonDisabled}
-                  onChange={(event) =>
-                    setLimits({ ...limits, budget_tokens: event.target.value })
-                  }
+                  onChange={(event) => {
+                    limitsDirtyRef.current = true;
+                    setLimits({ ...limits, budget_tokens: event.target.value });
+                  }}
                 />
               </Field>
               <Field label="Compactar a partir de (tokens)" htmlFor="cfg-compact-at">
@@ -649,9 +689,10 @@ export function Settings() {
                   inputMode="numeric"
                   value={limits.compact_at_tokens}
                   disabled={daemonDisabled}
-                  onChange={(event) =>
-                    setLimits({ ...limits, compact_at_tokens: event.target.value })
-                  }
+                  onChange={(event) => {
+                    limitsDirtyRef.current = true;
+                    setLimits({ ...limits, compact_at_tokens: event.target.value });
+                  }}
                 />
               </Field>
               <Field label="Máx. subagentes" htmlFor="cfg-max-subagents">
@@ -661,9 +702,10 @@ export function Settings() {
                   inputMode="numeric"
                   value={limits.max_subagents}
                   disabled={daemonDisabled}
-                  onChange={(event) =>
-                    setLimits({ ...limits, max_subagents: event.target.value })
-                  }
+                  onChange={(event) => {
+                    limitsDirtyRef.current = true;
+                    setLimits({ ...limits, max_subagents: event.target.value });
+                  }}
                 />
               </Field>
               <Field label="Passos por subagente" htmlFor="cfg-subagent-steps">
@@ -673,9 +715,10 @@ export function Settings() {
                   inputMode="numeric"
                   value={limits.subagent_max_steps}
                   disabled={daemonDisabled}
-                  onChange={(event) =>
-                    setLimits({ ...limits, subagent_max_steps: event.target.value })
-                  }
+                  onChange={(event) => {
+                    limitsDirtyRef.current = true;
+                    setLimits({ ...limits, subagent_max_steps: event.target.value });
+                  }}
                 />
               </Field>
             </div>
