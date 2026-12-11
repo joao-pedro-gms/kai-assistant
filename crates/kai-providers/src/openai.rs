@@ -9,7 +9,9 @@ use crate::{
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
 use std::time::Duration;
+use url::{Host, Url};
 
 pub struct OpenAiCompat {
     pub name: String,
@@ -414,16 +416,7 @@ impl Provider for OpenAiCompat {
                         .map_err(|e| ProviderError::new(ErrorKind::Server, e));
                 }
                 if let Some(url) = v.get("url").and_then(|u| u.as_str()) {
-                    let mut dl = Vec::new();
-                    self.agent()
-                        .get(url)
-                        .call()
-                        .map_err(map_ureq_error)?
-                        .into_reader()
-                        .take(64 * 1024 * 1024)
-                        .read_to_end(&mut dl)
-                        .map_err(|e| ProviderError::new(ErrorKind::Transport, e.to_string()))?;
-                    return Ok(dl);
+                    return download_public_https_url(url);
                 }
             }
         }
@@ -465,6 +458,188 @@ impl Provider for OpenAiCompat {
             .map_err(|e| ProviderError::new(ErrorKind::Server, e.to_string()))?;
         Ok(parse_generated_images(&v, req))
     }
+}
+
+/// Teto do áudio baixado da URL devolvida pelo provedor de TTS.
+const TTS_MAX_AUDIO_BYTES: u64 = 64 * 1024 * 1024;
+const TTS_MAX_REDIRECT_HOPS: usize = 5;
+
+/// Validação anti-SSRF local (issue #13) da URL de mídia do TTS: exige
+/// `https` para host público — mesma lista de IPs recusados de
+/// `kai-tools::net`, duplicada aqui porque `kai-providers` não depende
+/// de `kai-tools`. Domínios são resolvidos e **qualquer** IP não público
+/// (loopback, privado, link-local, unique-local, não-especificado,
+/// multicast, broadcast) recusa a URL, antes de qualquer GET.
+fn validate_public_https_url(raw: &str) -> Result<(), ProviderError> {
+    let url = Url::parse(raw).map_err(|e| {
+        ProviderError::new(ErrorKind::Server, format!("URL de áudio TTS inválida: {e}"))
+    })?;
+    if url.scheme() != "https" {
+        return Err(ProviderError::new(
+            ErrorKind::Server,
+            format!("URL de áudio TTS deve ser https: {raw}"),
+        ));
+    }
+    let port = url.port_or_known_default().unwrap_or(443);
+    match url.host() {
+        Some(Host::Ipv4(ip)) => ensure_public_ip(IpAddr::V4(ip), raw),
+        Some(Host::Ipv6(ip)) => ensure_public_ip(IpAddr::V6(ip), raw),
+        Some(Host::Domain(domain)) => {
+            let name = domain.trim_end_matches('.').to_lowercase();
+            if name.is_empty()
+                || name == "localhost"
+                || name.ends_with(".localhost")
+                || name.ends_with(".local")
+                || name.ends_with(".internal")
+            {
+                return Err(ProviderError::new(
+                    ErrorKind::Server,
+                    format!("URL de áudio TTS para host local '{name}': {raw}"),
+                ));
+            }
+            let resolved: Vec<IpAddr> = (domain, port)
+                .to_socket_addrs()
+                .map_err(|e| {
+                    ProviderError::new(
+                        ErrorKind::Server,
+                        format!("não foi possível resolver host de áudio TTS '{name}': {e}"),
+                    )
+                })?
+                .map(|sa| sa.ip())
+                .collect();
+            if resolved.is_empty() {
+                return Err(ProviderError::new(
+                    ErrorKind::Server,
+                    format!("não foi possível resolver host de áudio TTS '{name}'"),
+                ));
+            }
+            if let Some(ip) = resolved.iter().find(|ip| is_disallowed_ip(**ip)) {
+                return Err(ProviderError::new(
+                    ErrorKind::Server,
+                    format!("URL de áudio TTS resolve para IP não público {ip}: {raw}"),
+                ));
+            }
+            Ok(())
+        }
+        None => Err(ProviderError::new(
+            ErrorKind::Server,
+            format!("URL de áudio TTS sem host: {raw}"),
+        )),
+    }
+}
+
+fn ensure_public_ip(ip: IpAddr, raw: &str) -> Result<(), ProviderError> {
+    if is_disallowed_ip(ip) {
+        return Err(ProviderError::new(
+            ErrorKind::Server,
+            format!("URL de áudio TTS para IP não público {ip}: {raw}"),
+        ));
+    }
+    Ok(())
+}
+
+fn is_disallowed_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_disallowed_ipv4(v4),
+        IpAddr::V6(v6) => is_disallowed_ipv6(v6),
+    }
+}
+
+fn is_disallowed_ipv4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+        || o[0] == 0
+        || (o[0] == 100 && (64..=127).contains(&o[1]))
+        || o[0] >= 240
+}
+
+fn is_disallowed_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_disallowed_ipv4(v4);
+    }
+    let seg = ip.segments();
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || (seg[0] & 0xffc0) == 0xfe80
+        || (seg[0] & 0xfe00) == 0xfc00
+        || (seg[0] & 0xffc0) == 0xfec0
+        || (seg[..6] == [0, 0, 0, 0, 0, 0]
+            && is_disallowed_ipv4(Ipv4Addr::new(
+                (seg[6] >> 8) as u8,
+                (seg[6] & 0xff) as u8,
+                (seg[7] >> 8) as u8,
+                (seg[7] & 0xff) as u8,
+            )))
+}
+
+/// Baixa a URL de áudio do TTS com redirects manuais (`redirects(0)`),
+/// revalidando `https` público em cada salto — um redirect para
+/// `http://169.254.169.254/` ou loopback é recusado antes do GET.
+fn download_public_https_url(raw: &str) -> Result<Vec<u8>, ProviderError> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(15))
+        .timeout_read(Duration::from_secs(300))
+        .redirects(0)
+        .build();
+    let mut current = Url::parse(raw).map_err(|e| {
+        ProviderError::new(ErrorKind::Server, format!("URL de áudio TTS inválida: {e}"))
+    })?;
+    for hop in 0..=TTS_MAX_REDIRECT_HOPS {
+        validate_public_https_url(current.as_str())?;
+        let resp = agent.get(current.as_str()).call().map_err(map_ureq_error)?;
+        let status = resp.status();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            let location = resp.header("location").map(str::to_owned).ok_or_else(|| {
+                ProviderError::new(
+                    ErrorKind::Server,
+                    format!("redirect HTTP {status} sem Location em {current}"),
+                )
+            })?;
+            if hop == TTS_MAX_REDIRECT_HOPS {
+                return Err(ProviderError::new(
+                    ErrorKind::Server,
+                    format!(
+                        "áudio TTS: mais de {TTS_MAX_REDIRECT_HOPS} redirects (para '{location}')"
+                    ),
+                ));
+            }
+            current = current.join(&location).map_err(|e| {
+                ProviderError::new(
+                    ErrorKind::Server,
+                    format!("Location de redirect TTS inválida '{location}': {e}"),
+                )
+            })?;
+            continue;
+        }
+        if (300..400).contains(&status) {
+            return Err(ProviderError::new(
+                ErrorKind::Server,
+                format!("áudio TTS: status HTTP {status} sem redirect utilizável em {current}"),
+            ));
+        }
+        let mut bytes = Vec::new();
+        resp.into_reader()
+            .take(TTS_MAX_AUDIO_BYTES.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|e| ProviderError::new(ErrorKind::Transport, e.to_string()))?;
+        if bytes.len() as u64 > TTS_MAX_AUDIO_BYTES {
+            return Err(ProviderError::new(
+                ErrorKind::Server,
+                format!("áudio TTS excede o limite de {TTS_MAX_AUDIO_BYTES} bytes"),
+            ));
+        }
+        return Ok(bytes);
+    }
+    Err(ProviderError::new(
+        ErrorKind::Server,
+        format!("áudio TTS: mais de {TTS_MAX_REDIRECT_HOPS} redirects"),
+    ))
 }
 
 pub fn urlencoding_pub(q: &str) -> String {
@@ -1060,6 +1235,42 @@ mod tests {
         let sent = handle.join().unwrap().to_lowercase();
         assert!(sent.contains("x-api-key: sekret"), "{sent}");
         assert!(!sent.contains("authorization:"), "{sent}");
+    }
+
+    /// Regressão (issue #13): a URL de mídia do TTS exige https público;
+    /// http, loopback, privados e link-local são recusados sem rede.
+    #[test]
+    fn tts_url_recusa_http_e_ip_privado() {
+        for url in [
+            "http://example.com/audio.mp3",
+            "https://127.0.0.1/audio.mp3",
+            "http://127.0.0.1/audio.mp3",
+            "https://10.0.0.1/audio.mp3",
+            "https://192.168.1.1/audio.mp3",
+            "https://169.254.169.254/audio.mp3",
+            "https://[::1]/audio.mp3",
+            "https://[::ffff:127.0.0.1]/audio.mp3",
+            "https://localhost/audio.mp3",
+            "https://servico.local/audio.mp3",
+            "https://banco.internal/audio.mp3",
+            "file:///etc/passwd",
+        ] {
+            assert!(
+                validate_public_https_url(url).is_err(),
+                "deveria recusar {url}"
+            );
+        }
+        // IP literal público passa sem DNS.
+        assert!(validate_public_https_url("https://8.8.8.8/audio.mp3").is_ok());
+        // Domínio público: aceito se o DNS estiver disponível; sem DNS o
+        // erro é de resolução (skip condicional, como em kai-tools::net).
+        match validate_public_https_url("https://example.com/audio.mp3") {
+            Ok(()) => {}
+            Err(e) if e.message.contains("resolver") => {
+                eprintln!("skip condicional (DNS indisponível): {}", e.message);
+            }
+            Err(e) => panic!("example.com deveria ser aceito: {}", e.message),
+        }
     }
 
     #[test]

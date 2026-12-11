@@ -11,8 +11,12 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+pub mod net;
+
 pub const MAX_READ: usize = 256 * 1024;
 pub const MAX_OUTPUT: usize = 64 * 1024;
+/// Teto de download do `http.get` antes do recorte de saída (issue #13).
+const HTTP_GET_MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct ToolOutput {
@@ -836,22 +840,17 @@ fn run_shell(command: &str, cwd: &Path, timeout: Duration, cancel: &AtomicBool) 
 }
 
 fn http_get(url: &str) -> Result<String> {
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err(anyhow!("somente http/https"));
-    }
+    // Anti-SSRF (issue #13): redirects manuais com revalidação de cada
+    // salto em `net::fetch_limited`; o corpo devolvido segue limitado a
+    // MAX_OUTPUT e exigindo UTF-8 válido, como antes.
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(Duration::from_secs(30))
+        .redirects(0)
         .build();
-    let resp = agent
-        .get(url)
-        .set("User-Agent", "kai-assistant/0.1")
-        .call()?;
-    let mut body = String::new();
-    resp.into_reader()
-        .take(MAX_OUTPUT as u64)
-        .read_to_string(&mut body)?;
-    Ok(body)
+    let mut bytes = net::fetch_limited(&agent, url, HTTP_GET_MAX_BYTES)?;
+    bytes.truncate(MAX_OUTPUT);
+    String::from_utf8(bytes).map_err(|_| anyhow!("corpo não é UTF-8"))
 }
 
 #[cfg(test)]
