@@ -39,6 +39,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Setup Rust CI (sem deps/toolchain)
+        uses: ./.github/actions/setup-rust-ci
+        with:
+          system-deps: none
+          rust: false
+          cache: false
+
       - name: Validar a fonte do release
         id: source
         shell: bash
@@ -56,31 +63,17 @@ jobs:
           ref: ${{ needs.verify.outputs.sha }}
           persist-credentials: false
 
-      - name: Dependências de sistema (Tauri v2/WebKitGTK)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
-            libayatana-appindicator3-dev libxdo-dev libssl-dev \
-            libxkbcommon-dev libwayland-dev
-
-      - name: Node (frontend Tauri)
-        uses: actions/setup-node@v4
+      - name: Setup Rust + deps Tauri + Node
+        uses: ./.github/actions/setup-rust-ci
         with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: crates/kai-gui/frontend/package-lock.json
+          system-deps: tauri
+          node: true
+          rust: true
 
       - name: Frontend (dist embutido no binário)
         run: |
           npm ci --prefix crates/kai-gui/frontend
           npm run build --prefix crates/kai-gui/frontend
-
-      - name: Rust (stable)
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache do Cargo
-        uses: Swatinem/rust-cache@v2
 
       - name: Testes (gate do release)
         run: cargo test --workspace --locked
@@ -112,11 +105,16 @@ jobs:
           ref: ${{ needs.verify.outputs.sha }}
           persist-credentials: false
 
-      - name: Toolchain Arch
+      - name: Setup deps Arch
+        uses: ./.github/actions/setup-rust-ci
+        with:
+          system-deps: arch
+          rust: false
+          node: false
+          cache: false
+
+      - name: Usuário builder
         run: |
-          pacman -Sy --noconfirm base-devel debugedit fakeroot rust cargo sudo \
-            nodejs npm gtk3 webkit2gtk-4.1 librsvg \
-            fontconfig freetype2 libxkbcommon wayland python
           useradd -m builder
           chown -R builder:builder "$GITHUB_WORKSPACE"
 

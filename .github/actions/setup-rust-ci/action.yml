@@ -1,0 +1,72 @@
+# Composite action local de setup do CI/release (deps de sistema, Node,
+# toolchain Rust e cache do Cargo numa fonte só).
+#
+# O actions/checkout NÃO fica aqui: uma composite action local
+# (`uses: ./.github/actions/...`) só é resolvida depois que o repositório
+# já foi clonado — o path dela não existe antes do checkout. Por isso os
+# workflows mantêm o `actions/checkout@v4` como primeiro step (com
+# ref/persist-credentials/fetch-depth explícitos onde preciso) e chamam
+# esta action em seguida.
+name: Setup Rust CI
+description: Instala deps de sistema (Tauri/Arch), Node, toolchain Rust e cache do Cargo
+
+inputs:
+  system-deps:
+    description: "Deps de sistema: 'tauri' (apt), 'arch' (pacman) ou 'none'"
+    required: false
+    default: 'none'
+  node:
+    description: "Instalar Node 22 com cache npm quando 'true'"
+    required: false
+    default: 'false'
+  rust:
+    description: "Instalar toolchain Rust stable quando 'true'"
+    required: false
+    default: 'true'
+  components:
+    description: "Componentes do rustup (ex: 'rustfmt, clippy'); vazio = nenhum"
+    required: false
+    default: ''
+  cache:
+    description: "Cache do Cargo (requer rust='true') quando 'true'"
+    required: false
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Dependências de sistema (Tauri v2/WebKitGTK)
+      if: inputs.system-deps == 'tauri'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
+          libayatana-appindicator3-dev libxdo-dev libssl-dev \
+          libxkbcommon-dev libwayland-dev
+
+    - name: Dependências de sistema (Arch)
+      if: inputs.system-deps == 'arch'
+      shell: bash
+      run: |
+        pacman -Sy --noconfirm base-devel debugedit fakeroot rust cargo sudo \
+          nodejs npm gtk3 webkit2gtk-4.1 librsvg \
+          fontconfig freetype2 libxkbcommon wayland python
+
+    - name: Node (frontend Tauri)
+      if: inputs.node == 'true'
+      uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+        cache: npm
+        cache-dependency-path: crates/kai-gui/frontend/package-lock.json
+
+    - name: Rust (stable)
+      if: inputs.rust == 'true'
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        components: ${{ inputs.components }}
+
+    - name: Cache do Cargo
+      if: inputs.rust == 'true' && inputs.cache == 'true'
+      uses: Swatinem/rust-cache@v2
