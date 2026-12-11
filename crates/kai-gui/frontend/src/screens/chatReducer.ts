@@ -140,7 +140,18 @@ export function providerLabel(payload: Record<string, unknown>): string {
 }
 
 export function routeLabel(payload: Record<string, unknown>): string {
-  return `rota: ${payloadString(payload, 'route')}`;
+  const effort = payloadString(payload, 'effort');
+  return `rota: ${payloadString(payload, 'route')}${effort ? ` · esforço ${effort}` : ''}`;
+}
+
+export function routeDisplayLabel(label: string): string {
+  if (!label.startsWith('rota: ')) return '';
+  const rest = label.slice('rota: '.length);
+  const [first = '', ...remaining] = rest.split(' · ');
+  const name = first.trim().toLowerCase();
+  if (name === '') return '';
+  const display = name === 'rules' ? 'regras' : name;
+  return `rota: ${display}${remaining.length > 0 ? ` · ${remaining.join(' · ')}` : ''}`;
 }
 
 export function statusLabel(status: string): string {

@@ -264,7 +264,7 @@ export function routingNote(routing: unknown): string {
   const decision = isRecord(value.decision) ? value.decision.enabled === true : false;
   return (
     `${rules} regra(s) por tipo de tarefa e o roteador por decisão ` +
-    `(${decision ? 'ligado' : 'desligado'}) são preservados como estão no arquivo.`
+    `(${decision ? 'ligado' : 'desligado'}); edite as cadeias e o modelo abaixo.`
   );
 }
 
@@ -341,6 +341,8 @@ export interface ExplainResult {
   /** Cadeia completa ("provedor/modelo"); a primeira entrada é o modelo escolhido. */
   chain: string[];
   chosen: string;
+  /** Esforço de raciocínio escolhido pelo modelo de decisão, se houver. */
+  effort: string;
   /** Motivo: campo `reason` ou `detail.reason`/resumo curto do detalhe. */
   reason: string;
 }
@@ -380,6 +382,7 @@ export function parseExplainResult(raw: unknown): ExplainResult {
     confidenceLabel: confidencePct === null ? '—' : `${confidencePct}%`,
     chain,
     chosen: chain[0] ?? '',
+    effort: typeof value.effort === 'string' ? value.effort : '',
     reason,
   };
 }

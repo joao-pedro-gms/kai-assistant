@@ -28,7 +28,14 @@ import * as bridge from '../lib/bridge';
 import { useApp } from '../lib/store';
 import { parseProviders } from './providersLogic';
 import { RouteChainEditor } from './RouteChainEditor';
-import { buildRoutingValueFromChains, parseChain, type RouteEntry } from './routeChain';
+import { DecisionRoutingEditor } from './DecisionRoutingEditor';
+import {
+  buildDecisionValue,
+  buildRoutingValueWithDecision,
+  parseDecision,
+  type DecisionDraft,
+} from './decisionLogic';
+import { parseChain, type RouteEntry } from './routeChain';
 import {
   effectivePolicy,
   evaluatePreflight,
@@ -96,6 +103,7 @@ export function Tools() {
   const [loadedRouting, setLoadedRouting] = useState<unknown>(null);
   const [defaultEntries, setDefaultEntries] = useState<RouteEntry[]>([]);
   const [localEntries, setLocalEntries] = useState<RouteEntry[]>([]);
+  const [decisionDraft, setDecisionDraft] = useState<DecisionDraft>(() => parseDecision(null));
   const [providerNames, setProviderNames] = useState<string[]>([]);
   const [routingError, setRoutingError] = useState('');
   const [routingNotice, setRoutingNotice] = useState('');
@@ -132,13 +140,19 @@ export function Tools() {
     const localList = entriesOf(value.local_only);
     setDefaultEntries(defaultList);
     setLocalEntries(localList);
+    setDecisionDraft(parseDecision(value.decision));
     // Nomes para o `<Select>` de cada rota: os do `config.get` já carregado,
     // mais os que só aparecem nas cadeias (provedor removido depois).
     const fromConfig = parseProviders(config)
       .map((provider) => provider.name)
       .filter(Boolean);
+    const decision = parseDecision(value.decision);
+    const fromDecision = [
+      decision.provider,
+      ...decision.routes.flatMap((route) => route.chain.map((entry) => entry.provider)),
+    ].filter(Boolean);
     const fromChains = [...defaultList, ...localList].map((entry) => entry.provider);
-    setProviderNames([...new Set([...fromConfig, ...fromChains])]);
+    setProviderNames([...new Set([...fromConfig, ...fromChains, ...fromDecision])]);
   };
 
   const loadAll = async () => {
@@ -182,12 +196,23 @@ export function Tools() {
         : {};
     setDefaultEntries(entriesOf(value.default));
     setLocalEntries(entriesOf(value.local_only));
+    setDecisionDraft(parseDecision(value.decision));
     setRoutingError('');
   };
 
   const saveRouting = async () => {
     if (savingRouting) return;
-    const built = buildRoutingValueFromChains(loadedRouting, defaultEntries, localEntries);
+    const builtDecision = buildDecisionValue(decisionDraft);
+    if (!builtDecision.ok) {
+      setRoutingError(builtDecision.error);
+      return;
+    }
+    const built = buildRoutingValueWithDecision(
+      loadedRouting,
+      defaultEntries,
+      localEntries,
+      builtDecision.value,
+    );
     if (!built.ok) {
       setRoutingError(built.error);
       return;
@@ -562,6 +587,10 @@ export function Tools() {
                   <span className="mono">{result.confidenceLabel}</span>
                 </div>
                 <div className="kv-row">
+                  <b>Esforço</b>
+                  <span className="mono">{result.effort || '—'}</span>
+                </div>
+                <div className="kv-row">
                   <b>Cadeia</b>
                   <span className="mono tools-chain">
                     {result.chain.length > 0 ? result.chain.join(' → ') : 'Nenhuma rota viável'}
@@ -600,7 +629,20 @@ export function Tools() {
               disabled={savingRouting}
               onChange={setLocalEntries}
             />
-            <p className="muted tools-caption">{routingNote(loadedRouting)}</p>
+            <DecisionRoutingEditor
+              draft={decisionDraft}
+              onChange={setDecisionDraft}
+              providers={providerNames}
+              disabled={savingRouting}
+            />
+            <p className="muted tools-caption">
+              {routingNote({
+                ...(loadedRouting && typeof loadedRouting === 'object'
+                  ? (loadedRouting as Record<string, unknown>)
+                  : {}),
+                decision: { enabled: decisionDraft.enabled },
+              })}
+            </p>
             {routingError ? (
               <div className="tools-banner tools-banner--error" role="alert">
                 <TriangleAlert size={16} aria-hidden="true" />

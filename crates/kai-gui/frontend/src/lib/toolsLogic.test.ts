@@ -247,6 +247,7 @@ describe('ferramentas: resultado da explicação', () => {
       route: 'rules',
       source: 'rules',
       confidence: 0.754,
+      effort: 'high',
       chain: [
         { provider: 'local', model: 'llama' },
         { provider: 'openai', model: 'gpt-x' },
@@ -259,6 +260,7 @@ describe('ferramentas: resultado da explicação', () => {
     expect(result.confidenceLabel).toBe('75%');
     expect(result.chosen).toBe('local/llama');
     expect(result.chain).toEqual(['local/llama', 'openai/gpt-x']);
+    expect(result.effort).toBe('high');
     expect(result.reason).toBe('regra padrão');
   });
 

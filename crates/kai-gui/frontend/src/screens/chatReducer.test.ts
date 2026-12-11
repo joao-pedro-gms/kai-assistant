@@ -7,6 +7,8 @@ import {
   beginSubmission,
   initialChatState,
   isUncertainError,
+  routeDisplayLabel,
+  routeLabel,
   type ChatUiState,
 } from './chatReducer';
 
@@ -31,6 +33,17 @@ function ev(seq: number, kind: string, payload: unknown, sessionId = 'sess_1'): 
 }
 
 describe('chatReducer: streaming', () => {
+  it('mostra o esforço escolhido ao lado da rota', () => {
+    expect(routeLabel({ route: 'coding', effort: 'high' })).toBe('rota: coding · esforço high');
+    expect(routeLabel({ route: 'chat' })).toBe('rota: chat');
+  });
+
+  it('traduz rules para regras no rótulo de exibição, preservando o esforço', () => {
+    expect(routeDisplayLabel('rota: rules · esforço medium')).toBe('rota: regras · esforço medium');
+    expect(routeDisplayLabel('rota: coding')).toBe('rota: coding');
+    expect(routeDisplayLabel('')).toBe('');
+  });
+
   it('run.started/text.delta/run.finished constroem as mensagens', () => {
     let state = withSession();
     state = applyChatEvent(state, ev(1, 'run.started', { run_id: 'run_1', prompt: 'Olá' })).state;

@@ -71,6 +71,7 @@ import {
   isUncertainError,
   markUncertain,
   rejectPending,
+  routeDisplayLabel,
   type Attachment,
   type ChatEffect,
   type ChatMessage,
@@ -1309,10 +1310,7 @@ export function Chat() {
   // Só o nome do provedor (sem repetir o modelo); "mock" já aparece na topbar.
   const providerName = (state.modelLabel.split('·')[0] ?? '').trim() || connection.provider || '';
   const showProvider = providerName !== '' && providerName !== 'mock';
-  const routeRaw = (state.routeLabel.split(':')[1] ?? '').trim();
-  const routeDisplay = routeRaw
-    ? `rota: ${routeRaw.toLowerCase() === 'rules' ? 'regras' : routeRaw.toLowerCase()}`
-    : '';
+  const routeDisplay = routeDisplayLabel(state.routeLabel);
   const canSend = state.draft.trim() !== '' && !blocked && connected;
   const noMessages = state.messages.length === 0;
 
