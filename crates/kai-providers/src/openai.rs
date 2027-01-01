@@ -2,10 +2,10 @@
 //! endpoint: OpenRouter, vLLM, llama.cpp server, LM Studio, etc.
 
 use crate::{
-    estimate_request, estimate_tokens, map_ureq_error, read_limited, read_limited_json, AuthStyle,
-    Block, ChatRequest, Completion, ErrorKind, GeneratedImage, ImageRequest, Message, ModelInfo,
-    Provider, ProviderError, Role, SseLines, StopReason, StreamEvent, Transcription, TtsRequest,
-    Usage, MAX_RESPONSE_BYTES,
+    map_ureq_error, read_limited, read_limited_json, usage_or_estimate, AuthStyle, Block,
+    ChatRequest, Completion, ErrorKind, GeneratedImage, ImageRequest, Message, ModelInfo, Provider,
+    ProviderError, Role, SseLines, StopReason, StreamEvent, Transcription, TtsRequest,
+    MAX_RESPONSE_BYTES,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -114,8 +114,8 @@ struct Acc {
     thinking: String,
     images: Vec<Block>,
     calls: BTreeMap<usize, CallAcc>,
-    usage_in: u64,
-    usage_out: u64,
+    usage_in: Option<u64>,
+    usage_out: Option<u64>,
     finish: Option<String>,
 }
 
@@ -141,18 +141,7 @@ impl Acc {
         } else {
             StopReason::Stop
         };
-        let usage = Usage {
-            input: if self.usage_in > 0 {
-                self.usage_in
-            } else {
-                estimate_request(req)
-            },
-            output: if self.usage_out > 0 {
-                self.usage_out
-            } else {
-                estimate_tokens(&self.text)
-            },
-        };
+        let usage = usage_or_estimate(req, &blocks, self.usage_in, self.usage_out);
         Completion {
             blocks,
             usage,
@@ -727,10 +716,10 @@ pub fn parse_transcription(v: &Value) -> Transcription {
 fn ingest(v: &Value, acc: &mut Acc, on_event: &mut dyn FnMut(StreamEvent)) {
     if let Some(u) = v.get("usage") {
         if let Some(n) = u.get("prompt_tokens").and_then(|n| n.as_u64()) {
-            acc.usage_in = n;
+            acc.usage_in = Some(n);
         }
         if let Some(n) = u.get("completion_tokens").and_then(|n| n.as_u64()) {
-            acc.usage_out = n;
+            acc.usage_out = Some(n);
         }
     }
     let Some(choices) = v.get("choices").and_then(|c| c.as_array()) else {
@@ -913,16 +902,13 @@ fn parse_full(v: &Value, req: &ChatRequest) -> Result<Completion, ProviderError>
             calls += 1;
         }
     }
-    let usage = Usage {
-        input: v
-            .pointer("/usage/prompt_tokens")
-            .and_then(|n| n.as_u64())
-            .unwrap_or_else(|| estimate_request(req)),
-        output: v
-            .pointer("/usage/completion_tokens")
-            .and_then(|n| n.as_u64())
-            .unwrap_or(1),
-    };
+    let usage = usage_or_estimate(
+        req,
+        &blocks,
+        v.pointer("/usage/prompt_tokens").and_then(Value::as_u64),
+        v.pointer("/usage/completion_tokens")
+            .and_then(Value::as_u64),
+    );
     Ok(Completion {
         blocks,
         usage,
@@ -1129,6 +1115,26 @@ mod tests {
             sent.contains("\"reasoning\":{\"effort\":\"high\"}"),
             "{sent}"
         );
+    }
+
+    #[test]
+    fn preserva_zero_reportado_e_estima_apenas_o_campo_ausente() {
+        let response = json!({
+            "choices": [{"message": {"role": "assistant", "content": "abcde"}}],
+            "usage": {"prompt_tokens": 0}
+        });
+        let full = parse_full(&response, &req()).unwrap();
+        assert_eq!(full.usage.input, 0);
+        assert_eq!(full.usage.output, 2);
+
+        let mut acc = Acc::default();
+        ingest(
+            &json!({"choices":[{"delta":{"content":"abcde"}}]}),
+            &mut acc,
+            &mut |_| {},
+        );
+        ingest(&json!({"usage":{"prompt_tokens":0}}), &mut acc, &mut |_| {});
+        assert_eq!(acc.finish(&req()).usage, full.usage);
     }
 
     #[test]
