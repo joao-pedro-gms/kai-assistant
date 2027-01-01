@@ -1178,11 +1178,30 @@ impl Registry {
     }
 }
 
-/// Rough token estimate used for budgets and compaction triggers when a
-/// provider does not report usage. ~4 chars per token is good enough to fail
-/// safe (it overestimates for code, which is the direction we want).
+/// Mesma estimativa de kai-tokens: quatro bytes por token, arredondando para cima.
 pub fn estimate_tokens(text: &str) -> u64 {
-    (text.chars().count() as u64 / 4).max(1)
+    (text.len() as u64).div_ceil(4)
+}
+
+fn usage_or_estimate(
+    req: &ChatRequest,
+    blocks: &[Block],
+    input: Option<u64>,
+    output: Option<u64>,
+) -> Usage {
+    Usage {
+        input: input.unwrap_or_else(|| estimate_request(req)),
+        output: output.unwrap_or_else(|| {
+            blocks
+                .iter()
+                .map(|block| match block {
+                    Block::Text { text } | Block::Thinking { text } => estimate_tokens(text),
+                    Block::ToolCall { args, .. } => estimate_tokens(&args.to_string()),
+                    _ => 0,
+                })
+                .sum()
+        }),
+    }
 }
 
 pub fn estimate_request(req: &ChatRequest) -> u64 {
@@ -1190,8 +1209,11 @@ pub fn estimate_request(req: &ChatRequest) -> u64 {
     for m in &req.messages {
         n += estimate_tokens(&m.text());
         for b in &m.blocks {
-            if let Block::ToolCall { args, .. } = b {
-                n += estimate_tokens(&args.to_string());
+            // Message::text() omite estes dois blocos de propósito.
+            match b {
+                Block::ToolCall { args, .. } => n += estimate_tokens(&args.to_string()),
+                Block::ToolResult { content, .. } => n += estimate_tokens(content),
+                _ => {}
             }
         }
     }
@@ -1865,6 +1887,42 @@ mod decision_routing_tests {
             .as_str()
             .unwrap()
             .contains("não configurado"));
+    }
+}
+
+#[cfg(test)]
+mod estimativa_tests {
+    use super::*;
+
+    #[test]
+    fn segue_a_mesma_regra_de_bytes_do_kai_tokens() {
+        for (text, expected) in [("", 0), ("a", 1), ("abcd", 1), ("ação", 2), ("🤖!", 2)] {
+            assert_eq!(estimate_tokens(text), expected);
+        }
+    }
+
+    #[test]
+    fn inclui_argumentos_e_resultados_sem_alterar_o_texto_visivel() {
+        let result = Message::tool(vec![Block::tool_result(
+            "busca",
+            "id",
+            "ação".repeat(100),
+            false,
+        )]);
+        assert_eq!(result.text(), "");
+        let req = ChatRequest {
+            messages: vec![
+                Message::tool(vec![Block::tool_call(
+                    "busca",
+                    "id",
+                    serde_json::json!({"x": 1}),
+                )]),
+                result,
+            ],
+            ..ChatRequest::default()
+        };
+        // 600 bytes de resultado e 7 de argumentos, arredondados por bloco.
+        assert_eq!(estimate_request(&req), 150 + 2);
     }
 }
 

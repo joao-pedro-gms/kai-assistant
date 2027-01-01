@@ -1,9 +1,9 @@
 //! Anthropic Messages adapter (streaming).
 
 use crate::{
-    estimate_request, estimate_tokens, map_ureq_error, read_limited, read_limited_json, AuthStyle,
-    Block, ChatRequest, Completion, ErrorKind, ModelInfo, Provider, ProviderError, Role, SseLines,
-    StopReason, StreamEvent, Usage, MAX_RESPONSE_BYTES,
+    map_ureq_error, read_limited, read_limited_json, usage_or_estimate, AuthStyle, Block,
+    ChatRequest, Completion, ErrorKind, ModelInfo, Provider, ProviderError, Role, SseLines,
+    StopReason, StreamEvent, MAX_RESPONSE_BYTES,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -71,9 +71,22 @@ enum PartialBlock {
 #[derive(Default)]
 struct Acc {
     blocks: BTreeMap<usize, PartialBlock>,
-    usage_in: u64,
-    usage_out: u64,
+    usage_in: Option<u64>,
+    usage_out: Option<u64>,
     stop: Option<String>,
+}
+
+// A Anthropic informa os tokens de cache à parte. O detalhamento por TTL
+// já faz parte de cache_creation_input_tokens e não deve entrar de novo.
+fn input_tokens(usage: &Value) -> Option<u64> {
+    [
+        "input_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+    ]
+    .into_iter()
+    .filter_map(|field| usage.get(field)?.as_u64())
+    .reduce(u64::saturating_add)
 }
 
 impl Acc {
@@ -106,26 +119,7 @@ impl Acc {
         } else {
             StopReason::Stop
         };
-        let usage = Usage {
-            input: if self.usage_in > 0 {
-                self.usage_in
-            } else {
-                estimate_request(req)
-            },
-            output: if self.usage_out > 0 {
-                self.usage_out
-            } else {
-                estimate_tokens(
-                    &blocks
-                        .iter()
-                        .filter_map(|b| match b {
-                            Block::Text { text } => Some(text.clone()),
-                            _ => None,
-                        })
-                        .collect::<String>(),
-                )
-            },
-        };
+        let usage = usage_or_estimate(req, &blocks, self.usage_in, self.usage_out);
         Completion {
             blocks,
             usage,
@@ -273,12 +267,7 @@ impl Provider for Anthropic {
                     ));
                 }
                 "message_start" => {
-                    if let Some(n) = v
-                        .pointer("/message/usage/input_tokens")
-                        .and_then(|n| n.as_u64())
-                    {
-                        acc.usage_in = n;
-                    }
+                    acc.usage_in = v.pointer("/message/usage").and_then(input_tokens);
                 }
                 "content_block_start" => {
                     let idx = v.get("index").and_then(|i| i.as_u64()).unwrap_or(0) as usize;
@@ -346,7 +335,7 @@ impl Provider for Anthropic {
                 }
                 "message_delta" => {
                     if let Some(n) = v.pointer("/usage/output_tokens").and_then(|n| n.as_u64()) {
-                        acc.usage_out = n;
+                        acc.usage_out = Some(n);
                     }
                     if let Some(r) = v.pointer("/delta/stop_reason").and_then(|r| r.as_str()) {
                         acc.stop = Some(r.to_string());
@@ -449,16 +438,12 @@ fn parse_full(text: &str, req: &ChatRequest) -> Result<Completion, ProviderError
             _ => {}
         }
     }
-    let usage = Usage {
-        input: v
-            .pointer("/usage/input_tokens")
-            .and_then(|n| n.as_u64())
-            .unwrap_or_else(|| estimate_request(req)),
-        output: v
-            .pointer("/usage/output_tokens")
-            .and_then(|n| n.as_u64())
-            .unwrap_or(1),
-    };
+    let usage = usage_or_estimate(
+        req,
+        &blocks,
+        v.get("usage").and_then(input_tokens),
+        v.pointer("/usage/output_tokens").and_then(Value::as_u64),
+    );
     Ok(Completion {
         blocks,
         usage,
@@ -577,6 +562,33 @@ mod tests {
             temperature: 0.0,
             ..ChatRequest::default()
         }
+    }
+
+    #[test]
+    fn soma_leitura_e_criacao_de_cache_no_stream_e_no_json() {
+        let usage = json!({
+            "input_tokens": 3,
+            "cache_read_input_tokens": 100,
+            "cache_creation_input_tokens": 20,
+            "cache_creation": {"ephemeral_5m_input_tokens": 20},
+        });
+        let full = json!({"usage": usage, "content": [{"type": "text", "text": "abcde"}]});
+        let parsed = parse_full(&full.to_string(), &req()).unwrap();
+        assert_eq!(parsed.usage.input, 123);
+        assert_eq!(parsed.usage.output, 2);
+
+        let body = format!(
+            "data: {}\n\ndata: {}\n\ndata: {}\n\n",
+            json!({"type":"message_start","message":{"usage":usage}}),
+            json!({"type":"message_delta","usage":{"output_tokens":7}}),
+            json!({"type":"message_stop"}),
+        );
+        let (url, handle) = serve_once(200, "text/event-stream", &body);
+        let provider = Anthropic::new("a", "key", "fallback").with_base_url(url);
+        let streamed = provider.chat(&req(), &mut |_| {}).unwrap();
+        handle.join().unwrap();
+        assert_eq!(streamed.usage.input, 123);
+        assert_eq!(streamed.usage.output, 7);
     }
 
     #[test]
